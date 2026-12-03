@@ -28,7 +28,7 @@ public:
 
 private:
 #if defined(Q_OS_WIN)
-    void syncHotkeys();
+    void syncHotkeys(bool forceReinstall = false);
     static LRESULT CALLBACK lowLevelKeyboardProc(int nCode,
                                                  WPARAM wParam,
                                                  LPARAM lParam);

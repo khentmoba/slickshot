@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
 
@@ -80,6 +81,8 @@ public slots:
 private:
     void updateAreas();
     void updateCursor();
+    bool ensureVisibleForKeyboard();
+    int acceleratedStep(int baseStep, int actionId);
     void moveByKeyboard(int dx, int dy);
     void setGeometryByKeyboard(const QRect& r);
     QRegion paintRegion() const;
@@ -111,4 +114,8 @@ private:
 
     int m_moveStep;
     int m_resizeStep;
+    bool m_squareHandles;
+    QElapsedTimer m_keyboardRepeatTimer;
+    int m_lastKeyboardAction{ 0 };
+    int m_keyboardRepeatCount{ 0 };
 };

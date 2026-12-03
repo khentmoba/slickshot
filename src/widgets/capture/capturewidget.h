@@ -123,6 +123,7 @@ protected:
     void keyPressEvent(QKeyEvent* keyEvent) override;
     void keyReleaseEvent(QKeyEvent* keyEvent) override;
     void wheelEvent(QWheelEvent* wheelEvent) override;
+    void leaveEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* resizeEvent) override;
     void moveEvent(QMoveEvent* moveEvent) override;
     void showEvent(QShowEvent* showEvent) override;
@@ -134,6 +135,7 @@ private:
     void releaseActiveTool();
     void uncheckActiveTool();
     int selectToolItemAtPos(const QPoint& pos);
+    int findTextObjectAt(const QPoint& pos);
     void showColorPicker(const QPoint& pos);
     bool startDrawObjectTool(const QPoint& pos);
     QPointer<CaptureTool> activeToolObject();
@@ -173,6 +175,8 @@ private:
     void drawInactiveRegion(QPainter* painter);
     void drawToolsData(bool drawSelection = true);
     void drawGrid(QPainter& painter);
+    void drawCrosshairLines(QPainter& painter);
+    void updateCrosshairStrips(const QPoint& pos);
     static void drawGridDots(QPainter& painter,
                              const QPointF& limit,
                              qreal scale,
@@ -274,6 +278,8 @@ private:
     // Grid
     bool m_displayGrid{ false };
     int m_gridSize{ 10 };
+    bool m_showCrosshairLines{ false };
+    QPoint m_crosshairPos;
 
     // Grid tile cache promotes only extents unchanged across consecutive
     // paints.

@@ -121,6 +121,10 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         }
 
         const QRect bounds = toolItem->boundingRect();
+        if (toolItem->type() == CaptureTool::TYPE_TEXT && bounds.isValid() &&
+            bounds.contains(pos)) {
+            return index;
+        }
         if (bounds.isValid() &&
             !bounds
                .adjusted(

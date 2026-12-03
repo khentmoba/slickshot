@@ -115,6 +115,8 @@ static QMap<class QString, QSharedPointer<ValueHandler>>
     OPTION("allowMultipleGuiInstances"   ,Bool               ( false         )),
     OPTION("showMagnifier"               ,Bool               ( false         )),
     OPTION("squareMagnifier"             ,Bool               ( false         )),
+    OPTION("showCrosshairLines"          ,Bool               ( false         )),
+    OPTION("squareSelectionHandles"      ,Bool               ( false         )),
     OPTION("autoCloseIdleDaemon"         ,Bool               ( false         )),
 #if defined(Q_OS_WIN)
     OPTION("startupLaunch"               ,Bool               ( true          )),

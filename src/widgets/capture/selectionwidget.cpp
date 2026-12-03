@@ -25,6 +25,7 @@ SelectionWidget::SelectionWidget(QColor c, QWidget* parent)
   , m_aspectRatio(1)
   , m_moveStep(ConfigHandler().arrowMoveStep())
   , m_resizeStep(ConfigHandler().arrowResizeStep())
+  , m_squareHandles(ConfigHandler().squareSelectionHandles())
 {
     // prevents this widget from consuming CaptureToolButton mouse events
     setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -436,12 +437,15 @@ void SelectionWidget::paintEvent(QPaintEvent*)
     p.setPen(QPen(m_color, 1));
     p.drawRect(rect().adjusted(1, 1, -2, -2));
 
-    // Antialiasing for smooth circular resize handles
-    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::Antialiasing, !m_squareHandles);
     for (auto rectangle : handlerAreas()) {
         p.setPen(QPen(QColor(0, 0, 0, 160), 1));
         p.setBrush(m_color);
-        p.drawEllipse(rectangle);
+        if (m_squareHandles) {
+            p.drawRect(rectangle);
+        } else {
+            p.drawEllipse(rectangle);
+        }
     }
 }
 
@@ -463,53 +467,85 @@ void SelectionWidget::updateColor(const QColor& c)
 
 void SelectionWidget::moveLeft()
 {
-    moveByKeyboard(-m_moveStep, 0);
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    moveByKeyboard(-acceleratedStep(m_moveStep, 1), 0);
 }
 
 void SelectionWidget::moveRight()
 {
-    moveByKeyboard(m_moveStep, 0);
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    moveByKeyboard(acceleratedStep(m_moveStep, 2), 0);
 }
 
 void SelectionWidget::moveUp()
 {
-    moveByKeyboard(0, -m_moveStep);
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    moveByKeyboard(0, -acceleratedStep(m_moveStep, 3));
 }
 
 void SelectionWidget::moveDown()
 {
-    moveByKeyboard(0, m_moveStep);
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    moveByKeyboard(0, acceleratedStep(m_moveStep, 4));
 }
 
 void SelectionWidget::resizeLeft()
 {
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 5);
     QRect r = geometry();
-    r.setWidth(std::max(1, r.width() - m_resizeStep));
+    r.setWidth(std::max(1, r.width() - step));
     setGeometryByKeyboard(r);
 }
 
 void SelectionWidget::resizeRight()
 {
-    setGeometryByKeyboard(geometry().adjusted(0, 0, m_resizeStep, 0));
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 6);
+    setGeometryByKeyboard(geometry().adjusted(0, 0, step, 0));
 }
 
 void SelectionWidget::resizeUp()
 {
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 7);
     QRect r = geometry();
-    r.setHeight(std::max(1, r.height() - m_resizeStep));
+    r.setHeight(std::max(1, r.height() - step));
     setGeometryByKeyboard(r);
 }
 
 void SelectionWidget::resizeDown()
 {
-    setGeometryByKeyboard(geometry().adjusted(0, 0, 0, m_resizeStep));
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 8);
+    setGeometryByKeyboard(geometry().adjusted(0, 0, 0, step));
 }
 
 void SelectionWidget::symResizeLeft()
 {
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 9);
     const QRect g = geometry();
-    if (g.width() - 2 * m_resizeStep >= 1) {
-        setGeometryByKeyboard(g.adjusted(m_resizeStep, 0, -m_resizeStep, 0));
+    if (g.width() - 2 * step >= 1) {
+        setGeometryByKeyboard(g.adjusted(step, 0, -step, 0));
     } else {
         setGeometryByKeyboard(QRect(g.center().x(), g.top(), 1, g.height()));
     }
@@ -517,21 +553,31 @@ void SelectionWidget::symResizeLeft()
 
 void SelectionWidget::symResizeRight()
 {
-    setGeometryByKeyboard(
-      geometry().adjusted(-m_resizeStep, 0, m_resizeStep, 0));
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 10);
+    setGeometryByKeyboard(geometry().adjusted(-step, 0, step, 0));
 }
 
 void SelectionWidget::symResizeUp()
 {
-    setGeometryByKeyboard(
-      geometry().adjusted(0, -m_resizeStep, 0, m_resizeStep));
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 11);
+    setGeometryByKeyboard(geometry().adjusted(0, -step, 0, step));
 }
 
 void SelectionWidget::symResizeDown()
 {
+    if (ensureVisibleForKeyboard()) {
+        return;
+    }
+    const int step = acceleratedStep(m_resizeStep, 12);
     const QRect g = geometry();
-    if (g.height() - 2 * m_resizeStep >= 1) {
-        setGeometryByKeyboard(g.adjusted(0, m_resizeStep, 0, -m_resizeStep));
+    if (g.height() - 2 * step >= 1) {
+        setGeometryByKeyboard(g.adjusted(0, step, 0, -step));
     } else {
         setGeometryByKeyboard(QRect(g.left(), g.center().y(), g.width(), 1));
     }
@@ -601,6 +647,54 @@ void SelectionWidget::updateCursor()
             }
             break;
     }
+}
+
+bool SelectionWidget::ensureVisibleForKeyboard()
+{
+    if (!isHidden() || !parentWidget()) {
+        return false;
+    }
+    const QRect bounds = parentWidget()->rect();
+    if (bounds.isEmpty()) {
+        return false;
+    }
+    QRect initialRect = geometry().intersected(bounds);
+    if (initialRect.isEmpty()) {
+        const int initialWidth =
+          std::min(bounds.width(), std::max(100, bounds.width() / 4));
+        const int initialHeight =
+          std::min(bounds.height(), std::max(100, bounds.height() / 4));
+        initialRect = QRect(0, 0, initialWidth, initialHeight);
+        initialRect.moveCenter(bounds.center());
+    }
+    show();
+    setGeometryByKeyboard(initialRect);
+    return true;
+}
+
+int SelectionWidget::acceleratedStep(int baseStep, int actionId)
+{
+    constexpr qint64 kRepeatWindowMs = 150;
+    if (m_lastKeyboardAction == actionId && m_keyboardRepeatTimer.isValid() &&
+        m_keyboardRepeatTimer.elapsed() <= kRepeatWindowMs) {
+        ++m_keyboardRepeatCount;
+    } else {
+        m_lastKeyboardAction = actionId;
+        m_keyboardRepeatCount = 0;
+    }
+    m_keyboardRepeatTimer.restart();
+
+    int multiplier = 1;
+    if (m_keyboardRepeatCount >= 18) {
+        multiplier = 16;
+    } else if (m_keyboardRepeatCount >= 12) {
+        multiplier = 8;
+    } else if (m_keyboardRepeatCount >= 7) {
+        multiplier = 4;
+    } else if (m_keyboardRepeatCount >= 3) {
+        multiplier = 2;
+    }
+    return std::min(baseStep * multiplier, std::max(baseStep * 16, 32));
 }
 
 void SelectionWidget::moveByKeyboard(int dx, int dy)
