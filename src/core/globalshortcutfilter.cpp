@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QTimer>
 
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
@@ -214,15 +215,20 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
     return CallNextHookEx(s_keyboardHook, nCode, wParam, lParam);
 }
 
-void GlobalShortcutFilter::syncHotkeys()
+void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
 {
     const bool needHook = s_replaceSnippingTool || s_intlBackslashCapture;
+    if ((!needHook || forceReinstall) && s_keyboardHook != nullptr) {
+        UnhookWindowsHookEx(s_keyboardHook);
+        s_keyboardHook = nullptr;
+    }
     if (needHook && s_keyboardHook == nullptr) {
         s_keyboardHook = SetWindowsHookEx(
           WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
-    } else if (!needHook && s_keyboardHook != nullptr) {
-        UnhookWindowsHookEx(s_keyboardHook);
-        s_keyboardHook = nullptr;
+        if (s_keyboardHook == nullptr) {
+            s_winShiftSConsumed = false;
+            s_prntScrConsumed = false;
+        }
     }
 
     UnregisterHotKey(NULL, 1);
@@ -251,6 +257,14 @@ GlobalShortcutFilter::GlobalShortcutFilter(QObject* parent)
         ConfigHandler().shortcut(QStringLiteral("TAKE_SCREENSHOT"))));
 
     syncHotkeys();
+
+    // Re-sync once after startup settles in case boot-time shell initialization
+    // caused initial hook or hotkey registration to fail or be evicted.
+    QTimer::singleShot(5000, this, [this]() {
+        if (!s_winShiftSConsumed && !s_prntScrConsumed) {
+            syncHotkeys(true);
+        }
+    });
 
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::fileChanged,
@@ -304,6 +318,22 @@ bool GlobalShortcutFilter::nativeEventFilter(const QByteArray& eventType,
         // Focus loss means a matching keyup may never arrive.
         s_winShiftSConsumed = false;
         s_prntScrConsumed = false;
+    }
+    if ((msg->message == WM_POWERBROADCAST &&
+         (msg->wParam == PBT_APMRESUMEAUTOMATIC ||
+          msg->wParam == PBT_APMRESUMESUSPEND ||
+          msg->wParam == PBT_APMRESUMECRITICAL)) ||
+        msg->message == WM_DISPLAYCHANGE) {
+        s_winShiftSConsumed = false;
+        s_prntScrConsumed = false;
+        QMetaObject::invokeMethod(
+          this,
+          [this]() {
+              if (!s_winShiftSConsumed && !s_prntScrConsumed) {
+                  syncHotkeys(true);
+              }
+          },
+          Qt::QueuedConnection);
     }
     if (msg->message == WM_HOTKEY) {
         const quint32 keycode = HIWORD(msg->lParam);

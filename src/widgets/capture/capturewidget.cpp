@@ -93,6 +93,7 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
   , m_xywhDisplay(false)
   , m_existingObjectIsChanged(false)
   , m_startMove(false)
+  , m_showCrosshairLines(m_config.showCrosshairLines())
   , m_clipboardWorkaroundDone(false)
 
 {
@@ -848,6 +849,11 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
     // draw inactive region
     drawInactiveRegion(&painter);
 
+    if (m_showCrosshairLines && m_previewEnabled && !m_activeButton &&
+        !m_activeTool && !m_crosshairPos.isNull()) {
+        drawCrosshairLines(painter);
+    }
+
     if (!isActiveWindow()) {
         drawErrorMessage(
           tr("SlickShot has lost focus. Keyboard shortcuts won't "
@@ -919,6 +925,26 @@ void CaptureWidget::pushObjectsStateToUndoStack()
     m_captureToolObjectsBackup.clear();
 }
 
+int CaptureWidget::findTextObjectAt(const QPoint& pos)
+{
+    constexpr int kTextHitMargin = 4;
+    for (int index = m_captureToolObjects.size() - 1; index >= 0; --index) {
+        const QPointer<CaptureTool> toolItem = m_captureToolObjects.at(index);
+        if (toolItem.isNull() || toolItem->type() != CaptureTool::TYPE_TEXT) {
+            continue;
+        }
+        const QRect bounds = toolItem->boundingRect();
+        if (bounds.isValid()) {
+            const QRect hitRect = bounds.adjusted(
+              -kTextHitMargin, -kTextHitMargin, kTextHitMargin, kTextHitMargin);
+            if (hitRect.contains(pos)) {
+                return index;
+            }
+        }
+    }
+    return -1;
+}
+
 int CaptureWidget::selectToolItemAtPos(const QPoint& pos)
 {
     // Try to select existing tool, "-1" - no active tool
@@ -969,6 +995,21 @@ void CaptureWidget::mousePressEvent(QMouseEvent* e)
         return;
     } else if (e->button() == Qt::LeftButton) {
         m_mouseIsClicked = true;
+
+        if (!m_toolWidget && activeButtonToolType() == CaptureTool::TYPE_TEXT) {
+            const int textIndex = findTextObjectAt(m_mousePressedPos);
+            if (textIndex >= 0) {
+                const int oldToolSize = m_context.toolSize;
+                m_panel->setActiveLayer(textIndex);
+                drawObjectSelection();
+                if (oldToolSize != m_context.toolSize) {
+                    emit toolSizeChanged(m_context.toolSize);
+                }
+                updateSelectionState();
+                updateCursor();
+                return;
+            }
+        }
 
         // Click using a tool excluding tool MOVE
         if (startDrawObjectTool(m_mousePressedPos)) {
@@ -1042,6 +1083,11 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
     }
 
     m_context.mousePos = e->pos();
+    if (m_showCrosshairLines) {
+        updateCrosshairStrips(m_crosshairPos);
+        m_crosshairPos = e->pos();
+        updateCrosshairStrips(m_crosshairPos);
+    }
     if (e->buttons() != Qt::LeftButton) {
         updateTool(activeButtonTool());
         updateCursor();
@@ -1049,7 +1095,9 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
     }
 
     // The rest assumes that left mouse button is clicked
-    if (!m_activeButton && m_panel->activeLayerIndex() >= 0) {
+    if ((!m_activeButton ||
+         (activeButtonToolType() == CaptureTool::TYPE_TEXT && !m_toolWidget)) &&
+        !m_activeTool && m_panel->activeLayerIndex() >= 0) {
         // Move existing object
         if (!m_startMove) {
             // Check for the minimal offset to start moving an object
@@ -1152,6 +1200,7 @@ void CaptureWidget::mouseReleaseEvent(QMouseEvent* e)
     }
     m_mouseIsClicked = false;
     m_activeToolIsMoved = false;
+    m_startMove = false;
 
     updateSelectionState();
     updateCursor();
@@ -1276,6 +1325,15 @@ void CaptureWidget::wheelEvent(QWheelEvent* e)
     }
 
     setToolSize(m_context.toolSize + toolSizeOffset);
+}
+
+void CaptureWidget::leaveEvent(QEvent* event)
+{
+    if (m_showCrosshairLines && !m_crosshairPos.isNull()) {
+        updateCrosshairStrips(m_crosshairPos);
+        m_crosshairPos = QPoint();
+    }
+    QWidget::leaveEvent(event);
 }
 
 void CaptureWidget::resizeEvent(QResizeEvent* e)
@@ -1816,43 +1874,31 @@ void CaptureWidget::initShortcuts()
                 this,
                 SLOT(startColorGrab()));
 
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_RESIZE_LEFT")),
-                m_selection,
-                SLOT(resizeLeft()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_RESIZE_RIGHT")),
-                m_selection,
-                SLOT(resizeRight()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_RESIZE_UP")),
-                m_selection,
-                SLOT(resizeUp()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_RESIZE_DOWN")),
-                m_selection,
-                SLOT(resizeDown()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_SYM_RESIZE_LEFT")),
-                m_selection,
-                SLOT(symResizeLeft()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_SYM_RESIZE_RIGHT")),
-                m_selection,
-                SLOT(symResizeRight()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_SYM_RESIZE_UP")),
-                m_selection,
-                SLOT(symResizeUp()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_SYM_RESIZE_DOWN")),
-                m_selection,
-                SLOT(symResizeDown()));
+    auto bindSelectionShortcut = [this](const char* keyName,
+                                        void (SelectionWidget::*slot)()) {
+        const auto shortcuts =
+          newShortcut(QKeySequence(m_config.shortcut(keyName)), this, nullptr);
+        for (auto* sc : shortcuts) {
+            connect(sc, &QShortcut::activated, m_selection, slot);
+        }
+    };
 
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_MOVE_LEFT")),
-                m_selection,
-                SLOT(moveLeft()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_MOVE_RIGHT")),
-                m_selection,
-                SLOT(moveRight()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_MOVE_UP")),
-                m_selection,
-                SLOT(moveUp()));
-    newShortcut(QKeySequence(m_config.shortcut("TYPE_MOVE_DOWN")),
-                m_selection,
-                SLOT(moveDown()));
+    bindSelectionShortcut("TYPE_RESIZE_LEFT", &SelectionWidget::resizeLeft);
+    bindSelectionShortcut("TYPE_RESIZE_RIGHT", &SelectionWidget::resizeRight);
+    bindSelectionShortcut("TYPE_RESIZE_UP", &SelectionWidget::resizeUp);
+    bindSelectionShortcut("TYPE_RESIZE_DOWN", &SelectionWidget::resizeDown);
+    bindSelectionShortcut("TYPE_SYM_RESIZE_LEFT",
+                          &SelectionWidget::symResizeLeft);
+    bindSelectionShortcut("TYPE_SYM_RESIZE_RIGHT",
+                          &SelectionWidget::symResizeRight);
+    bindSelectionShortcut("TYPE_SYM_RESIZE_UP", &SelectionWidget::symResizeUp);
+    bindSelectionShortcut("TYPE_SYM_RESIZE_DOWN",
+                          &SelectionWidget::symResizeDown);
+
+    bindSelectionShortcut("TYPE_MOVE_LEFT", &SelectionWidget::moveLeft);
+    bindSelectionShortcut("TYPE_MOVE_RIGHT", &SelectionWidget::moveRight);
+    bindSelectionShortcut("TYPE_MOVE_UP", &SelectionWidget::moveUp);
+    bindSelectionShortcut("TYPE_MOVE_DOWN", &SelectionWidget::moveDown);
 
     newShortcut(
       QKeySequence(m_config.shortcut("TYPE_CANCEL")), this, SLOT(cancel()));
@@ -1960,6 +2006,15 @@ void CaptureWidget::updateCursor()
 {
     if (m_colorPicker && m_colorPicker->isVisible()) {
         setCursor(Qt::ArrowCursor);
+    } else if (activeButtonToolType() == CaptureTool::TYPE_TEXT &&
+               !m_toolWidget && !m_activeTool) {
+        if (m_startMove) {
+            setCursor(Qt::ClosedHandCursor);
+        } else if (findTextObjectAt(mapFromGlobal(QCursor::pos())) >= 0) {
+            setCursor(Qt::OpenHandCursor);
+        } else {
+            setCursor(Qt::CrossCursor);
+        }
     } else if (m_activeButton != nullptr &&
                activeButtonToolType() != CaptureTool::TYPE_MOVESELECTION) {
         setCursor(Qt::CrossCursor);
@@ -2305,7 +2360,9 @@ void CaptureWidget::drawObjectSelection()
         if (m_context.toolSize != toolItem->size()) {
             m_context.toolSize = toolItem->size();
         }
-        if (activeToolObject() && m_activeButton) {
+        if (activeToolObject() && m_activeButton &&
+            !(activeButtonToolType() == CaptureTool::TYPE_TEXT &&
+              toolItem->type() == CaptureTool::TYPE_TEXT)) {
             uncheckActiveTool();
         }
     }
@@ -2481,6 +2538,10 @@ void CaptureWidget::childEnter()
     if (m_magnifier) {
         m_magnifier->hide();
     }
+    if (m_showCrosshairLines && !m_crosshairPos.isNull()) {
+        updateCrosshairStrips(m_crosshairPos);
+        m_crosshairPos = QPoint();
+    }
     updateTool(activeButtonTool());
 }
 
@@ -2588,6 +2649,33 @@ void CaptureWidget::drawErrorMessage(const QString& msg, QPainter* painter)
         painter->setPen(textColor);
         painter->drawText(textRect, msg);
     }
+}
+
+void CaptureWidget::updateCrosshairStrips(const QPoint& pos)
+{
+    if (pos.isNull()) {
+        return;
+    }
+    update(QRect(0, pos.y() - 1, width(), 3));
+    update(QRect(pos.x() - 1, 0, 3, height()));
+}
+
+void CaptureWidget::drawCrosshairLines(QPainter& painter)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setPen(QPen(QColor(0, 0, 0, 120), 1));
+    painter.drawLine(
+      0, m_crosshairPos.y() + 1, width(), m_crosshairPos.y() + 1);
+    painter.drawLine(
+      m_crosshairPos.x() + 1, 0, m_crosshairPos.x() + 1, height());
+
+    QColor lineColor = m_uiColor;
+    lineColor.setAlpha(200);
+    painter.setPen(QPen(lineColor, 1));
+    painter.drawLine(0, m_crosshairPos.y(), width(), m_crosshairPos.y());
+    painter.drawLine(m_crosshairPos.x(), 0, m_crosshairPos.x(), height());
+    painter.restore();
 }
 
 void CaptureWidget::drawInactiveRegion(QPainter* painter)

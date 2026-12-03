@@ -111,6 +111,8 @@ private:
     void initShowStartupLaunchMessage();
     void initShowTrayIcon();
     void initSquareMagnifier();
+    void initShowCrosshairLines();
+    void initSquareSelectionHandles();
     void initUndoLimit();
     void initUploadWithoutConfirmation();
     void initUseJpgForClipboard();
@@ -191,6 +193,8 @@ private:
     QCheckBox* m_predefinedColorPaletteLarge;
     QCheckBox* m_showMagnifier;
     QCheckBox* m_squareMagnifier;
+    QCheckBox* m_showCrosshairLines;
+    QCheckBox* m_squareSelectionHandles;
     QCheckBox* m_copyOnDoubleClick;
     QCheckBox* m_showSelectionGeometry;
     QComboBox* m_selectGeometryLocation;

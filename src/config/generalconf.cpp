@@ -86,6 +86,8 @@ GeneralConf::GeneralConf(QWidget* parent)
 
     initShowMagnifier();
     initSquareMagnifier();
+    initShowCrosshairLines();
+    initSquareSelectionHandles();
     initJpegQuality();
     initArrowMoveStep();
     initArrowResizeStep();
@@ -125,6 +127,8 @@ void GeneralConf::_updateComponents(bool allowEmptySavePath)
     m_allowMultipleGuiInstances->setChecked(config.allowMultipleGuiInstances());
     m_showMagnifier->setChecked(config.showMagnifier());
     m_squareMagnifier->setChecked(config.squareMagnifier());
+    m_showCrosshairLines->setChecked(config.showCrosshairLines());
+    m_squareSelectionHandles->setChecked(config.squareSelectionHandles());
     m_saveLastRegion->setChecked(config.saveLastRegion());
     m_saveLastRegionOnCancel->setChecked(config.saveLastRegionOnCancel());
     m_saveLastRegionOnCancel->setEnabled(config.saveLastRegion());
@@ -959,6 +963,31 @@ void GeneralConf::initSquareMagnifier()
     m_scrollAreaLayout->addWidget(m_squareMagnifier);
     connect(m_squareMagnifier, &QCheckBox::clicked, [](bool checked) {
         ConfigHandler().setSquareMagnifier(checked);
+    });
+}
+
+void GeneralConf::initShowCrosshairLines()
+{
+    m_showCrosshairLines =
+      new QCheckBox(tr("Show cursor crosshair lines"), this);
+    m_showCrosshairLines->setToolTip(
+      tr("Draw full-screen horizontal and vertical alignment lines through the "
+         "cursor while selecting"));
+    m_scrollAreaLayout->addWidget(m_showCrosshairLines);
+    connect(m_showCrosshairLines, &QCheckBox::clicked, [](bool checked) {
+        ConfigHandler().setShowCrosshairLines(checked);
+    });
+}
+
+void GeneralConf::initSquareSelectionHandles()
+{
+    m_squareSelectionHandles =
+      new QCheckBox(tr("Square selection handles"), this);
+    m_squareSelectionHandles->setToolTip(
+      tr("Use square resize handles on the capture selection border"));
+    m_scrollAreaLayout->addWidget(m_squareSelectionHandles);
+    connect(m_squareSelectionHandles, &QCheckBox::clicked, [](bool checked) {
+        ConfigHandler().setSquareSelectionHandles(checked);
     });
 }
 

@@ -152,6 +152,9 @@ private slots:
     void testCaptureToolObjectsMovePreservesObjects();
     void testSaveToFilesystemWithoutExtensionFallsBackToPng();
     void testValueHandlerExpectedMessageFormatting();
+    void testTextToolFindInsideBoundingRect();
+    void testSelectionWidgetKeyboardInitAndAcceleration();
+    void testCrosshairAndSquareHandlesConfig();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testQtRuntimeDeployedForStandaloneLaunch();
@@ -2232,6 +2235,126 @@ void SlickShotTests::testValueHandlerExpectedMessageFormatting()
     QCOMPARE(
       colors.expected(),
       QStringLiteral("list of colors(min 2 and max 16) separated by comma"));
+}
+
+void SlickShotTests::testTextToolFindInsideBoundingRect()
+{
+    QObject owner;
+    CaptureToolObjects objects(&owner);
+
+    auto* textTool = new TextTool(&owner);
+    CaptureContext ctx;
+    ctx.color = Qt::white;
+    ctx.toolSize = 10;
+    textTool->drawStart(ctx);
+    if (auto* editor = qobject_cast<TextWidget*>(textTool->widget())) {
+        editor->setPlainText(QStringLiteral("Hello   World"));
+    }
+    textTool->setEditMode(false);
+    textTool->drawEnd(QPoint(40, 40));
+
+    QPixmap canvas(300, 120);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas);
+        textTool->process(painter, canvas);
+    }
+
+    const QRect bounds = textTool->boundingRect();
+    QVERIFY(bounds.isValid());
+    QVERIFY(bounds.width() > 20);
+
+    objects.append(textTool);
+    // Clicking anywhere inside the placed text's bounding box (including the
+    // whitespace gap in the center) must hit the text object so it can be
+    // moved.
+    QCOMPARE(objects.find(bounds.center(), canvas.size()), 0);
+
+    // Moving the stored text object updates its bounding rect and hit position.
+    auto stored = objects.at(0);
+    QVERIFY(!stored.isNull());
+    const QPoint newTopLeft(120, 70);
+    stored->move(newTopLeft);
+    QCOMPARE(stored->boundingRect().topLeft(), newTopLeft);
+    QCOMPARE(objects.find(stored->boundingRect().center(), canvas.size()), 0);
+    QCOMPARE(objects.find(QPoint(10, 10), canvas.size()), -1);
+}
+
+void SlickShotTests::testSelectionWidgetKeyboardInitAndAcceleration()
+{
+    ConfigHandler config;
+    const int origMove = config.arrowMoveStep();
+    config.setArrowMoveStep(1);
+
+    QWidget parent;
+    parent.resize(800, 600);
+    parent.show();
+    SelectionWidget selection(Qt::red, &parent);
+    selection.hide();
+    QVERIFY(selection.geometry().isEmpty());
+
+    // First keyboard move on an empty hidden selection initializes a centered
+    // selection and makes it visible.
+    selection.moveRight();
+    QVERIFY(selection.isVisible());
+    QVERIFY(!selection.geometry().isEmpty());
+    const QRect initial = selection.geometry();
+
+    // Rapid repeated calls in the same direction accelerate past the 1px base.
+    for (int i = 0; i < 15; ++i) {
+        selection.moveRight();
+    }
+    const int movedPx = selection.geometry().left() - initial.left();
+    QVERIFY2(
+      movedPx > 15,
+      qPrintable(QStringLiteral("Expected accelerated move > 15px, got %1")
+                   .arg(movedPx)));
+
+    // Hiding a selection with existing geometry and pressing move re-shows it
+    // at its existing bounds instead of moving invisibly.
+    const QRect beforeHide = selection.geometry();
+    selection.hide();
+    selection.moveRight();
+    QVERIFY(selection.isVisible());
+    QCOMPARE(selection.geometry(), beforeHide);
+
+    // Exercise the actual CaptureWidget shortcut path when m_selection starts
+    // hidden (the normal hotkey launch path).
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+    auto* capSelection = capture.findChild<SelectionWidget*>();
+    QVERIFY(capSelection != nullptr);
+    QVERIFY(capSelection->isHidden());
+    QTest::keyClick(&capture, Qt::Key_Right);
+    QCoreApplication::processEvents();
+    QVERIFY(!capSelection->isHidden());
+    QVERIFY(!capSelection->geometry().isEmpty());
+    capture.close();
+
+    config.setArrowMoveStep(origMove);
+}
+
+void SlickShotTests::testCrosshairAndSquareHandlesConfig()
+{
+    ConfigHandler config;
+    const bool origCrosshair = config.showCrosshairLines();
+    const bool origSquare = config.squareSelectionHandles();
+
+    config.resetValue(QStringLiteral("showCrosshairLines"));
+    config.resetValue(QStringLiteral("squareSelectionHandles"));
+    QCOMPARE(config.showCrosshairLines(), false);
+    QCOMPARE(config.squareSelectionHandles(), false);
+
+    config.setShowCrosshairLines(true);
+    config.setSquareSelectionHandles(true);
+    QCOMPARE(config.showCrosshairLines(), true);
+    QCOMPARE(config.squareSelectionHandles(), true);
+
+    config.setShowCrosshairLines(origCrosshair);
+    config.setSquareSelectionHandles(origSquare);
 }
 
 #if defined(Q_OS_WIN)

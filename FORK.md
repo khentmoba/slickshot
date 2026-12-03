@@ -1,8 +1,8 @@
 # Fork Ledger
 
 Upstream repo: `flameshot-org/flameshot` (`upstream/master`)
-Upstream tip SHA: dcc3bd3175495e04832c4aac0868f1dd15aba2ca
-Upstream issues scanned: 2026-11-18
+Upstream tip SHA: e9eccbfb851c5393e343a3360ae52575fadff32e
+Upstream issues scanned: 2026-12-03
 
 ## Mirrored Issues
 
@@ -19,6 +19,9 @@ Upstream issues scanned: 2026-11-18
 - upstream #4854 → fork #33 (better secure pixelation: pixelate only text)
 - upstream #4834 → fork #34 (watermark tool, transparency, and rotation)
 - upstream #4978 → fork #35 (C2PA provenance metadata in exported screenshots)
+- upstream #5078 → fork #47 (Windows hotkey recovery after boot/idle/sleep; UIPI limits elevated fullscreen games)
+- upstream #5077 → fork #48 (optional cursor crosshair alignment lines and square selection handles)
+- upstream #3570 → fork #49 (keyboard-only interactive capture selection and arrow-key acceleration)
 
 ## Already Fixed in Fork
 
@@ -33,6 +36,7 @@ Upstream issues scanned: 2026-11-18
 - upstream #4851 (double scaling / Pin offset on Windows 11): fixed in `9a06db4a` (#4907)
 - upstream #4921 (Italian `it_CH` localization fallback): fixed in `d3b0d5ea` (#4932)
 - upstream #4996 (outdated `README.md` links): fixed in `49dfb928` (#4998)
+- upstream #4062 (text tool ignoring first edit): fixed in `93989f09` (#5059)
 
 ## Needs Repro (Not Mirrored)
 
@@ -42,10 +46,10 @@ Upstream issues scanned: 2026-11-18
 
 ## Not Affected
 
-- **Linux / Wayland / X11 / Flatpak / AppImage-only** (SlickShot targets Windows first): #5062, #5058, #5053, #5051, #5023, #5015, #5007, #5001, #4990, #4989, #4983, #4969, #4966, #4948, #4942, #4938, #4927, #4925, #4920, #4915, #4914, #4896, #4895, #4894, #4883, #4873, #4871, #4869, #4862, #4849, #4848, #4844, #4843, #4840, #4838, #4837, #4833, #4824, #4823, #4820, #4818, #4815, #4812, #4809, #4808.
-- **macOS-only** (SlickShot targets Windows first): #5055, #5039, #5005, #4976, #4964, #4953, #4951, #4940, #4930, #4910, #4859, #4850, #4825, #4817, #4814, #4810.
+- **Linux / Wayland / X11 / Flatpak / AppImage-only** (SlickShot targets Windows first): #5070, #5065, #5062, #5058, #5053, #5051, #5023, #5015, #5007, #5001, #4990, #4989, #4983, #4969, #4966, #4948, #4942, #4938, #4927, #4925, #4920, #4915, #4914, #4896, #4895, #4894, #4883, #4873, #4871, #4869, #4862, #4849, #4848, #4844, #4843, #4840, #4838, #4837, #4833, #4824, #4823, #4820, #4818, #4815, #4812, #4809, #4808, #4471, #3779, #3405, #535, #193.
+- **macOS-only** (SlickShot targets Windows first): #5073, #5055, #5039, #5005, #4976, #4964, #4953, #4951, #4940, #4930, #4910, #4859, #4850, #4825, #4817, #4814, #4810, #4137, #3463.
 - **Windows MSI-only** (SlickShot uses NSIS in `packaging/win-installer/SlickShot.nsi`): #4955.
-- **Closed as expected behavior / duplicate / not planned**: #5045 (intended unload-from-memory behavior), #5018 (empty spam), #5013 (duplicate), #4933 (duplicate), #4926 (Satty courtesy notice), #4880 (intended v14 behavior), #4865 (Imgur docs; Imgur disabled by default), #4852 (expected `Alt+PrtSc` modifier behavior), #4821 (expected CLI final-action behavior), #4805 (closed feature request).
+- **Closed as expected behavior / duplicate / not planned**: #5064 (already supported via Ctrl+mouse wheel), #5045 (intended unload-from-memory behavior), #5018 (empty spam), #5013 (duplicate), #4933 (duplicate), #4926 (Satty courtesy notice), #4880 (intended v14 behavior), #4865 (Imgur docs; Imgur disabled by default), #4852 (expected `Alt+PrtSc` modifier behavior), #4821 (expected CLI final-action behavior), #4805 (closed feature request).
 
 ## Merged Commits
 
@@ -53,6 +57,9 @@ Upstream issues scanned: 2026-11-18
 - `88a968c85c` → `38c805bf` (Let the text tool handle Ctrl+Backspace and other word deletion keys)
 
 ### Skipped
+- `e9eccbfb85` (Fix first text edit being discarded after double-click, #5059) — Already ported in fork commit `93989f09`.
+- `6a50b3a4e6` (fix(cli): keep geometry out of raw PNG output, #5074) — Already fixed in fork commit `dc00c125`.
+- `98f170bbab` (snap: Add missing monochrome icon and disable update checker, #5076) — Linux Snap packaging only.
 - `75ac1fdbb5` (rename idle close setting) — Non-Windows option and introduces Flameshot branding in UI.
 - `1dfa279786` (Translations update from Hosted Weblate) — Upstream Weblate translations for Flameshot strings.
 - `dcc3bd3175` (Translations update from Hosted Weblate) — Upstream Weblate Swedish translation.
@@ -86,6 +93,11 @@ PR #4970 @ 04830a8887: Watch (Resize objects by dragging handles; large cross-cu
 PR #4965 @ e96a04d41c: Watch (Multi-display capture following cursor; evaluate against fork's Windows capture path)
 
 ### Skipped
+PR #5081 @ a1f2e25333: Skip (Fork draws dimmed area with borderless fillRect strips in drawInactiveRegion)
+PR #5080 @ febf243d20: Skip (macOS display ICC profiles only)
+PR #5079 @ 87f7e0052b: Skip (macOS Dock button positioning only)
+PR #5075 @ 761e5ebeb0: Skip (Linux monitor resolution capture fix only)
+PR #5072 @ aa67e21f2a: Skip (Fork already formats the normalized pattern in FileNameHandler::parseFilename)
 PR #5061 @ 6e05c70a01: Skip (Docs for Imgur uploads; Imgur is disabled by default in SlickShot)
 PR #5059 @ 5cd3859863: Skip (Already ported in fork commit 93989f09)
 PR #5056 @ afaea02611: Skip (Already ported in fork commit 726341d4)
