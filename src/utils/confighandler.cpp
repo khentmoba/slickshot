@@ -13,6 +13,7 @@
 #include <QFileSystemWatcher>
 #include <QKeySequence>
 #include <QMap>
+#include <QSet>
 #include <QSharedPointer>
 #include <QStandardPaths>
 #include <QVector>
@@ -297,7 +298,8 @@ ConfigHandler::ConfigHandler()
         ensureFileWatched();
         QObject::connect(m_configWatcher.data(),
                          &QFileSystemWatcher::fileChanged,
-                         [](const QString& fileName) {
+                         this,
+                         [this](const QString& fileName) {
                              // A config change may fix (or introduce) an
                              // error, so the cached validation is stale.
                              m_configErrorsChecked = false;

@@ -532,7 +532,7 @@ void CaptureWidget::showxywh()
 
 void CaptureWidget::initHelpMessage()
 {
-    QList<QPair<QString, QString>> keyMap;
+    QList<std::pair<QString, QString>> keyMap;
     keyMap << std::pair(tr("Mouse"), tr("Select screenshot area"));
     keyMap << std::pair(tr("Left Click"), tr("Select window under cursor"));
     using CT = CaptureTool;
@@ -626,7 +626,7 @@ void CaptureWidget::initQuitPrompt()
     }
     m_quitPrompt->hide();
 
-    QObject::connect(check, &QCheckBox::clicked, [](bool checked) {
+    QObject::connect(check, &QCheckBox::clicked, this, [](bool checked) {
         ConfigHandler().setShowQuitPrompt(!checked);
     });
 }
