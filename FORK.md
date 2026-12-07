@@ -56,7 +56,7 @@ Upstream issues scanned: 2026-12-07
 
 ### Ported
 - `88a968c85c` → `38c805bf` (Let the text tool handle Ctrl+Backspace and other word deletion keys)
-- `7c69934270` → `b896d733` (Optional Qt strict mode analyzer and the fixes it flags; screenshotsaver hunk already present in fork, fork-only connect contexts added in `9d48f20f`)
+- `7c69934270` → `b896d733` (Optional Qt strict mode analyzer and the fixes it flags; screenshotsaver hunk already present in fork, fork-only connect contexts added in `9d48f20f`; config watcher keeps the static watcher as connect context instead of `this`, which dies with the first temporary ConfigHandler — see `8de5f1fa`)
 - `434a7add1f` → `b896d733` (Fix "caputre" comment typo in main.cpp)
 
 ### Skipped
