@@ -15,7 +15,7 @@ StrftimeChooserWidget::StrftimeChooserWidget(QWidget* parent)
     quint8 row = 0;
     quint8 col = 0;
     for (auto it = m_buttonData.cbegin(); it != m_buttonData.cend(); ++it) {
-        QString variable = it.value();
+        const QString& variable = it.value();
         auto* button = new QPushButton(this);
         button->setText(tr(it.key().toStdString().data()));
         button->setToolTip(variable);
