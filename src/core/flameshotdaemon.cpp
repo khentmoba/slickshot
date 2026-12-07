@@ -285,7 +285,7 @@ void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
     auto* pin = new PinWidget(capture, geometry);
     s_localPins.append(pin);
     QObject::connect(
-      pin, &QObject::destroyed, [pin]() { s_localPins.removeOne(pin); });
+      pin, &QObject::destroyed, qApp, [pin]() { s_localPins.removeOne(pin); });
     pin->show();
     pin->activateWindow();
 }

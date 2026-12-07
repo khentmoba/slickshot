@@ -53,6 +53,7 @@ bool isSystemDarkMode()
         g_colorSchemeConnected = true;
         QObject::connect(QGuiApplication::styleHints(),
                          &QStyleHints::colorSchemeChanged,
+                         qApp,
                          []() { g_cachedDarkMode.reset(); });
     }
 #endif
