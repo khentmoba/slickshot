@@ -1,8 +1,8 @@
 # Fork Ledger
 
 Upstream repo: `flameshot-org/flameshot` (`upstream/master`)
-Upstream tip SHA: e9eccbfb851c5393e343a3360ae52575fadff32e
-Upstream issues scanned: 2026-12-03
+Upstream tip SHA: 00167c5ba50415aba3565e9751bdafa9130339d2
+Upstream issues scanned: 2026-12-07
 
 ## Mirrored Issues
 
@@ -37,6 +37,7 @@ Upstream issues scanned: 2026-12-03
 - upstream #4921 (Italian `it_CH` localization fallback): fixed in `d3b0d5ea` (#4932)
 - upstream #4996 (outdated `README.md` links): fixed in `49dfb928` (#4998)
 - upstream #4062 (text tool ignoring first edit): fixed in `93989f09` (#5059)
+- upstream #3038 (quick capture of previous area): fixed in fork by "Use last region" and the instant capture shortcut (fork #32)
 
 ## Needs Repro (Not Mirrored)
 
@@ -46,17 +47,20 @@ Upstream issues scanned: 2026-12-03
 
 ## Not Affected
 
-- **Linux / Wayland / X11 / Flatpak / AppImage-only** (SlickShot targets Windows first): #5070, #5065, #5062, #5058, #5053, #5051, #5023, #5015, #5007, #5001, #4990, #4989, #4983, #4969, #4966, #4948, #4942, #4938, #4927, #4925, #4920, #4915, #4914, #4896, #4895, #4894, #4883, #4873, #4871, #4869, #4862, #4849, #4848, #4844, #4843, #4840, #4838, #4837, #4833, #4824, #4823, #4820, #4818, #4815, #4812, #4809, #4808, #4471, #3779, #3405, #535, #193.
-- **macOS-only** (SlickShot targets Windows first): #5073, #5055, #5039, #5005, #4976, #4964, #4953, #4951, #4940, #4930, #4910, #4859, #4850, #4825, #4817, #4814, #4810, #4137, #3463.
+- **Linux / Wayland / X11 / Flatpak / AppImage-only** (SlickShot targets Windows first): #4803, #5070, #5065, #5062, #5058, #5053, #5051, #5023, #5015, #5007, #5001, #4990, #4989, #4983, #4969, #4966, #4948, #4942, #4938, #4927, #4925, #4920, #4915, #4914, #4896, #4895, #4894, #4883, #4873, #4871, #4869, #4862, #4849, #4848, #4844, #4843, #4840, #4838, #4837, #4833, #4824, #4823, #4820, #4818, #4815, #4812, #4809, #4808, #4471, #3779, #3405, #535, #193.
+- **macOS-only** (SlickShot targets Windows first): #3236, #5073, #5055, #5039, #5005, #4976, #4964, #4953, #4951, #4940, #4930, #4910, #4859, #4850, #4825, #4817, #4814, #4810, #4137, #3463.
 - **Windows MSI-only** (SlickShot uses NSIS in `packaging/win-installer/SlickShot.nsi`): #4955.
-- **Closed as expected behavior / duplicate / not planned**: #5064 (already supported via Ctrl+mouse wheel), #5045 (intended unload-from-memory behavior), #5018 (empty spam), #5013 (duplicate), #4933 (duplicate), #4926 (Satty courtesy notice), #4880 (intended v14 behavior), #4865 (Imgur docs; Imgur disabled by default), #4852 (expected `Alt+PrtSc` modifier behavior), #4821 (expected CLI final-action behavior), #4805 (closed feature request).
+- **Closed as expected behavior / duplicate / not planned**: #5087 (duplicate feature request), #5086 (duplicate; fork shortcuts are fully configurable, fork #31), #5064 (already supported via Ctrl+mouse wheel), #5045 (intended unload-from-memory behavior), #5018 (empty spam), #5013 (duplicate), #4933 (duplicate), #4926 (Satty courtesy notice), #4880 (intended v14 behavior), #4865 (Imgur docs; Imgur disabled by default), #4852 (expected `Alt+PrtSc` modifier behavior), #4821 (expected CLI final-action behavior), #4805 (closed feature request).
 
 ## Merged Commits
 
 ### Ported
 - `88a968c85c` → `38c805bf` (Let the text tool handle Ctrl+Backspace and other word deletion keys)
+- `7c69934270` → `b896d733` (Optional Qt strict mode analyzer and the fixes it flags; screenshotsaver hunk already present in fork, fork-only connect contexts added in `9d48f20f`; config watcher keeps the static watcher as connect context instead of `this`, which dies with the first temporary ConfigHandler — see `8de5f1fa`)
+- `434a7add1f` → `b896d733` (Fix "caputre" comment typo in main.cpp)
 
 ### Skipped
+- `00167c5ba5` (docs: explain how to enable Imgur uploads, #5061) — Docs for Imgur uploads; Imgur is disabled by default in SlickShot.
 - `e9eccbfb85` (Fix first text edit being discarded after double-click, #5059) — Already ported in fork commit `93989f09`.
 - `6a50b3a4e6` (fix(cli): keep geometry out of raw PNG output, #5074) — Already fixed in fork commit `dc00c125`.
 - `98f170bbab` (snap: Add missing monochrome icon and disable update checker, #5076) — Linux Snap packaging only.
@@ -83,6 +87,8 @@ PR #4972 @ 3890a245e7: Port (Automatic subdirectories in filename patterns → c
 PR #4943 @ ed6d2000d8: Port (Text tool drop shadow option → ee96a6c5)
 PR #4662 @ eea69ad5b1: Port (Configurable arrow key move/resize step sizes with edge-safe clamping → a7927d01)
 PR #3448 @ cad55467d4: Port (Edit pinned screenshot via context menu with monitor targeting → a7927d01)
+PR #5090 @ 4b93efa2af: Port (Report failed screenshot saves → f7647151)
+PR #5083 @ 464fdd6b06: Port (Daemon clipboard ownership instead of signal counting → 646fffb3)
 
 ### Watch
 PR #5047 @ f3a35cb7ce: Watch (Clickable save notification to open folder; supersedes #4691, check Windows notification behavior)
@@ -93,12 +99,15 @@ PR #4970 @ 04830a8887: Watch (Resize objects by dragging handles; large cross-cu
 PR #4965 @ e96a04d41c: Watch (Multi-display capture following cursor; evaluate against fork's Windows capture path)
 
 ### Skipped
+PR #5092 @ 3059df4c6e: Skip (Draft Linux/Sway docs only)
+PR #5089 @ 8a04fa0c65: Skip (macOS focus return only)
+PR #5088 @ d60a19ac98: Skip (Typo churn across 51 files including fork-diverged UI and build files)
+PR #5085 @ 6ffc13fecb: Skip (FreeBSD-only selection drag changes)
 PR #5081 @ a1f2e25333: Skip (Fork draws dimmed area with borderless fillRect strips in drawInactiveRegion)
 PR #5080 @ febf243d20: Skip (macOS display ICC profiles only)
 PR #5079 @ 87f7e0052b: Skip (macOS Dock button positioning only)
 PR #5075 @ 761e5ebeb0: Skip (Linux monitor resolution capture fix only)
 PR #5072 @ aa67e21f2a: Skip (Fork already formats the normalized pattern in FileNameHandler::parseFilename)
-PR #5061 @ 6e05c70a01: Skip (Docs for Imgur uploads; Imgur is disabled by default in SlickShot)
 PR #5059 @ 5cd3859863: Skip (Already ported in fork commit 93989f09)
 PR #5056 @ afaea02611: Skip (Already ported in fork commit 726341d4)
 PR #5054 @ 1fe3f641ef: Skip (Linux GNOME / VirtualBox clipboard workaround)
@@ -106,7 +115,7 @@ PR #5044 @ 70db43b0dc: Skip (Already fixed in fork commit 791ba09f)
 PR #5043 @ 10a0f4458c: Skip (GIF recording; out of scope for SlickShot)
 PR #5042 @ 982a9480d2: Skip (Already ported in fork commits 18491acf and 5ea20ef4)
 PR #5037 @ 920c88e785: Skip (Wayland-only cursor fix)
-PR #5030 @ 495335378c: Skip (Wayland/X11-only cross-monitor selection)
+PR #5030 @ fec8660c42: Skip (Wayland/X11-only cross-monitor selection; re-triaged after head moved, still Unix-only)
 PR #5024 @ 1c2d510091: Skip (Linux i3-only fullscreen fix)
 PR #5014 @ b9d57bfccb: Skip (Wayland layer-shell only)
 PR #5009 @ 38f009f92f: Skip (Wayland portal pixel crop only)

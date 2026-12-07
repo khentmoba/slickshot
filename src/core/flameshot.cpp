@@ -613,7 +613,7 @@ bool Flameshot::resolveAnyConfigErrors()
     if (ConfigHandler::hasUnresolvedConfigErrors()) {
         auto* resolver = new ConfigResolver();
         QObject::connect(
-          resolver, &ConfigResolver::rejected, [resolver, &resolved]() {
+          resolver, &ConfigResolver::rejected, this, [resolver, &resolved]() {
               resolved = false;
               resolver->deleteLater();
               if (origin() == CLI) {
@@ -621,7 +621,7 @@ bool Flameshot::resolveAnyConfigErrors()
               }
           });
         QObject::connect(
-          resolver, &ConfigResolver::accepted, [resolver, &resolved]() {
+          resolver, &ConfigResolver::accepted, this, [resolver, &resolved]() {
               resolved = true;
               resolver->close();
               resolver->deleteLater();
@@ -722,11 +722,12 @@ void Flameshot::exportCapture(const QPixmap& capture,
         }
     }
 
+    bool saveFailed = false;
     if (tasks & CR::SAVE) {
         if (req.path().isEmpty()) {
             saveToFilesystemGUI(capture);
         } else {
-            saveToFilesystem(capture, path);
+            saveFailed = !saveToFilesystem(capture, path);
         }
     }
 
@@ -746,6 +747,11 @@ void Flameshot::exportCapture(const QPixmap& capture,
             AbstractLogger::info()
               << QObject::tr("Full screen screenshot pinned to screen");
         }
+    }
+
+    if (saveFailed) {
+        emit captureFailed();
+        return;
     }
 
 #ifdef ENABLE_IMGUR

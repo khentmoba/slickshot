@@ -13,6 +13,7 @@
 #include <QFileSystemWatcher>
 #include <QKeySequence>
 #include <QMap>
+#include <QSet>
 #include <QSharedPointer>
 #include <QStandardPaths>
 #include <QVector>
@@ -295,8 +296,11 @@ ConfigHandler::ConfigHandler()
         m_configWatcher.reset(new QFileSystemWatcher());
         qAddPostRoutine([]() { ConfigHandler::m_configWatcher.reset(); });
         ensureFileWatched();
+        // The context must outlive this first construction: ConfigHandler is
+        // often a temporary, and everything the lambda touches is static.
         QObject::connect(m_configWatcher.data(),
                          &QFileSystemWatcher::fileChanged,
+                         m_configWatcher.data(),
                          [](const QString& fileName) {
                              // A config change may fix (or introduce) an
                              // error, so the cached validation is stale.

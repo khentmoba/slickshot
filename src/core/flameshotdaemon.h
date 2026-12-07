@@ -71,6 +71,7 @@ signals:
 private:
     FlameshotDaemon();
     void quitIfIdle();
+    bool ownsClipboard() const;
     void attachPin(const QPixmap& pixmap, QRect geometry);
     void attachScreenshotToClipboard(const QPixmap& pixmap);
 
@@ -90,7 +91,6 @@ private:
 
     bool m_persist;
     bool m_hostingClipboard;
-    bool m_clipboardSignalBlocked;
     QList<QWidget*> m_widgets;
     TrayIcon* m_trayIcon;
 

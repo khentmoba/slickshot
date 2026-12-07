@@ -27,7 +27,7 @@ QHash<CaptureTool::Type, QIcon>& toolIconCache()
     static QHash<CaptureTool::Type, QIcon> cache;
     static const bool registered = []() {
         if (qApp) {
-            QObject::connect(qApp, &QCoreApplication::aboutToQuit, []() {
+            QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, []() {
                 toolIconCache().clear();
             });
         }
