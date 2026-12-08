@@ -74,7 +74,6 @@ data/flatpak/.flatpak-builder
 .DS_Store
 
 # Miscellaneous
-!docs/dev/Makefile
 aqtinstall.log
 
 # Nix
