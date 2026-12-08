@@ -22,6 +22,7 @@
 #include "tools/rectangle/rectangletool.h"
 #include "tools/redo/redotool.h"
 #include "tools/save/savetool.h"
+#include "tools/select/selecttool.h"
 #include "tools/selection/selectiontool.h"
 #include "tools/sizedecrease/sizedecreasetool.h"
 #include "tools/sizeincrease/sizeincreasetool.h"
@@ -61,6 +62,7 @@ CaptureTool* ToolFactory::CreateTool(CaptureTool::Type t, QObject* parent)
         if_TYPE_return_TOOL(TYPE_REDO, RedoTool);
         if_TYPE_return_TOOL(TYPE_PIN, PinTool);
         if_TYPE_return_TOOL(TYPE_TEXT, TextTool);
+        if_TYPE_return_TOOL(TYPE_SELECT, SelectTool);
         if_TYPE_return_TOOL(TYPE_CIRCLECOUNT, CircleCountTool);
         if_TYPE_return_TOOL(TYPE_SIZEINCREASE, SizeIncreaseTool);
         if_TYPE_return_TOOL(TYPE_SIZEDECREASE, SizeDecreaseTool);

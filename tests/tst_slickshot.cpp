@@ -15,6 +15,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QList>
+#include <QListWidget>
 #include <QMap>
 #include <QMimeData>
 #include <QPainter>
@@ -48,8 +49,10 @@
 #include "tools/pin/pinwidget.h"
 #include "tools/pixelate/pixelatetool.h"
 #include "tools/rectangle/rectangletool.h"
+#include "tools/select/selecttool.h"
 #include "tools/text/texttool.h"
 #include "tools/text/textwidget.h"
+#include "tools/toolfactory.h"
 #include "utils/appupdate.h"
 #include "utils/filenamehandler.h"
 #include "utils/geometryutils.h"
@@ -70,6 +73,7 @@
 #include "widgets/capture/overlaymessage.h"
 #include "widgets/capture/selectionwidget.h"
 #include "widgets/panel/colorgrabwidget.h"
+#include "widgets/panel/utilitypanel.h"
 #if defined(Q_OS_WIN)
 #include "utils/windowshdrcapture.h"
 #include <QtCore/qfloat16.h>
@@ -153,6 +157,9 @@ private slots:
     void testSaveToFilesystemWithoutExtensionFallsBackToPng();
     void testValueHandlerExpectedMessageFormatting();
     void testTextToolFindInsideBoundingRect();
+    void testSelectToolFactoryAndToolbar();
+    void testTextToolAddsSecondTextInOneClick();
+    void testSelectToolMovesAndDeletesObject();
     void testSelectionWidgetKeyboardInitAndAcceleration();
     void testCrosshairAndSquareHandlesConfig();
 #if defined(Q_OS_WIN)
@@ -684,13 +691,13 @@ void SlickShotTests::testButtonListNormalizeRemovesConsecutiveInvalid()
     const int arrow = static_cast<int>(CaptureTool::TYPE_ARROW);
     const int pencil = static_cast<int>(CaptureTool::TYPE_PENCIL);
 
-    // 7, 25, -1 and 9999 are not in CaptureToolButton::iterableButtonTypes.
+    // 7, 26, -1 and 9999 are not in CaptureToolButton::iterableButtonTypes.
     // Consecutive invalid values used to skip entries during forward removal.
-    QList<int> mixed{ 7, -1, arrow, 25, 7, pencil, -1 };
+    QList<int> mixed{ 7, -1, arrow, 26, 7, pencil, -1 };
     QVERIFY(ButtonList::normalizeButtons(mixed));
     QCOMPARE(mixed, QList<int>({ arrow, pencil }));
 
-    QList<int> edges{ -1, 7, pencil, arrow, 25, -1 };
+    QList<int> edges{ -1, 7, pencil, arrow, 26, -1 };
     QVERIFY(ButtonList::normalizeButtons(edges));
     QCOMPARE(edges, QList<int>({ pencil, arrow }));
 
@@ -698,7 +705,7 @@ void SlickShotTests::testButtonListNormalizeRemovesConsecutiveInvalid()
     QVERIFY(!ButtonList::normalizeButtons(clean));
     QCOMPARE(clean, QList<int>({ pencil, arrow }));
 
-    QList<int> allInvalid{ 7, 25, -1, 9999 };
+    QList<int> allInvalid{ 7, 26, -1, 9999 };
     QVERIFY(ButtonList::normalizeButtons(allInvalid));
     QVERIFY(allInvalid.isEmpty());
 }
@@ -2278,6 +2285,176 @@ void SlickShotTests::testTextToolFindInsideBoundingRect()
     QCOMPARE(stored->boundingRect().topLeft(), newTopLeft);
     QCOMPARE(objects.find(stored->boundingRect().center(), canvas.size()), 0);
     QCOMPARE(objects.find(QPoint(10, 10), canvas.size()), -1);
+}
+
+void SlickShotTests::testSelectToolFactoryAndToolbar()
+{
+    ToolFactory factory;
+    std::unique_ptr<CaptureTool> tool(
+      factory.CreateTool(CaptureTool::TYPE_SELECT));
+    QVERIFY(tool != nullptr);
+    QCOMPARE(tool->type(), CaptureTool::TYPE_SELECT);
+    QVERIFY(tool->isSelectable());
+    QVERIFY(!tool->icon(Qt::black, true).isNull());
+
+    QVERIFY(CaptureToolButton::getIterableButtonTypes().contains(
+      CaptureTool::TYPE_SELECT));
+
+    // The Select tool must not be treated as a drawing tool by the editor.
+    std::unique_ptr<CaptureTool> copy(tool->copy(nullptr));
+    QVERIFY(copy != nullptr);
+    QCOMPARE(copy->type(), CaptureTool::TYPE_SELECT);
+}
+
+void SlickShotTests::testTextToolAddsSecondTextInOneClick()
+{
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+    auto* layers = panel->findChild<QListWidget*>();
+    QVERIFY(layers != nullptr);
+
+    QTest::keyClick(&capture, Qt::Key_T);
+    QCoreApplication::processEvents();
+
+    // First text: one click opens the editor at the click point.
+    QTest::mouseClick(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(200, 150));
+    QCoreApplication::processEvents();
+    auto* firstEditor = capture.findChild<TextWidget*>();
+    QVERIFY(firstEditor != nullptr);
+    firstEditor->setPlainText(QStringLiteral("First"));
+    QCOMPARE(capture.captureToolObjects().size(), 0);
+
+    // A single click away commits the first text and opens a fresh editor for
+    // the second one. It used to only commit, so the next text needed another
+    // click.
+    QTest::mouseClick(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(350, 250));
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(layers->count(), 2);
+    auto* secondEditor = capture.findChild<TextWidget*>();
+    QVERIFY(secondEditor != nullptr);
+    QVERIFY(secondEditor != firstEditor);
+    secondEditor->setPlainText(QStringLiteral("Second"));
+
+    QVERIFY(capture.commitCurrentTool());
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 2);
+    QCOMPARE(layers->count(), 3);
+
+    // The committed text sits where it was placed, not at the top-left corner.
+    const QRect firstRect = capture.captureToolObjects().at(0)->boundingRect();
+    const QRect secondRect = capture.captureToolObjects().at(1)->boundingRect();
+    QCOMPARE(firstRect.topLeft(), QPoint(200, 150));
+    QCOMPARE(secondRect.topLeft(), QPoint(350, 250));
+    QVERIFY(firstRect.isValid());
+    QVERIFY(secondRect.isValid());
+
+    // The Select tool moves the text by exactly the drag delta instead of
+    // snapping it to the cursor.
+    QTest::keyClick(&capture, Qt::Key_V);
+    QCoreApplication::processEvents();
+    QTest::mousePress(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(210, 160));
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), 0);
+    const auto sendDragMove = [&capture](const QPoint& pos) {
+        QMouseEvent event(QEvent::MouseMove,
+                          QPointF(pos),
+                          QPointF(capture.mapToGlobal(pos)),
+                          Qt::NoButton,
+                          Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(&capture, &event);
+    };
+    sendDragMove(QPoint(212, 162));
+    sendDragMove(QPoint(230, 180));
+    sendDragMove(QPoint(240, 190));
+    QTest::mouseRelease(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(240, 190));
+    QCoreApplication::processEvents();
+    const QRect moved = capture.captureToolObjects().at(0)->boundingRect();
+    QCOMPARE(moved.topLeft(), firstRect.topLeft() + QPoint(10, 10));
+
+    capture.close();
+}
+
+void SlickShotTests::testSelectToolMovesAndDeletesObject()
+{
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    CaptureToolObjects objects;
+    auto* arrow = new ArrowTool();
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(100, 100);
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    arrow->drawStart(ctx);
+    arrow->drawMove(QPoint(240, 160));
+    arrow->drawEnd(QPoint(240, 160));
+    {
+        // Fill the arrow path cache so boundingRect() is stable.
+        QPixmap canvas(800, 600);
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        arrow->process(painter, canvas);
+    }
+    objects.append(arrow);
+    delete arrow;
+    capture.setCaptureToolObjects(objects);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    const QRect original = capture.captureToolObjects().first()->boundingRect();
+    QVERIFY(original.isValid());
+
+    QTest::keyClick(&capture, Qt::Key_V);
+    QCoreApplication::processEvents();
+
+    // Click on the arrow shaft: the Select tool picks the annotation up.
+    QTest::mousePress(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(170, 130));
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), 0);
+
+    const auto sendDragMove = [&capture](const QPoint& pos) {
+        QMouseEvent event(QEvent::MouseMove,
+                          QPointF(pos),
+                          QPointF(capture.mapToGlobal(pos)),
+                          Qt::NoButton,
+                          Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(&capture, &event);
+    };
+    sendDragMove(QPoint(172, 131));
+    sendDragMove(QPoint(240, 180));
+    sendDragMove(QPoint(250, 190));
+    QTest::mouseRelease(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(250, 190));
+    QCoreApplication::processEvents();
+
+    const QRect moved = capture.captureToolObjects().first()->boundingRect();
+    QCOMPARE(moved.topLeft(), original.topLeft() + QPoint(10, 10));
+
+    // Delete removes the selected annotation.
+    QTest::keyClick(&capture, Qt::Key_Delete);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 0);
+
+    capture.close();
 }
 
 void SlickShotTests::testSelectionWidgetKeyboardInitAndAcceleration()

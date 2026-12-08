@@ -52,6 +52,8 @@ public:
         TYPE_INVERT = 22,
         TYPE_ACCEPT = 23,
         TYPE_CANCEL = 24,
+        // Selects and manipulates annotations that are already on the canvas.
+        TYPE_SELECT = 25,
     };
     Q_ENUM(Type);
 

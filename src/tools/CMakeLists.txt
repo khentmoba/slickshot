@@ -47,6 +47,7 @@ target_sources(flameshot_lib PRIVATE save/savetool.h save/savetool.cpp)
 target_sources(flameshot_lib PRIVATE accept/accepttool.h accept/accepttool.cpp)
 target_sources(flameshot_lib PRIVATE invert/inverttool.h invert/inverttool.cpp)
 target_sources(flameshot_lib PRIVATE selection/selectiontool.h selection/selectiontool.cpp)
+target_sources(flameshot_lib PRIVATE select/selecttool.h select/selecttool.cpp)
 target_sources(
   flameshot_lib
   PRIVATE text/textconfig.h

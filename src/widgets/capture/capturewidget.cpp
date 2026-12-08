@@ -890,11 +890,14 @@ void CaptureWidget::showColorPicker(const QPoint& pos)
 
 bool CaptureWidget::startDrawObjectTool(const QPoint& pos)
 {
-    if (activeButtonToolType() != CaptureTool::NONE &&
-        activeButtonToolType() != CaptureTool::TYPE_MOVESELECTION) {
-        if (commitCurrentTool()) {
-            return false;
-        }
+    const CaptureTool::Type activeType = activeButtonToolType();
+    if (activeType != CaptureTool::NONE &&
+        activeType != CaptureTool::TYPE_MOVESELECTION &&
+        activeType != CaptureTool::TYPE_SELECT) {
+        // A click outside an open text editor both commits that text and
+        // starts a new annotation. Returning false here used to swallow the
+        // click, which made placing a second text need two clicks.
+        commitCurrentTool();
         m_activeTool = m_activeButton->tool()->copy(this);
 
         connect(this,
@@ -925,38 +928,19 @@ void CaptureWidget::pushObjectsStateToUndoStack()
     m_captureToolObjectsBackup.clear();
 }
 
-int CaptureWidget::findTextObjectAt(const QPoint& pos)
-{
-    constexpr int kTextHitMargin = 4;
-    for (int index = m_captureToolObjects.size() - 1; index >= 0; --index) {
-        const QPointer<CaptureTool> toolItem = m_captureToolObjects.at(index);
-        if (toolItem.isNull() || toolItem->type() != CaptureTool::TYPE_TEXT) {
-            continue;
-        }
-        const QRect bounds = toolItem->boundingRect();
-        if (bounds.isValid()) {
-            const QRect hitRect = bounds.adjusted(
-              -kTextHitMargin, -kTextHitMargin, kTextHitMargin, kTextHitMargin);
-            if (hitRect.contains(pos)) {
-                return index;
-            }
-        }
-    }
-    return -1;
-}
-
 int CaptureWidget::selectToolItemAtPos(const QPoint& pos)
 {
     // Try to select existing tool, "-1" - no active tool
     int activeLayerIndex = -1;
     auto selectionMouseSide = m_selection->getMouseSide(pos);
-    if (m_activeButton.isNull() &&
-        m_captureToolObjects.captureToolObjects().size() > 0 &&
+    const bool canSelectObject =
+      m_activeButton.isNull() ||
+      activeButtonToolType() == CaptureTool::TYPE_SELECT;
+    if (canSelectObject && m_captureToolObjects.size() > 0 &&
         (selectionMouseSide == SelectionWidget::NO_SIDE ||
          selectionMouseSide == SelectionWidget::CENTER)) {
         auto toolItem = activeToolObject();
-        if (!toolItem ||
-            (toolItem && !toolItem->boundingRect().contains(pos))) {
+        if (!toolItem || !toolItem->boundingRect().contains(pos)) {
             activeLayerIndex = m_captureToolObjects.find(pos, size());
             int oldToolSize = m_context.toolSize;
             m_panel->setActiveLayer(activeLayerIndex);
@@ -996,22 +980,7 @@ void CaptureWidget::mousePressEvent(QMouseEvent* e)
     } else if (e->button() == Qt::LeftButton) {
         m_mouseIsClicked = true;
 
-        if (!m_toolWidget && activeButtonToolType() == CaptureTool::TYPE_TEXT) {
-            const int textIndex = findTextObjectAt(m_mousePressedPos);
-            if (textIndex >= 0) {
-                const int oldToolSize = m_context.toolSize;
-                m_panel->setActiveLayer(textIndex);
-                drawObjectSelection();
-                if (oldToolSize != m_context.toolSize) {
-                    emit toolSizeChanged(m_context.toolSize);
-                }
-                updateSelectionState();
-                updateCursor();
-                return;
-            }
-        }
-
-        // Click using a tool excluding tool MOVE
+        // Click using a tool excluding tool MOVE and SELECT
         if (startDrawObjectTool(m_mousePressedPos)) {
             // return if success
             return;
@@ -1095,9 +1064,11 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
     }
 
     // The rest assumes that left mouse button is clicked
-    if ((!m_activeButton ||
-         (activeButtonToolType() == CaptureTool::TYPE_TEXT && !m_toolWidget)) &&
-        !m_activeTool && m_panel->activeLayerIndex() >= 0) {
+    const bool canMoveExistingObject =
+      m_activeButton.isNull() ||
+      activeButtonToolType() == CaptureTool::TYPE_SELECT;
+    if (canMoveExistingObject && !m_activeTool &&
+        m_panel->activeLayerIndex() >= 0) {
         // Move existing object
         if (!m_startMove) {
             // Check for the minimal offset to start moving an object
@@ -2006,14 +1977,15 @@ void CaptureWidget::updateCursor()
 {
     if (m_colorPicker && m_colorPicker->isVisible()) {
         setCursor(Qt::ArrowCursor);
-    } else if (activeButtonToolType() == CaptureTool::TYPE_TEXT &&
-               !m_toolWidget && !m_activeTool) {
+    } else if (activeButtonToolType() == CaptureTool::TYPE_SELECT) {
         if (m_startMove) {
             setCursor(Qt::ClosedHandCursor);
-        } else if (findTextObjectAt(mapFromGlobal(QCursor::pos())) >= 0) {
+        } else if (m_captureToolObjects.size() > 0 &&
+                   m_captureToolObjects.find(mapFromGlobal(QCursor::pos()),
+                                             size()) >= 0) {
             setCursor(Qt::OpenHandCursor);
         } else {
-            setCursor(Qt::CrossCursor);
+            setCursor(Qt::ArrowCursor);
         }
     } else if (m_activeButton != nullptr &&
                activeButtonToolType() != CaptureTool::TYPE_MOVESELECTION) {
@@ -2360,9 +2332,11 @@ void CaptureWidget::drawObjectSelection()
         if (m_context.toolSize != toolItem->size()) {
             m_context.toolSize = toolItem->size();
         }
+        // The Select tool stays checked so several objects can be picked up in
+        // a row; every other tool is one-shot and hands control back to the
+        // object selection mode.
         if (activeToolObject() && m_activeButton &&
-            !(activeButtonToolType() == CaptureTool::TYPE_TEXT &&
-              toolItem->type() == CaptureTool::TYPE_TEXT)) {
+            activeButtonToolType() != CaptureTool::TYPE_SELECT) {
             uncheckActiveTool();
         }
     }
@@ -2556,6 +2530,11 @@ void CaptureWidget::setCaptureToolObjects(
     m_captureToolObjects = captureToolObjects;
     updateLayersPanel();
     drawToolsData();
+}
+
+QList<QPointer<CaptureTool>> CaptureWidget::captureToolObjects() const
+{
+    return m_captureToolObjects.captureToolObjects();
 }
 
 void CaptureWidget::undo()

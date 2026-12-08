@@ -288,12 +288,17 @@ void TextTool::drawMove(const QPoint& point)
     if (m_widget != nullptr) {
         m_widget->move(point);
     }
+    m_textArea.moveTo(point);
 }
 
 void TextTool::drawStart(const CaptureContext& context)
 {
     m_color = context.color;
     m_size = context.toolSize;
+    // Keep the text area anchored where the click happened from the very
+    // start. It used to stay at (0, 0) until drawEnd(), so the first paint and
+    // the selection box could be placed at the top-left corner of the screen.
+    m_textArea.moveTo(context.mousePos);
     emit requestAction(REQ_ADD_CHILD_WIDGET);
 }
 
