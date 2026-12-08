@@ -61,6 +61,8 @@ public:
     bool isCaptureValid() const { return !m_captureFailed; }
     void activateCaptureWindow();
     void setCaptureToolObjects(const CaptureToolObjects& captureToolObjects);
+    // Read-only view of the annotation layers, used by the UI tests.
+    [[nodiscard]] QList<QPointer<CaptureTool>> captureToolObjects() const;
 #if !defined(DISABLE_UPDATE_CHECKER)
     void showAppUpdateNotification(const AppUpdateInfo& info);
 #endif
@@ -135,7 +137,6 @@ private:
     void releaseActiveTool();
     void uncheckActiveTool();
     int selectToolItemAtPos(const QPoint& pos);
-    int findTextObjectAt(const QPoint& pos);
     void showColorPicker(const QPoint& pos);
     bool startDrawObjectTool(const QPoint& pos);
     QPointer<CaptureTool> activeToolObject();

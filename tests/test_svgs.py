@@ -4,6 +4,7 @@ from pathlib import Path
 
 SVGS = [
     "black/close.svg",
+    "black/cursor-select.svg",
     "black/line.svg",
     "black/marker.svg",
     "black/mouse.svg",
@@ -15,6 +16,7 @@ SVGS = [
     "black/text.svg",
     "black/undo-variant.svg",
     "white/close.svg",
+    "white/cursor-select.svg",
     "white/line.svg",
     "white/marker.svg",
     "white/mouse.svg",
