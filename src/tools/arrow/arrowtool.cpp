@@ -203,6 +203,26 @@ QRect ArrowTool::boundingRect() const
     return rect.normalized();
 }
 
+void ArrowTool::move(const QPoint& pos)
+{
+    AbstractTwoPointTool::move(pos);
+    // The cached arrowhead no longer matches the moved points; clear it so
+    // boundingRect() falls back to the two points until the next process().
+    m_arrowPath = QPainterPath();
+}
+
+void ArrowTool::drawMove(const QPoint& p)
+{
+    AbstractTwoPointTool::drawMove(p);
+    m_arrowPath = QPainterPath();
+}
+
+void ArrowTool::drawMoveWithAdjustment(const QPoint& p)
+{
+    AbstractTwoPointTool::drawMoveWithAdjustment(p);
+    m_arrowPath = QPainterPath();
+}
+
 QWidget* ArrowTool::configurationWidget()
 {
     auto* widget = new QWidget();

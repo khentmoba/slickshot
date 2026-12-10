@@ -37,6 +37,9 @@ void TextTool::copyParams(const TextTool* from, TextTool* to)
     to->m_color = from->m_color;
     to->m_textArea = from->m_textArea;
     to->m_currentPos = from->m_currentPos;
+    // Copy the edit baseline too, otherwise a copied tool compares against an
+    // empty string and always reports itself changed.
+    to->m_textOld = from->m_textOld;
 }
 
 bool TextTool::isValid() const
@@ -176,37 +179,9 @@ QWidget* TextTool::configurationWidget()
 CaptureTool* TextTool::copy(QObject* parent)
 {
     auto* textTool = new TextTool(parent);
-    if (m_confW != nullptr) {
-        connect(m_confW,
-                &TextConfig::fontFamilyChanged,
-                textTool,
-                &TextTool::updateFamily);
-        connect(m_confW,
-                &TextConfig::fontItalicChanged,
-                textTool,
-                &TextTool::updateFontItalic);
-        connect(m_confW,
-                &TextConfig::fontStrikeOutChanged,
-                textTool,
-                &TextTool::updateFontStrikeOut);
-        connect(m_confW,
-                &TextConfig::fontUnderlineChanged,
-                textTool,
-                &TextTool::updateFontUnderline);
-        connect(m_confW,
-                &TextConfig::fontWeightChanged,
-                textTool,
-                &TextTool::updateFontWeight);
-        connect(m_confW,
-                &TextConfig::fontShadowChanged,
-                textTool,
-                &TextTool::updateFontShadow);
-
-        connect(m_confW,
-                &TextConfig::alignmentChanged,
-                textTool,
-                &TextTool::updateAlignment);
-    }
+    // Do not wire the source's live config widget to the copy: undo snapshots
+    // must stay frozen while the user keeps editing the live tool. A copy
+    // builds its own configurationWidget() on demand when it needs one.
     copyParams(this, textTool);
     return textTool;
 }

@@ -296,7 +296,10 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 
     if (nullptr == m_captureWindow) {
         if (m_guiOpening) {
-            emit captureFailed();
+            // A duplicate hotkey landed while the first capture is still
+            // opening. Ignore it instead of failing: emitting captureFailed
+            // would abort the in-progress capture the user actually wants
+            // (in CLI mode it exits the process).
             return nullptr;
         }
         m_guiOpening = true;
@@ -355,8 +358,10 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 #endif
         return m_captureWindow;
     } else {
-        emit captureFailed();
-        return nullptr;
+        // A capture window is already open (duplicate hotkey/request). Hand
+        // back the live window instead of failing: captureFailed would exit
+        // CLI mode and kill the capture the user is looking at.
+        return m_captureWindow;
     }
 }
 

@@ -23,12 +23,44 @@ static void writeAll(HANDLE handle, const char* data, DWORD size)
     }
 }
 
-static void relayPipe(HANDLE readHandle, HANDLE destHandle)
+static void relayPipe(HANDLE readHandle,
+                      HANDLE destHandle,
+                      HANDLE processHandle)
 {
     char buffer[4096];
-    DWORD n = 0;
-    while (ReadFile(readHandle, buffer, sizeof(buffer), &n, NULL) && n > 0) {
-        writeAll(destHandle, buffer, n);
+    DWORD available = 0;
+    while (true) {
+        // Poll instead of blocking in ReadFile so a child that exits while
+        // a grandchild keeps the pipe write end open cannot hang the
+        // wrapper: relay whatever is available, and once the child has
+        // exited and the pipe is drained, stop.
+        if (!PeekNamedPipe(readHandle, NULL, 0, NULL, &available, NULL)) {
+            break; // pipe broken or closed
+        }
+        if (available > 0) {
+            DWORD n = 0;
+            if (!ReadFile(readHandle,
+                          buffer,
+                          static_cast<DWORD>(sizeof(buffer)),
+                          &n,
+                          NULL) ||
+                n == 0) {
+                break;
+            }
+            writeAll(destHandle, buffer, n);
+            continue;
+        }
+        if (processHandle != NULL &&
+            WaitForSingleObject(processHandle, 0) == WAIT_OBJECT_0) {
+            // The child may have written its last bytes between the peek
+            // above and this check; re-peek before giving up.
+            if (!PeekNamedPipe(readHandle, NULL, 0, NULL, &available, NULL) ||
+                available == 0) {
+                break; // child exited and pipe drained
+            }
+            continue; // relay the tail bytes, then re-check
+        }
+        Sleep(10);
     }
 }
 
@@ -72,13 +104,25 @@ static void appendQuotedArg(std::wstring& cmdline, const std::wstring& arg)
 int CallFlameshot(int argc, wchar_t* argv[], bool wait)
 {
     // Full path to flameshot.exe, in the same directory as this executable.
-    wchar_t path[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (len == 0 || len == MAX_PATH) {
-        return static_cast<int>(GetLastError());
+    // Grow the buffer until the whole path fits so installing under a long
+    // (>MAX_PATH) directory does not fail with GetLastError() as exit code.
+    std::wstring pathstring;
+    for (DWORD capacity = MAX_PATH;; capacity *= 2) {
+        std::vector<wchar_t> buffer(capacity);
+        DWORD len = GetModuleFileNameW(NULL, buffer.data(), capacity);
+        if (len == 0) {
+            return static_cast<int>(GetLastError());
+        }
+        if (len < capacity) {
+            pathstring.assign(buffer.data(), len);
+            break;
+        }
+        if (capacity >= 32768) {
+            return static_cast<int>(ERROR_BUFFER_OVERFLOW);
+        }
+        // Truncated: retry with a larger buffer. GetModuleFileNameW sets
+        // ERROR_INSUFFICIENT_BUFFER when the buffer is too small.
     }
-
-    std::wstring pathstring(path);
     size_t lastBackslash = pathstring.find_last_of(L'\\');
     std::wstring directory = (lastBackslash != std::wstring::npos)
                                ? pathstring.substr(0, lastBackslash + 1)
@@ -167,8 +211,8 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
         const HANDLE stdOut = GetStdHandle(STD_OUTPUT_HANDLE);
         const HANDLE stdErr = GetStdHandle(STD_ERROR_HANDLE);
 
-        std::thread errThread(relayPipe, errRead, stdErr);
-        relayPipe(outRead, stdOut);
+        std::thread errThread(relayPipe, errRead, stdErr, pi.hProcess);
+        relayPipe(outRead, stdOut, pi.hProcess);
         errThread.join();
 
         CloseHandle(outRead);

@@ -60,6 +60,9 @@ void UtilityPanel::setToolWidget(QWidget* widget)
         m_toolWidget->hide();
         m_toolWidget->setParent(this);
         m_toolWidget->deleteLater();
+        // Clear the guarded pointer now, not when the deferred delete runs,
+        // so toolWidget() never reports a widget awaiting deletion.
+        m_toolWidget = nullptr;
     }
     if (widget != nullptr) {
         m_toolWidget = widget;
@@ -73,6 +76,7 @@ void UtilityPanel::clearToolWidget()
 {
     if (m_toolWidget != nullptr) {
         m_toolWidget->deleteLater();
+        m_toolWidget = nullptr;
     }
 }
 

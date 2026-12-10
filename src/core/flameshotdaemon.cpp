@@ -332,6 +332,12 @@ void FlameshotDaemon::getLatestAvailableVersion()
                 this,
                 &FlameshotDaemon::handleReplyCheckUpdates);
     }
+    if (m_updateCheckInFlight) {
+        // A check is already running: coalesce into it so concurrent manual
+        // and automatic checks cannot race on the manual-status flag.
+        return;
+    }
+    m_updateCheckInFlight = true;
     QNetworkReply* reply = m_networkCheckUpdates->get(requestCheckUpdates);
     connect(reply, &QNetworkReply::redirected, reply, [reply](const QUrl& url) {
         const QString host = url.host().toLower();
@@ -605,6 +611,7 @@ void FlameshotDaemon::enableTrayIcon(bool enable)
 void FlameshotDaemon::handleReplyCheckUpdates(QNetworkReply* reply)
 {
     reply->deleteLater();
+    m_updateCheckInFlight = false;
 
     if (!ConfigHandler().checkForUpdates() &&
         !m_showManualCheckAppUpdateStatus) {

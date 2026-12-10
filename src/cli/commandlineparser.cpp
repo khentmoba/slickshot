@@ -155,8 +155,9 @@ bool CommandLineParser::processOptions(const QStringList& args,
                  .arg(arg);
         ok = false;
         return ok;
-    } else if (requiresValue && valueStr.isEmpty()) {
-        // find in the next
+    } else if (requiresValue && valueStr.isEmpty() && equalsPos == -1) {
+        // No '=' was given, so find the value in the next token. With an
+        // explicit (empty) '=', never consume the next argument.
         if (actualIt + 1 != args.cend()) {
             ++actualIt;
         } else {

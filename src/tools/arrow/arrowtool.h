@@ -18,10 +18,13 @@ public:
     QString name() const override;
     QString description() const override;
     QRect boundingRect() const override;
+    void move(const QPoint& pos) override;
     QWidget* configurationWidget() override;
 
     CaptureTool* copy(QObject* parent = nullptr) override;
     void process(QPainter& painter, const QPixmap& pixmap) override;
+    void drawMove(const QPoint& p) override;
+    void drawMoveWithAdjustment(const QPoint& p) override;
 
 protected:
     void copyParams(const ArrowTool* from, ArrowTool* to);
