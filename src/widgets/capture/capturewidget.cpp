@@ -2023,7 +2023,8 @@ void CaptureWidget::updateCursor()
         if (m_startMove) {
             setCursor(Qt::ClosedHandCursor);
         } else if (m_captureToolObjects.size() > 0 &&
-                   m_captureToolObjects.anyNear(mapFromGlobal(QCursor::pos()))) {
+                   m_captureToolObjects.anyNear(
+                     mapFromGlobal(QCursor::pos()))) {
             // Hover only needs a cheap bounds test; the exact pixel-precise
             // find() stays for press/release selection.
             setCursor(Qt::OpenHandCursor);

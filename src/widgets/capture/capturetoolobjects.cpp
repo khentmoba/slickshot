@@ -106,9 +106,7 @@ bool CaptureToolObjects::anyNear(const QPoint& pos) const
             continue;
         }
         constexpr int radius = SEARCH_RADIUS_FAR;
-        if (bounds
-              .adjusted(-radius, -radius, radius, radius)
-              .contains(pos)) {
+        if (bounds.adjusted(-radius, -radius, radius, radius).contains(pos)) {
             return true;
         }
     }

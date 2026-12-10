@@ -4,10 +4,10 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCursor>
-#include <QFontDatabase>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -2603,8 +2603,7 @@ void SlickShotTests::testButtonHandlerSetButtonsKeepsCallerButtons()
     QPointer<CaptureToolButton> guardedFirst(first);
     QPointer<CaptureToolButton> guardedSecond(second);
 
-    ButtonHandler handler(QVector<CaptureToolButton*>{ first, second },
-                          &host);
+    ButtonHandler handler(QVector<CaptureToolButton*>{ first, second }, &host);
     handler.updateScreenRegions(host.rect());
     handler.updatePosition(QRect(50, 50, 200, 100));
 
@@ -2651,7 +2650,7 @@ void SlickShotTests::testCaptureToolObjectsAnyNear()
     addInvertObject(objects, &owner, QPoint(100, 100), QPoint(200, 200));
 
     QVERIFY(objects.anyNear(QPoint(150, 150)));
-    QVERIFY(objects.anyNear(QPoint(98, 150)));  // within the far radius
+    QVERIFY(objects.anyNear(QPoint(98, 150))); // within the far radius
     QVERIFY(!objects.anyNear(QPoint(90, 150)));
     QVERIFY(!objects.anyNear(QPoint(500, 500)));
 }
@@ -2764,10 +2763,9 @@ void SlickShotTests::testTextToolCopyDoesNotFollowSourceWidget()
             delete copyConf;
             return family;
         }();
-        const QString otherFamily =
-          families.first() == originalFamily
-            ? families.last()
-            : families.first();
+        const QString otherFamily = families.first() == originalFamily
+                                      ? families.last()
+                                      : families.first();
         conf->setFontFamily(otherFamily);
         QCoreApplication::processEvents();
         QVERIFY(familySpy.size() >= 1);
@@ -2789,18 +2787,17 @@ void SlickShotTests::testCommandLineEmptyEqualsValueDoesNotConsumeNext()
     // empty value must never swallow the next argument.
     CommandLineParser parser;
     CommandArgument gui(QStringLiteral("gui"), QStringLiteral("gui"));
-    CommandOption pathOption(QStringList{ QStringLiteral("p"),
-                                          QStringLiteral("path") },
-                             QStringLiteral("path"),
-                             QStringLiteral("path"));
+    CommandOption pathOption(
+      QStringList{ QStringLiteral("p"), QStringLiteral("path") },
+      QStringLiteral("path"),
+      QStringLiteral("path"));
     CommandOption clipboardOption(
       QStringList{ QStringLiteral("c"), QStringLiteral("clipboard") },
       QStringLiteral("clipboard"));
     // Mirror the real --path checker: an empty value is invalid, so the
     // parse must fail and --clipboard must survive as a flag.
-    pathOption.addChecker(
-      [](const QString& v) { return !v.isEmpty(); },
-      QStringLiteral("Invalid path"));
+    pathOption.addChecker([](const QString& v) { return !v.isEmpty(); },
+                          QStringLiteral("Invalid path"));
     parser.AddArgument(gui);
     parser.AddOptions({ pathOption, clipboardOption }, gui);
 
@@ -2812,8 +2809,7 @@ void SlickShotTests::testCommandLineEmptyEqualsValueDoesNotConsumeNext()
     // that is the deterministic outcome. What matters for the bug is that the
     // following token is never consumed as the path value.
     QVERIFY(!parser.parse(args));
-    QVERIFY(!parser.isSet(pathOption) ||
-            parser.value(pathOption).isEmpty());
+    QVERIFY(!parser.isSet(pathOption) || parser.value(pathOption).isEmpty());
     QVERIFY(parser.value(pathOption) != QStringLiteral("--clipboard"));
 }
 
@@ -2844,15 +2840,13 @@ void SlickShotTests::testTextPlacementInstallsLiveConfigWidget()
 
     // The panel must hold a live config widget (not a deleted one), and
     // changing its font must update the live tool's editor font.
-    auto* conf =
-      qobject_cast<TextConfig*>(panel->toolWidget());
+    auto* conf = qobject_cast<TextConfig*>(panel->toolWidget());
     QVERIFY(conf != nullptr);
     const QStringList families = QFontDatabase::families();
     if (!families.isEmpty()) {
         const QString liveFamily = editor->font().family();
         const QString otherFamily =
-          families.first() == liveFamily ? families.last()
-                                         : families.first();
+          families.first() == liveFamily ? families.last() : families.first();
         conf->setFontFamily(otherFamily);
         QCoreApplication::processEvents();
         QCOMPARE(editor->font().family(), otherFamily);
@@ -2906,8 +2900,7 @@ void SlickShotTests::testLayerSwitchFastPathRestoresHandles()
     QCOMPARE(capture.captureToolObjects().size(), 2);
 
     const QRect firstRect = capture.captureToolObjects().at(0)->boundingRect();
-    const QRect secondRect =
-      capture.captureToolObjects().at(1)->boundingRect();
+    const QRect secondRect = capture.captureToolObjects().at(1)->boundingRect();
     QVERIFY(firstRect.isValid());
     QVERIFY(secondRect.isValid());
 
@@ -2953,9 +2946,9 @@ void SlickShotTests::testLayerSwitchFastPathRestoresHandles()
     const QImage selectedFirst = capture.pixmap().toImage();
     QVERIFY(!selectedFirst.isNull());
     const int firstSelected = borderWhite(selectedFirst, firstRect);
-    QVERIFY2(firstSelected > 0,
-             qPrintable(QStringLiteral("first selected white=%1")
-                          .arg(firstSelected)));
+    QVERIFY2(
+      firstSelected > 0,
+      qPrintable(QStringLiteral("first selected white=%1").arg(firstSelected)));
 
     panel->setActiveLayer(1);
     QCoreApplication::processEvents();
@@ -2972,8 +2965,8 @@ void SlickShotTests::testLayerSwitchFastPathRestoresHandles()
     const QImage reselectedFirst = capture.pixmap().toImage();
     const int secondDeselected = borderWhite(reselectedFirst, secondRect);
     QVERIFY2(secondDeselected == 0,
-             qPrintable(QStringLiteral("second stale white=%1")
-                          .arg(secondDeselected)));
+             qPrintable(
+               QStringLiteral("second stale white=%1").arg(secondDeselected)));
     QVERIFY(borderWhite(reselectedFirst, firstRect) > 0);
 
     capture.close();

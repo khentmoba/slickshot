@@ -12,11 +12,11 @@
 #include <QFile>
 #include <QFileSystemWatcher>
 #include <QKeySequence>
-#include <QTimer>
 #include <QMap>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVector>
 #include <stdexcept>
 
