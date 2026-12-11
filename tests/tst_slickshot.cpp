@@ -43,6 +43,7 @@
 #include "config/cacheutils.h"
 #include "config/configwindow.h"
 #include "config/generalconf.h"
+#include "config/setshortcutwidget.h"
 #include "config/shortcutswidget.h"
 #include "core/capturerequest.h"
 #include "core/flameshot.h"
@@ -205,6 +206,8 @@ private slots:
     void testSaveToFilesystemOverwriteExistingFile();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
+    void testSetShortcutDialogCloseEventDoesNotSelfDelete();
+    void testScaleThumbnailScalesToPreviewBox();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testQtRuntimeDeployedForStandaloneLaunch();
@@ -3584,6 +3587,41 @@ void SlickShotTests::testPinRotatePreservesDevicePixelRatio()
     // transformed() resets DPR to 1; without restoring it updatePixmap()
     // divides by DPR=1 and the pin doubles in size at 200%.
     QCOMPARE(pin.geometry().width(), widthBefore);
+}
+
+void SlickShotTests::testSetShortcutDialogCloseEventDoesNotSelfDelete()
+{
+    // Regression: the caller owns the dialog and deletes it after exec().
+    // If SetShortcutDialog ever gained WA_DeleteOnClose, a close() event
+    // (title-bar X) would self-delete it and the caller's unconditional
+    // delete would double-free. The dialog must survive close().
+    QPointer<SetShortcutDialog> dialog =
+      new SetShortcutDialog(nullptr, QStringLiteral("TAKE_SCREENSHOT"));
+    QVERIFY(!dialog.isNull());
+    dialog->close();
+    QVERIFY(!dialog.isNull());
+    delete dialog;
+    QVERIFY(dialog.isNull());
+}
+
+void SlickShotTests::testScaleThumbnailScalesToPreviewBox()
+{
+    // scaleHistoryPreview's int cross-products overflowed for very large
+    // images before the qint64 widening. Large-but-allocatable sizes must
+    // still pick the correct branch: tall image -> scaleToHeight.
+    QPixmap tall(100, 20000);
+    tall.fill(Qt::blue);
+    QVERIFY(!tall.isNull());
+    tall = scaleHistoryPreview(tall);
+    QCOMPARE(tall.height(), HISTORYPIXMAP_MAX_PREVIEW_HEIGHT);
+    QVERIFY(tall.width() <= HISTORYPIXMAP_MAX_PREVIEW_WIDTH);
+
+    QPixmap wide(20000, 100);
+    wide.fill(Qt::blue);
+    QVERIFY(!wide.isNull());
+    wide = scaleHistoryPreview(wide);
+    QCOMPARE(wide.width(), HISTORYPIXMAP_MAX_PREVIEW_WIDTH);
+    QVERIFY(wide.height() <= HISTORYPIXMAP_MAX_PREVIEW_HEIGHT);
 }
 
 #if defined(Q_OS_WIN)

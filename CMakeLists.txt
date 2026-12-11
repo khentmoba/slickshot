@@ -160,7 +160,9 @@ if(WIN32 OR APPLE)
   FetchContent_Declare(
     qHotKey
     GIT_REPOSITORY https://github.com/flameshot-org/QHotkey
-    GIT_TAG master
+    # Pinned (was floating `master`): keep builds reproducible and immune
+    # to silent upstream breakage, like the other two FetchContent deps.
+    GIT_TAG d7063877c14d5ae2b489dc70bbe02e76a43bf38b
   )
   FetchContent_MakeAvailable(QHotKey)
 endif()
@@ -173,11 +175,11 @@ if(BUILD_TESTING)
 endif()
 
 # CPack
-set(CPACK_PACKAGE_VENDOR "flameshot-org")
+set(CPACK_PACKAGE_VENDOR "khentmoba")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Powerful yet simple to use screenshot software.")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
-set(CPACK_PACKAGE_HOMEPAGE_URL "https://flameshot.org")
-set(CPACK_PACKAGE_CONTACT "flameshot-org developers <info@flameshot.org>")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/khentmoba/slickshot")
+set(CPACK_PACKAGE_CONTACT "SlickShot developers <https://github.com/khentmoba/slickshot/issues>")
 set(CPACK_PACKAGE_ICON "${CMAKE_SOURCE_DIR}/data/img/app/slickshot.svg") # TODO: Can any generator make
 # use of this?
 set(CPACK_PACKAGE_DESCRIPTION_FILE "${CMAKE_SOURCE_DIR}/README.md") # TODO: Where is this used? Do we need a better

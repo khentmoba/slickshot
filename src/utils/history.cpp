@@ -46,18 +46,7 @@ void History::save(const QPixmap& pixmap, const QString& fileName)
     }
 
     // scale preview only in local disk
-    QPixmap pixmapScaled = QPixmap(pixmap);
-    // Audit: int cross-products overflow for very large images; widen.
-    if (static_cast<qint64>(pixmap.height()) *
-          HISTORYPIXMAP_MAX_PREVIEW_WIDTH >=
-        static_cast<qint64>(pixmap.width()) *
-          HISTORYPIXMAP_MAX_PREVIEW_HEIGHT) {
-        pixmapScaled = pixmap.scaledToHeight(HISTORYPIXMAP_MAX_PREVIEW_HEIGHT,
-                                             Qt::SmoothTransformation);
-    } else {
-        pixmapScaled = pixmap.scaledToWidth(HISTORYPIXMAP_MAX_PREVIEW_WIDTH,
-                                            Qt::SmoothTransformation);
-    }
+    QPixmap pixmapScaled = scaleHistoryPreview(pixmap);
 
     // save preview atomically
     QSaveFile file(path() + fileName);

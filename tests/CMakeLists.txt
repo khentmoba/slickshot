@@ -27,6 +27,10 @@ if(Qt${QT_VERSION_MAJOR}Test_FOUND)
     )
   endif()
 
+  # (uploadhistory's thumbnail scaling is exercised via the header-only
+  # scaleHistoryPreview() in history.h, so no Imgur-gated source is needed
+  # in this target.)
+
   add_test(NAME tst_slickshot COMMAND tst_slickshot -o -,txt)
   set_tests_properties(tst_slickshot PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"

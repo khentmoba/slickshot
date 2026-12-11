@@ -11,17 +11,7 @@
 
 void scaleThumbnail(QPixmap& pixmap)
 {
-    if (pixmap.isNull()) {
-        return;
-    }
-    if (pixmap.height() * HISTORYPIXMAP_MAX_PREVIEW_WIDTH >=
-        pixmap.width() * HISTORYPIXMAP_MAX_PREVIEW_HEIGHT) {
-        pixmap = pixmap.scaledToHeight(HISTORYPIXMAP_MAX_PREVIEW_HEIGHT,
-                                       Qt::SmoothTransformation);
-    } else {
-        pixmap = pixmap.scaledToWidth(HISTORYPIXMAP_MAX_PREVIEW_WIDTH,
-                                      Qt::SmoothTransformation);
-    }
+    pixmap = scaleHistoryPreview(pixmap);
 }
 
 void clearHistoryLayout(QLayout* layout)

@@ -953,7 +953,11 @@ void Flameshot::exportCapture(const QPixmap& capture,
     if (tasks & CR::UPLOAD) {
         if (!ConfigHandler().uploadWithoutConfirmation()) {
             auto* dialog = new ImgUploadDialog();
-            if (dialog->exec() == QDialog::Rejected) {
+            const bool rejected = dialog->exec() == QDialog::Rejected;
+            // Not WA_DeleteOnClose: done() only hides, so close-event
+            // cleanup never ran on the button path and leaked the dialog.
+            delete dialog;
+            if (rejected) {
                 return;
             }
         }
