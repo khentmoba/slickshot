@@ -927,10 +927,9 @@ QString GeneralConf::folderPickerStartDir(const QString& pathDefault)
 {
     // Start at the configured path when there is one; only fall back to
     // Pictures when the caller has no configured directory to offer.
-    return pathDefault.isEmpty()
-             ? QStandardPaths::writableLocation(
-                 QStandardPaths::PicturesLocation)
-             : pathDefault;
+    return pathDefault.isEmpty() ? QStandardPaths::writableLocation(
+                                     QStandardPaths::PicturesLocation)
+                                 : pathDefault;
 }
 
 const QString GeneralConf::chooseFolder(const QString& pathDefault)

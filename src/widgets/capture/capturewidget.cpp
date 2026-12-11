@@ -544,8 +544,9 @@ void CaptureWidget::onDisplayGridChanged(bool display)
     // blanket update() here would blit the full screenshot per tick.
     if (m_selection && !m_selection->geometry().isEmpty()) {
         const int margin = qMax(32, m_gridSize);
-        update((m_selection->geometry().adjusted(-margin, -margin, margin, margin))
-                 .intersected(rect()));
+        update(
+          (m_selection->geometry().adjusted(-margin, -margin, margin, margin))
+            .intersected(rect()));
     } else {
         update();
     }
@@ -562,8 +563,9 @@ void CaptureWidget::onGridSizeChanged(int size)
         // Cover both lattices: dots painted under the OLD size bleed up to
         // old-1 px outside, so a shrink needs the larger of the two.
         const int margin = qMax(qMax(32, oldGridSize), m_gridSize);
-        update((m_selection->geometry().adjusted(-margin, -margin, margin, margin))
-                 .intersected(rect()));
+        update(
+          (m_selection->geometry().adjusted(-margin, -margin, margin, margin))
+            .intersected(rect()));
     } else {
         update();
     }
@@ -577,17 +579,18 @@ void CaptureWidget::startColorGrab()
 }
 
 QRect CaptureWidget::xywhBoxRectForSelection(qreal scale,
-                                               const QFontMetrics& fm) const
+                                             const QFontMetrics& fm) const
 {
     if (!m_selection) {
         return QRect();
     }
     const QRect& selection = m_selection->geometry().normalized();
-    const QString xy = QString("%1x%2+%3+%4")
-                         .arg(QString::number(qRound(selection.width() * scale)),
-                              QString::number(qRound(selection.height() * scale)),
-                              QString::number(qRound(selection.left() * scale)),
-                              QString::number(qRound(selection.top() * scale)));
+    const QString xy =
+      QString("%1x%2+%3+%4")
+        .arg(QString::number(qRound(selection.width() * scale)),
+             QString::number(qRound(selection.height() * scale)),
+             QString::number(qRound(selection.left() * scale)),
+             QString::number(qRound(selection.top() * scale)));
     QRect xybox = fm.boundingRect(xy);
     xybox.adjust(0, 0, 10, 12);
     int x0;

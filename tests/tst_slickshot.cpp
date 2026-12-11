@@ -4359,9 +4359,9 @@ void SlickShotTests::testFolderPickerStartDirUsesConfiguredPath()
       QDir::tempPath() + QStringLiteral("/slickshot-pictures");
     QCOMPARE(GeneralConf::folderPickerStartDir(configured), configured);
     QVERIFY(!GeneralConf::folderPickerStartDir(QString()).isEmpty());
-    QCOMPARE(GeneralConf::folderPickerStartDir(QString()),
-             QStandardPaths::writableLocation(
-               QStandardPaths::PicturesLocation));
+    QCOMPARE(
+      GeneralConf::folderPickerStartDir(QString()),
+      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
 }
 
 void SlickShotTests::testShortcutDialogEscRejectsAndModifierOnlyStaysOpen()
@@ -4375,10 +4375,10 @@ void SlickShotTests::testShortcutDialogEscRejectsAndModifierOnlyStaysOpen()
         QVERIFY(!dialog.isNull());
         dialog->show();
         QCoreApplication::processEvents();
-        dialog->keyPressEvent(new QKeyEvent(
-          QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier));
-        dialog->keyReleaseEvent(new QKeyEvent(
-          QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier));
+        dialog->keyPressEvent(
+          new QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier));
+        dialog->keyReleaseEvent(
+          new QKeyEvent(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier));
         QCOMPARE(dialog->result(), static_cast<int>(QDialog::Rejected));
         delete dialog;
     }
@@ -4439,9 +4439,8 @@ void SlickShotTests::testCaptureWidgetPreviewGhostCleared()
     // no repaint), so the clear must happen on the next no-preview update —
     // the exact call the mouse-move path makes after deactivation.
     widget.repaint();
-    QMetaObject::invokeMethod(&widget,
-                              "uncheckActiveTool",
-                              Qt::DirectConnection);
+    QMetaObject::invokeMethod(
+      &widget, "uncheckActiveTool", Qt::DirectConnection);
     QCoreApplication::processEvents();
     QVERIFY(widget.clearStalePreviewForTest());
     QVERIFY(widget.isVisible());
