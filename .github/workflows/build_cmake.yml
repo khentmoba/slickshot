@@ -94,11 +94,12 @@ jobs:
           base_sha="${{ github.event.pull_request.base.sha }}"
           git cat-file -e "${base_sha}^{commit}" 2>/dev/null || git fetch --no-tags origin "${{ github.base_ref }}"
           mapfile -t changed_files < <(
-            # Exclude windows-cli.cpp: it is Windows-only (#include <windows.h>)
-            # and cannot be analyzed by the Linux clang-tidy compile database.
+            # Exclude windows-cli.cpp and windowshdrcapture.cpp: both are
+            # Windows-only (<windows.h> / <d3d11.h>) and cannot be analyzed
+            # by the Linux clang-tidy compile database.
             git diff --name-only --diff-filter=ACMR "${base_sha}...HEAD" \
               -- 'src/*.cpp' 'src/**/*.cpp' 'tests/*.cpp' 'tests/**/*.cpp' \
-              ':!src/windows-cli.cpp'
+              ':!src/windows-cli.cpp' ':!src/utils/windowshdrcapture.cpp'
           )
           if [ "${#changed_files[@]}" -eq 0 ]; then
             echo "No changed C++ source files to lint."
