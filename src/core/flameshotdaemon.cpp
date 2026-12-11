@@ -836,15 +836,15 @@ void FlameshotDaemon::callAsync(const QDBusMessage& m,
         onFinished(ok);
     };
     // Qt 6.4 - 6.9 (Ubuntu CI floor): finished() emits the watcher
-    // itself, not the pending call. Reach the reply via watcher->sender()
-    // / pendingCall(); taking a QDBusPendingCall parameter fails the
-    // connect static-assert on Linux even though the typedef exists.
-    QObject::connect(watcher,
-                     &QDBusPendingCallWatcher::finished,
-                     watcher,
-                     [finish, watcher](QDBusPendingCallWatcher* w) {
-                         finish(!w->pendingCall().isError());
-                     });
+    // itself, and QDBusPendingCallWatcher derives from QDBusPendingCall,
+    // so isError() answers directly on it. Taking a QDBusPendingCall
+    // parameter fails the connect static-assert (the signal is
+    // incompatible), and there is no pendingCall() accessor.
+    QObject::connect(
+      watcher,
+      &QDBusPendingCallWatcher::finished,
+      watcher,
+      [finish, watcher](QDBusPendingCallWatcher* w) { finish(!w->isError()); });
     QObject::connect(
       timer, &QTimer::timeout, watcher, [finish]() { finish(false); });
 }
