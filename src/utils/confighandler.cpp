@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QSharedPointer>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVector>
 #include <stdexcept>
 
@@ -296,6 +297,14 @@ ConfigHandler::ConfigHandler()
         // check for error every time the file changes
         m_configWatcher.reset(new QFileSystemWatcher());
         qAddPostRoutine([]() { ConfigHandler::m_configWatcher.reset(); });
+        m_errorCheckTimer.reset(new QTimer());
+        m_errorCheckTimer->setSingleShot(true);
+        m_errorCheckTimer->setInterval(150);
+        qAddPostRoutine([]() { ConfigHandler::m_errorCheckTimer.reset(); });
+        connect(m_errorCheckTimer.data(),
+                &QTimer::timeout,
+                m_errorCheckTimer.data(),
+                []() { ConfigHandler().checkAndHandleError(); });
         ensureFileWatched();
         // The context must outlive this first construction: ConfigHandler is
         // often a temporary, and everything the lambda touches is static.
@@ -315,7 +324,9 @@ ConfigHandler::ConfigHandler()
                                  m_skipNextErrorCheck = false;
                                  return;
                              }
-                             ConfigHandler().checkAndHandleError();
+                             // Coalesce bursts (tool-size wheel ticks write
+                             // on every step) into one validation pass.
+                             m_errorCheckTimer->start();
                              if (!QFile(fileName).exists()) {
                                  // File watcher stops watching a deleted file.
                                  // Next time the config is accessed, force it
@@ -684,11 +695,10 @@ QVariant ConfigHandler::value(const QString& key) const
         return {};
     }
 
-    // Check the value for semantic errors
+    // Check the value for semantic errors. Fall back for this key only: one
+    // bad key must not poison every other getter in the process.
     if (val.isValid() && !handler->check(val)) {
         setErrorState(true);
-    }
-    if (m_hasError) {
         return handler->fallback();
     }
 
@@ -1045,3 +1055,4 @@ bool ConfigHandler::m_configErrorsChecked = false;
 bool ConfigHandler::m_hasUnresolvedConfigErrors = false;
 
 QSharedPointer<QFileSystemWatcher> ConfigHandler::m_configWatcher;
+QSharedPointer<QTimer> ConfigHandler::m_errorCheckTimer;

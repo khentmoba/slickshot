@@ -334,6 +334,16 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
     int wid = 0;
     QPixmap screenshot;
 
+    if (preSelectedMonitor >= 0 &&
+        preSelectedMonitor >= QGuiApplication::screens().size()) {
+        // An explicit monitor was requested but does not exist (e.g. CLI -n 9
+        // on a 2-monitor setup): fail fast on every platform instead of
+        // silently capturing the cursor screen or hanging in the picker.
+        AbstractLogger::error() << tr("Requested monitor does not exist");
+        ok = false;
+        return QPixmap();
+    }
+
 #if defined(Q_OS_MACOS)
     QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
     if (!currentScreen) {
@@ -439,8 +449,12 @@ QPixmap ScreenGrabber::grabFullDesktop(bool& ok)
     for (QScreen* s : screens) {
         QRect geom = s->geometry();
         QPixmap p = s->grabWindow(0);
-        QPoint offset = geom.topLeft() - totalGeom.topLeft();
-        painter.drawPixmap(offset, p);
+        // The canvas carries maxDpr, so QPainter maps logical coordinates to
+        // device pixels itself. Tag each source with its own screen DPR and
+        // draw in logical space once; multiplying by maxDpr here would scale
+        // twice and misplace mixed-DPR screens.
+        p.setDevicePixelRatio(s->devicePixelRatio());
+        painter.drawPixmap(geom.topLeft() - totalGeom.topLeft(), p);
     }
     painter.end();
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)

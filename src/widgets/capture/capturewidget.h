@@ -293,6 +293,17 @@ private:
     int m_dragBaseLayer{ -1 };
     QRect m_dragDirtyRect;
 
+    // Screenshot cache key (QPixmap::cacheKey) the last drawToolsData()
+    // composed into m_context.screenshot, 0 = unknown. Lets a pure layer
+    // selection change skip the full-screen recompose: the object list is
+    // unchanged, only the selection handles drawn on top move.
+    quint64 m_composedScreenshotKey{ 0ULL };
+    // Clean composite (no selection handles) + the bounds of the handles
+    // drawn by the last drawToolsData(), so a pure selection switch can
+    // restore that small area instead of recomposing the whole screenshot.
+    QPixmap m_composedScreenshot;
+    QRect m_lastSelectionRect;
+
     // Area the magnifier was last drawn in, so its old position is cleared
     QRect m_magnifierArea;
 

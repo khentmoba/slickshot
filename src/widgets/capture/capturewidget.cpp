@@ -572,8 +572,11 @@ QPixmap CaptureWidget::pixmap()
 bool CaptureWidget::commitCurrentTool()
 {
     if (m_activeTool) {
-        if (m_activeTool->isValid() && !m_activeTool->editMode() &&
-            m_toolWidget) {
+        if (m_activeTool->isValid() && !m_activeTool->editMode()) {
+            // Push every finished shape onto the object stack so it survives
+            // the next drawToolsData() recompose. Baking widget-less tools
+            // straight into the screenshot lost them on recompose. Tools with
+            // an editor widget behave the same as before.
             pushToolToStack();
         } else {
             processPixmapWithTool(&m_context.screenshot, m_activeTool);
@@ -915,6 +918,16 @@ bool CaptureWidget::startDrawObjectTool(const QPoint& pos)
 
         m_context.mousePos = m_displayGrid ? snapToGrid(pos) : pos;
         m_activeTool->drawStart(m_context);
+
+        // The panel config widget belongs to the prototype button tool, but
+        // edits must reach the live copy now drawing. Install the copy's own
+        // config widget only after drawStart() returns: drawStart emits
+        // REQ_ADD_CHILD_WIDGET synchronously, which opens the text editor and
+        // deletes any config widget created before it. Snapshot copies stay
+        // frozen because copy() no longer cross-wires the source widget.
+        if (m_panel && m_activeTool->type() == CaptureTool::TYPE_TEXT) {
+            m_panel->setToolWidget(m_activeTool->configurationWidget());
+        }
 
         return true;
     }
@@ -1759,7 +1772,36 @@ void CaptureWidget::updateActiveLayer(int layer)
         m_existingObjectIsChanged = false;
         pushObjectsStateToUndoStack();
     }
-    drawToolsData();
+    if (m_composedScreenshotKey != quint64(0) &&
+        m_composedScreenshotKey == m_context.screenshot.cacheKey() &&
+        !m_composedScreenshot.isNull()) {
+        // Pure selection change over an unchanged object list: restore the
+        // previous selection-handles area from the clean composite and draw
+        // the new selection, instead of a full-screen copy + recompose.
+        if (!m_lastSelectionRect.isEmpty()) {
+            QPainter restorePainter(&m_context.screenshot);
+            restorePainter.setClipRect(m_lastSelectionRect);
+            restorePainter.drawPixmap(0, 0, m_composedScreenshot);
+        }
+        drawObjectSelection();
+        if (const QPointer<CaptureTool> toolItem = activeToolObject()) {
+            const QRect newSelectionRect =
+              paddedUpdateRect(toolItem->boundingRect()).intersected(rect());
+            // Repaint restored old-handle pixels as well as the new handles.
+            update(m_lastSelectionRect.united(newSelectionRect));
+            m_lastSelectionRect = newSelectionRect;
+        } else {
+            update(m_lastSelectionRect);
+            m_lastSelectionRect = QRect();
+        }
+        // Every QPainter session advances the pixmap cache key, including
+        // the restore/handles paints above. Re-record it so consecutive
+        // selection-only switches keep using the fast path; external paints
+        // still mismatch and fall back to a full recompose safely.
+        m_composedScreenshotKey = m_context.screenshot.cacheKey();
+    } else {
+        drawToolsData();
+    }
     updateSelectionState();
 }
 
@@ -1981,8 +2023,10 @@ void CaptureWidget::updateCursor()
         if (m_startMove) {
             setCursor(Qt::ClosedHandCursor);
         } else if (m_captureToolObjects.size() > 0 &&
-                   m_captureToolObjects.find(mapFromGlobal(QCursor::pos()),
-                                             size()) >= 0) {
+                   m_captureToolObjects.anyNear(
+                     mapFromGlobal(QCursor::pos()))) {
+            // Hover only needs a cheap bounds test; the exact pixel-precise
+            // find() stays for press/release selection.
             setCursor(Qt::OpenHandCursor);
         } else {
             setCursor(Qt::ArrowCursor);
@@ -2317,9 +2361,20 @@ void CaptureWidget::drawToolsData(bool drawSelection)
     }
 
     m_context.screenshot = pixmapItem;
+    m_composedScreenshot = pixmapItem;
+    m_lastSelectionRect = QRect();
     if (drawSelection) {
         drawObjectSelection();
+        // Record where the handles were painted so the next selection-only
+        // switch can restore exactly that area from the clean composite.
+        if (const QPointer<CaptureTool> toolItem = activeToolObject()) {
+            m_lastSelectionRect =
+              paddedUpdateRect(toolItem->boundingRect()).intersected(rect());
+        }
     }
+    // Record the post-draw state: a later selection-only change is valid
+    // while this key still matches (any object edit changes the pixmap).
+    m_composedScreenshotKey = m_context.screenshot.cacheKey();
 }
 
 void CaptureWidget::drawObjectSelection()

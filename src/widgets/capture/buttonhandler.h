@@ -57,18 +57,18 @@ private:
     QRect m_selection;
     QRect m_toolbarRect;
 
-    int m_separator;
-    int m_buttonExtendedSize;
-    int m_buttonBaseSize;
+    int m_separator{ 0 };
+    int m_buttonExtendedSize{ 0 };
+    int m_buttonBaseSize{ 0 };
 
-    bool m_buttonsAreInside;
-    bool m_blockedRight;
-    bool m_blockedLeft;
-    bool m_blockedBotton;
-    bool m_blockedTop;
-    bool m_oneHorizontalBlocked;
-    bool m_horizontalyBlocked;
-    bool m_allSidesBlocked;
+    bool m_buttonsAreInside{ false };
+    bool m_blockedRight{ false };
+    bool m_blockedLeft{ false };
+    bool m_blockedBotton{ false };
+    bool m_blockedTop{ false };
+    bool m_oneHorizontalBlocked{ false };
+    bool m_horizontalyBlocked{ false };
+    bool m_allSidesBlocked{ false };
 
     // aux methods
     void init();

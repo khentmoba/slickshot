@@ -99,9 +99,10 @@ private:
     QString m_appLatestVersion;
     QString m_appLatestInstallerUrl;
     QString m_appLatestChecksumUrl;
-    bool m_showManualCheckAppUpdateStatus;
-    QNetworkAccessManager* m_networkCheckUpdates;
-    QTimer* m_updateCheckTimer;
+    bool m_showManualCheckAppUpdateStatus{ false };
+    bool m_updateCheckInFlight{ false };
+    QNetworkAccessManager* m_networkCheckUpdates{ nullptr };
+    QTimer* m_updateCheckTimer{ nullptr };
 #endif
 
     static FlameshotDaemon* m_instance;

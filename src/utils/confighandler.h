@@ -14,6 +14,7 @@
 #define CONFIG_GROUP_SHORTCUTS "Shortcuts"
 
 class QFileSystemWatcher;
+class QTimer;
 class ValueHandler;
 template<class T>
 class QSharedPointer;
@@ -240,6 +241,9 @@ private:
     static bool m_hasError, m_errorCheckPending, m_skipNextErrorCheck;
     static bool m_configErrorsChecked, m_hasUnresolvedConfigErrors;
     static QSharedPointer<QFileSystemWatcher> m_configWatcher;
+    // Coalesces bursts of watcher events (e.g. wheel-scrolling the tool size
+    // writes the INI on every tick) into one validation pass.
+    static QSharedPointer<QTimer> m_errorCheckTimer;
 
     void ensureFileWatched() const;
     QColor colorForKey(const QString& key);

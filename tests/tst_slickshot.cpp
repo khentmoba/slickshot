@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -22,6 +23,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTableWidget>
@@ -34,6 +36,9 @@
 #include <QWidget>
 #include <memory>
 
+#include "cli/commandargument.h"
+#include "cli/commandlineparser.h"
+#include "cli/commandoption.h"
 #include "config/cacheutils.h"
 #include "config/configwindow.h"
 #include "config/generalconf.h"
@@ -50,6 +55,7 @@
 #include "tools/pixelate/pixelatetool.h"
 #include "tools/rectangle/rectangletool.h"
 #include "tools/select/selecttool.h"
+#include "tools/text/textconfig.h"
 #include "tools/text/texttool.h"
 #include "tools/text/textwidget.h"
 #include "tools/toolfactory.h"
@@ -162,6 +168,16 @@ private slots:
     void testSelectToolMovesAndDeletesObject();
     void testSelectionWidgetKeyboardInitAndAcceleration();
     void testCrosshairAndSquareHandlesConfig();
+    void testWidgetlessToolCommitSurvivesRecompose();
+    void testButtonHandlerSetButtonsKeepsCallerButtons();
+    void testConfigBadKeyFallsBackOnlyForThatKey();
+    void testCaptureToolObjectsAnyNear();
+    void testArrowMoveClearsStalePathBounds();
+    void testUtilityPanelClearToolWidgetNullsPointer();
+    void testTextToolCopyDoesNotFollowSourceWidget();
+    void testCommandLineEmptyEqualsValueDoesNotConsumeNext();
+    void testTextPlacementInstallsLiveConfigWidget();
+    void testLayerSwitchFastPathRestoresHandles();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testQtRuntimeDeployedForStandaloneLaunch();
@@ -2532,6 +2548,430 @@ void SlickShotTests::testCrosshairAndSquareHandlesConfig()
 
     config.setShowCrosshairLines(origCrosshair);
     config.setSquareSelectionHandles(origSquare);
+}
+
+void SlickShotTests::testWidgetlessToolCommitSurvivesRecompose()
+{
+    // Regression: committing a widget-less shape (arrow) took the bake-only
+    // branch and the next drawToolsData() recompose erased it. The shape must
+    // land on the object stack like every normal mouse-release commit.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    QTest::keyClick(&capture, Qt::Key_A); // Arrow, a widget-less two-point tool
+    QCoreApplication::processEvents();
+    QTest::mousePress(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(100, 100));
+    QCoreApplication::processEvents();
+    const auto sendMove = [&capture](const QPoint& pos) {
+        QMouseEvent event(QEvent::MouseMove,
+                          QPointF(pos),
+                          QPointF(capture.mapToGlobal(pos)),
+                          Qt::NoButton,
+                          Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(&capture, &event);
+    };
+    sendMove(QPoint(150, 130));
+    sendMove(QPoint(200, 160));
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 0);
+
+    // Commit through the public slot instead of a mouse release. This is the
+    // same path REQ_COMMIT_CURRENT_TOOL and tool-switch take.
+    QVERIFY(capture.commitCurrentTool());
+    QCoreApplication::processEvents();
+
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.captureToolObjects().first()->type(),
+             CaptureTool::TYPE_ARROW);
+
+    capture.close();
+}
+
+void SlickShotTests::testButtonHandlerSetButtonsKeepsCallerButtons()
+{
+    // Regression: setButtons() deleted the previous list, but the buttons are
+    // owned by the host widget. Re-setting them must not free caller widgets.
+    QWidget host;
+    host.resize(400, 300);
+    auto* first = new CaptureToolButton(CaptureTool::TYPE_ARROW, &host);
+    auto* second = new CaptureToolButton(CaptureTool::TYPE_COPY, &host);
+    QPointer<CaptureToolButton> guardedFirst(first);
+    QPointer<CaptureToolButton> guardedSecond(second);
+
+    ButtonHandler handler(QVector<CaptureToolButton*>{ first, second }, &host);
+    handler.updateScreenRegions(host.rect());
+    handler.updatePosition(QRect(50, 50, 200, 100));
+
+    // Replacing the list must leave both caller-owned buttons alive.
+    handler.setButtons(QVector<CaptureToolButton*>{ second });
+    QVERIFY(!guardedFirst.isNull());
+    QVERIFY(!guardedSecond.isNull());
+    QCOMPARE(handler.size(), size_t(1));
+
+    handler.setButtons({});
+    QVERIFY(!guardedFirst.isNull());
+    QVERIFY(!guardedSecond.isNull());
+}
+
+void SlickShotTests::testConfigBadKeyFallsBackOnlyForThatKey()
+{
+    // Regression: one invalid key set the global error flag and then every
+    // getter returned its fallback. A valid key must keep its real value.
+    ConfigHandler config;
+    const int origThickness = config.drawThickness();
+    const QColor origUi = config.uiColor();
+
+    config.setDrawThickness(7);
+    QSettings raw(ConfigHandler().configFilePath(), QSettings::IniFormat);
+    raw.setValue(QStringLiteral("uiColor"), QStringLiteral("not-a-color"));
+    raw.sync();
+    QCoreApplication::processEvents();
+
+    // The valid key keeps its value; only the bad key falls back.
+    QCOMPARE(ConfigHandler().drawThickness(), 7);
+    QCOMPARE(ConfigHandler().uiColor(), origUi);
+
+    raw.remove(QStringLiteral("uiColor"));
+    raw.sync();
+    config.setDrawThickness(origThickness);
+    QCoreApplication::processEvents();
+}
+
+void SlickShotTests::testCaptureToolObjectsAnyNear()
+{
+    // anyNear() is the cheap hover test: bounds only, no painting.
+    QObject owner;
+    CaptureToolObjects objects(&owner);
+    addInvertObject(objects, &owner, QPoint(100, 100), QPoint(200, 200));
+
+    QVERIFY(objects.anyNear(QPoint(150, 150)));
+    QVERIFY(objects.anyNear(QPoint(98, 150))); // within the far radius
+    QVERIFY(!objects.anyNear(QPoint(90, 150)));
+    QVERIFY(!objects.anyNear(QPoint(500, 500)));
+}
+
+void SlickShotTests::testArrowMoveClearsStalePathBounds()
+{
+    // Regression: move() left the cached arrowhead behind, so boundingRect()
+    // unioned the old head with the new points until the next process().
+    ArrowTool arrow;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    ctx.mousePos = QPoint(100, 100);
+    arrow.drawStart(ctx);
+    arrow.drawMove(QPoint(240, 160));
+    arrow.drawEnd(QPoint(240, 160));
+
+    QPixmap canvas(800, 600);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas);
+        arrow.process(painter, canvas); // fills the arrowhead path cache
+    }
+    const QRect before = arrow.boundingRect();
+    QVERIFY(before.isValid());
+
+    arrow.move(QPoint(200, 200));
+    const QRect after = arrow.boundingRect();
+
+    // Same size, translated by the move delta - no stale head unioned in.
+    QCOMPARE(after.size(), before.size());
+    QCOMPARE(after.topLeft(), before.topLeft() + QPoint(100, 100));
+}
+
+void SlickShotTests::testUtilityPanelClearToolWidgetNullsPointer()
+{
+    // Regression: clearing left toolWidget() pointing at a deleteLater()
+    // widget until the deferred deletion actually ran.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    auto* widget = new QWidget();
+    panel->setToolWidget(widget);
+    QCOMPARE(panel->toolWidget(), widget);
+
+    panel->setToolWidget(nullptr);
+    QCOMPARE(panel->toolWidget(), nullptr);
+
+    auto* second = new QWidget();
+    panel->setToolWidget(second);
+    QCOMPARE(panel->toolWidget(), second);
+    panel->clearToolWidget();
+    QCOMPARE(panel->toolWidget(), nullptr);
+
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    capture.close();
+}
+
+void SlickShotTests::testTextToolCopyDoesNotFollowSourceWidget()
+{
+    // Regression: copy() wired the source's live config widget to the copy,
+    // so undo snapshots kept mutating with later font edits. Also m_textOld
+    // was not copied, making untouched copies report themselves changed.
+    TextTool source;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    ctx.mousePos = QPoint(100, 100);
+    source.drawStart(ctx);
+    source.drawMove(QPoint(100, 100));
+
+    // Give the source text through its own editor widget.
+    auto* editor = static_cast<TextWidget*>(source.widget());
+    QVERIFY(editor != nullptr);
+    editor->setPlainText(QStringLiteral("Hello"));
+    QCoreApplication::processEvents();
+    QVERIFY(source.info().contains(QStringLiteral("Hello")));
+
+    source.setEditMode(true); // m_textOld := "Hello"
+    QVERIFY(!source.isChanged());
+
+    std::unique_ptr<CaptureTool> copiedRaw(source.copy(nullptr));
+    QVERIFY(copiedRaw != nullptr);
+    auto* copied = static_cast<TextTool*>(copiedRaw.get());
+    // m_textOld must travel with the copy: untouched means unchanged.
+    QVERIFY(!copied->isChanged());
+
+    // The source still owns a live config widget; changing its font must not
+    // reach the copy created earlier. Read the copy's font back through its
+    // own configuration widget: isChanged() alone cannot see font edits.
+    auto* conf = static_cast<TextConfig*>(source.configurationWidget());
+    QVERIFY(conf != nullptr);
+    QSignalSpy familySpy(conf, &TextConfig::fontFamilyChanged);
+    QVERIFY(familySpy.isValid());
+    const QStringList families = QFontDatabase::families();
+    if (!families.isEmpty()) {
+        const QString originalFamily = [&copied]() {
+            auto* copyConf =
+              static_cast<TextConfig*>(copied->configurationWidget());
+            Q_ASSERT(copyConf != nullptr);
+            auto* combo = copyConf->findChild<QComboBox*>();
+            const QString family =
+              combo != nullptr ? combo->currentText() : QString();
+            delete copyConf;
+            return family;
+        }();
+        const QString otherFamily = families.first() == originalFamily
+                                      ? families.last()
+                                      : families.first();
+        conf->setFontFamily(otherFamily);
+        QCoreApplication::processEvents();
+        QVERIFY(familySpy.size() >= 1);
+        auto* copyConf =
+          static_cast<TextConfig*>(copied->configurationWidget());
+        QVERIFY(copyConf != nullptr);
+        auto* combo = copyConf->findChild<QComboBox*>();
+        QVERIFY(combo != nullptr);
+        QCOMPARE(combo->currentText(), originalFamily);
+        delete copyConf;
+    }
+    QVERIFY(!copied->isChanged());
+}
+
+void SlickShotTests::testCommandLineEmptyEqualsValueDoesNotConsumeNext()
+{
+    // Regression: --path= consumed the following token as its value, so
+    // "--path= --clipboard" saved to a file named "--clipboard". An explicit
+    // empty value must never swallow the next argument.
+    CommandLineParser parser;
+    CommandArgument gui(QStringLiteral("gui"), QStringLiteral("gui"));
+    CommandOption pathOption(
+      QStringList{ QStringLiteral("p"), QStringLiteral("path") },
+      QStringLiteral("path"),
+      QStringLiteral("path"));
+    CommandOption clipboardOption(
+      QStringList{ QStringLiteral("c"), QStringLiteral("clipboard") },
+      QStringLiteral("clipboard"));
+    // Mirror the real --path checker: an empty value is invalid, so the
+    // parse must fail and --clipboard must survive as a flag.
+    pathOption.addChecker([](const QString& v) { return !v.isEmpty(); },
+                          QStringLiteral("Invalid path"));
+    parser.AddArgument(gui);
+    parser.AddOptions({ pathOption, clipboardOption }, gui);
+
+    const QStringList args = { QStringLiteral("flameshot"),
+                               QStringLiteral("gui"),
+                               QStringLiteral("--path="),
+                               QStringLiteral("--clipboard") };
+    // processOptions() fails on the empty value and parse() stops the loop;
+    // that is the deterministic outcome. What matters for the bug is that the
+    // following token is never consumed as the path value.
+    QVERIFY(!parser.parse(args));
+    QVERIFY(!parser.isSet(pathOption) || parser.value(pathOption).isEmpty());
+    QVERIFY(parser.value(pathOption) != QStringLiteral("--clipboard"));
+}
+
+void SlickShotTests::testTextPlacementInstallsLiveConfigWidget()
+{
+    // Regression (D10): placing text must leave the live copy's font panel
+    // installed in the utility panel. Installing it before drawStart() let
+    // the synchronous editor creation delete it; edits then went nowhere.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    QTest::keyClick(&capture, Qt::Key_T);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(200, 150));
+    QCoreApplication::processEvents();
+
+    auto* editor = capture.findChild<TextWidget*>();
+    QVERIFY(editor != nullptr);
+    editor->setPlainText(QStringLiteral("Live"));
+    QCoreApplication::processEvents();
+
+    // The panel must hold a live config widget (not a deleted one), and
+    // changing its font must update the live tool's editor font.
+    auto* conf = qobject_cast<TextConfig*>(panel->toolWidget());
+    QVERIFY(conf != nullptr);
+    const QStringList families = QFontDatabase::families();
+    if (!families.isEmpty()) {
+        const QString liveFamily = editor->font().family();
+        const QString otherFamily =
+          families.first() == liveFamily ? families.last() : families.first();
+        conf->setFontFamily(otherFamily);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->font().family(), otherFamily);
+    }
+
+    capture.close();
+}
+
+void SlickShotTests::testLayerSwitchFastPathRestoresHandles()
+{
+    // Regression (D11/D12): switching layers back and forth must restore the
+    // previous selection handles from the clean composite each time. The
+    // second switch needs the re-recorded cache key to stay on the fast
+    // path; either way the first object's handle rect must be clean pixels
+    // after it is deselected.
+    //
+    // A non-fullscreen CaptureWidget starts with an empty screenshot
+    // pixmap, so there are no pixels to probe. Build the widget on a real
+    // fullscreen capture instead (offscreen grab of the test screen).
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), true, nullptr);
+    QVERIFY(!capture.pixmap().isNull());
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    const auto makeArrow = [](const QPoint& from, const QPoint& to) {
+        CaptureContext ctx;
+        ctx.color = Qt::red;
+        ctx.toolSize = 2;
+        ctx.mousePos = from;
+        auto* arrow = new ArrowTool();
+        arrow->drawStart(ctx);
+        arrow->drawMove(to);
+        arrow->drawEnd(to);
+        return arrow;
+    };
+
+    CaptureToolObjects objects;
+    auto* first = makeArrow(QPoint(80, 80), QPoint(220, 140));
+    objects.append(first);
+    delete first;
+    auto* second = makeArrow(QPoint(320, 320), QPoint(460, 380));
+    objects.append(second);
+    delete second;
+    capture.setCaptureToolObjects(objects);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 2);
+
+    const QRect firstRect = capture.captureToolObjects().at(0)->boundingRect();
+    const QRect secondRect = capture.captureToolObjects().at(1)->boundingRect();
+    QVERIFY(firstRect.isValid());
+    QVERIFY(secondRect.isValid());
+
+    // Probe the exact handle output: the selection draws a white dashed
+    // outline just inside a black 3px border at the bounding rect. The white
+    // dash pixels exist only while the object is selected, so counting white
+    // border pixels distinguishes states even though the offscreen desktop
+    // background itself is black elsewhere.
+    const auto borderWhite = [](const QImage& source, const QRect& area) {
+        const QImage image = source.convertedTo(QImage::Format_ARGB32);
+        int white = 0;
+        const int x0 = area.left(), x1 = area.right();
+        const int y0 = area.top(), y1 = area.bottom();
+        const auto sample = [&image, &white](int x, int y) {
+            if (image.rect().contains(x, y)) {
+                const QRgb pixel =
+                  reinterpret_cast<const QRgb*>(image.constScanLine(y))[x];
+                if ((pixel & 0x00FFFFFFu) == 0x00FFFFFFu) {
+                    ++white;
+                }
+            }
+        };
+        for (int x = x0; x <= x1; ++x) {
+            sample(x, y0);
+            if (y1 != y0) {
+                sample(x, y1);
+            }
+        }
+        for (int y = y0 + 1; y < y1; ++y) {
+            sample(x0, y);
+            if (x1 != x0) {
+                sample(x1, y);
+            }
+        }
+        return white;
+    };
+
+    // Compare the same object's border before/after switching: white dash
+    // pixels appear only while that object is the selected one.
+
+    panel->setActiveLayer(0);
+    QCoreApplication::processEvents();
+    const QImage selectedFirst = capture.pixmap().toImage();
+    QVERIFY(!selectedFirst.isNull());
+    const int firstSelected = borderWhite(selectedFirst, firstRect);
+    QVERIFY2(
+      firstSelected > 0,
+      qPrintable(QStringLiteral("first selected white=%1").arg(firstSelected)));
+
+    panel->setActiveLayer(1);
+    QCoreApplication::processEvents();
+    const QImage selectedSecond = capture.pixmap().toImage();
+    const int firstDeselected = borderWhite(selectedSecond, firstRect);
+    // A stale handle arc would leave a full dashed border (dozens of white
+    // pixels); a lone antialiased corner pixel is background noise.
+    QVERIFY2(firstDeselected < 5,
+             qPrintable(QStringLiteral("first stale white: %1 -> %2")
+                          .arg(firstSelected)
+                          .arg(firstDeselected)));
+    QVERIFY(borderWhite(selectedSecond, secondRect) > 0);
+
+    panel->setActiveLayer(0);
+    QCoreApplication::processEvents();
+    const QImage reselectedFirst = capture.pixmap().toImage();
+    const int secondDeselected = borderWhite(reselectedFirst, secondRect);
+    QVERIFY2(secondDeselected < 5,
+             qPrintable(
+               QStringLiteral("second stale white=%1").arg(secondDeselected)));
+    QVERIFY(borderWhite(reselectedFirst, firstRect) > 0);
+
+    capture.close();
 }
 
 #if defined(Q_OS_WIN)

@@ -21,6 +21,9 @@ public:
     void clear();
     int size() const;
     int find(const QPoint& pos, QSize captureSize);
+    // Cheap hover test: is any object near pos? Unlike find() this never
+    // paints a patch, so it is safe to run on every mouse-move event.
+    bool anyNear(const QPoint& pos) const;
     // Draws objects with index in [first, end) onto pixmap, in layer order.
     void composeRange(QPixmap& pixmap, int first, int end) const;
     QPointer<CaptureTool> at(int index);

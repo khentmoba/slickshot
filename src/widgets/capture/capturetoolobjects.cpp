@@ -95,6 +95,24 @@ int CaptureToolObjects::find(const QPoint& pos, QSize captureSize)
     return index;
 }
 
+bool CaptureToolObjects::anyNear(const QPoint& pos) const
+{
+    for (const auto& toolItem : m_captureToolObjects) {
+        if (toolItem.isNull()) {
+            continue;
+        }
+        const QRect bounds = toolItem->boundingRect();
+        if (!bounds.isValid()) {
+            continue;
+        }
+        constexpr int radius = SEARCH_RADIUS_FAR;
+        if (bounds.adjusted(-radius, -radius, radius, radius).contains(pos)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int CaptureToolObjects::findWithRadius(const QPoint& pos,
                                        QSize captureSize,
                                        int radius)

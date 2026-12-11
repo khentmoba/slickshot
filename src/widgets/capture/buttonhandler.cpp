@@ -17,8 +17,8 @@ ButtonHandler::ButtonHandler(const QVector<CaptureToolButton*>& v,
                              QObject* parent)
   : QObject(parent)
 {
-    setButtons(v);
     init();
+    setButtons(v);
 }
 
 ButtonHandler::ButtonHandler(QObject* parent)
@@ -370,9 +370,8 @@ void ButtonHandler::setButtons(const QVector<CaptureToolButton*>& v)
         return;
     }
 
-    for (CaptureToolButton* b : m_vectorButtons) {
-        delete (b);
-    }
+    // The caller owns the buttons (CaptureWidget keeps them alive); only
+    // replace the list, never delete widgets still referenced elsewhere.
     m_vectorButtons = v;
     m_buttonBaseSize = GlobalValues::buttonBaseSize();
     m_buttonExtendedSize = m_buttonBaseSize + m_separator;
