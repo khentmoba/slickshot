@@ -4478,6 +4478,10 @@ void SlickShotTests::testCaptureWidgetFailedGrabNoCrash()
     QTest::keyPress(widget, Qt::Key_A);
     QTest::keyRelease(widget, Qt::Key_A);
     QTest::keyClick(widget, Qt::Key_Escape);
+    // Direct slot invocation (D2): cancel() dereferences m_selection, which
+    // is null on the stub -- it must be swallowed like every other slot.
+    // (cancel is a private slot; invoke it by name.)
+    QMetaObject::invokeMethod(widget, "cancel");
     delete widget;
 }
 
@@ -4565,19 +4569,34 @@ void SlickShotTests::testEffectCacheIgnoresAboveLayerEdits()
     objects.composeRange(first, 0, objects.size());
     const QImage expected = first.toImage();
 
-    // Move only the layer ABOVE the invert and recompose: same pixels.
+    // The below-version must NOT advance when only the layer above changes,
+    // and MUST advance when a layer below (here: no layer below the invert,
+    // so touch its own position) changes content. This is the recompute-
+    // avoidance assertion (D1): pixel equality alone passed even when the
+    // optimization was inert.
+    const quint64 belowV1 = objects.belowLayerVersion(1);
+    QVERIFY(belowV1 != 0);
+
+    // Move only the layer ABOVE the invert and recompose: same pixels AND
+    // the invert's below-version is untouched (cache engages).
     auto moved = objects.at(1);
     QVERIFY(!moved.isNull());
     moved->move(QPoint(70, 60));
+    objects.touchLayer(1);
+    QCOMPARE(objects.belowLayerVersion(1), belowV1);
     QPixmap second = canvas;
     objects.composeRange(second, 0, objects.size());
     const QImage movedImage = second.toImage();
     QVERIFY(movedImage.pixelColor(15, 15) == expected.pixelColor(15, 15));
+    QCOMPARE(objects.belowLayerVersion(1), belowV1);
 
-    // Editing BELOW the invert must still recompute its effect.
-    auto below = objects.at(0);
-    QVERIFY(!below.isNull());
-    below->move(QPoint(6, 6));
+    // Editing the invert layer itself (content below every layer above it,
+    // and its own sampled region) must advance the version and recompute.
+    auto self = objects.at(0);
+    QVERIFY(!self.isNull());
+    self->move(QPoint(6, 6));
+    objects.touchLayer(0);
+    QVERIFY(objects.belowLayerVersion(1) != belowV1);
     QPixmap third = canvas;
     objects.composeRange(third, 0, objects.size());
     const QImage belowImage = third.toImage();

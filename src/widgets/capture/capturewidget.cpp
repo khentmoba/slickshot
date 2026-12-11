@@ -1206,6 +1206,8 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
             // ensure selection outline is updated too
             update(paddedUpdateRect(activeTool->boundingRect()));
             activeTool->move(e->pos() - m_activeToolOffsetToMouseOnStart);
+            // Content changed: effect tools above this layer must recompute.
+            m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
             redrawFromLayer(m_panel->activeLayerIndex());
         }
     } else if (m_activeTool) {
@@ -1607,6 +1609,9 @@ void CaptureWidget::initPanel()
 #if !defined(DISABLE_UPDATE_CHECKER)
 void CaptureWidget::showAppUpdateNotification(const AppUpdateInfo& info)
 {
+    if (captureFailed()) {
+        return;
+    }
     if (!m_config.checkForUpdates()) {
         // option check for updates disabled
         return;
@@ -1692,7 +1697,7 @@ void CaptureWidget::initSelection()
 
 void CaptureWidget::setState(CaptureToolButton* b)
 {
-    if (!b) {
+    if (captureFailed() || !b) {
         return;
     }
 
@@ -1768,6 +1773,9 @@ void CaptureWidget::setState(CaptureToolButton* b)
 
 void CaptureWidget::handleToolSignal(CaptureTool::Request r)
 {
+    if (captureFailed()) {
+        return;
+    }
     switch (r) {
         case CaptureTool::REQ_CLOSE_GUI:
             close();
@@ -1889,8 +1897,9 @@ void CaptureWidget::onToolSizeChanged(int t)
     auto toolItem = activeToolObject();
     if (toolItem) {
         const QRect oldRect = paddedUpdateRect(toolItem->boundingRect());
-        // Change thickness
+        // Change thickness; effects above this layer must recompute.
         toolItem->onSizeChanged(t);
+        m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
         if (!m_existingObjectIsChanged) {
             m_captureToolObjectsBackup = m_captureToolObjects;
             m_existingObjectIsChanged = true;
@@ -1951,8 +1960,9 @@ void CaptureWidget::setDrawColor(const QColor& c)
         // change color for the active tool
         auto toolItem = activeToolObject();
         if (toolItem) {
-            // Change color
+            // Change color; effects above this layer must recompute.
             toolItem->onColorChanged(c);
+            m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
             redrawFromLayer(m_panel->activeLayerIndex());
         }
     }
@@ -2231,6 +2241,9 @@ void CaptureWidget::initShortcuts()
 
 void CaptureWidget::deleteCurrentTool()
 {
+    if (captureFailed() || !m_panel) {
+        return;
+    }
     int oldToolSize = m_context.toolSize;
     m_panel->slotButtonDelete(true);
     drawObjectSelection();
@@ -3110,6 +3123,9 @@ void CaptureWidget::redo()
 
 void CaptureWidget::cancel()
 {
+    if (captureFailed()) {
+        return;
+    }
     if (m_activeButton != nullptr) {
         uncheckActiveTool();
     }

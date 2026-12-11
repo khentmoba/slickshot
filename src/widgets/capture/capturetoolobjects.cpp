@@ -14,6 +14,8 @@ CaptureToolObjects::CaptureToolObjects(QObject* parent)
 CaptureToolObjects::CaptureToolObjects(CaptureToolObjects&& other) noexcept
   : QObject(other.parent())
   , m_captureToolObjects(std::exchange(other.m_captureToolObjects, {}))
+  , m_layerVersions(std::exchange(other.m_layerVersions, {}))
+  , m_versionCounter(other.m_versionCounter)
 {}
 
 CaptureToolObjects& CaptureToolObjects::operator=(
@@ -22,6 +24,8 @@ CaptureToolObjects& CaptureToolObjects::operator=(
     if (this != &other) {
         clear();
         m_captureToolObjects = std::exchange(other.m_captureToolObjects, {});
+        m_layerVersions = std::exchange(other.m_layerVersions, {});
+        m_versionCounter = other.m_versionCounter;
     }
     return *this;
 }
@@ -39,6 +43,7 @@ void CaptureToolObjects::append(const QPointer<CaptureTool>& captureTool)
         // dereference it (removeToolObject, commit) would crash.
         if (auto* copied = captureTool->copy(captureTool->parent())) {
             m_captureToolObjects.append(copied);
+            m_layerVersions.append(++m_versionCounter);
         }
     }
 }
@@ -50,7 +55,18 @@ void CaptureToolObjects::insert(int index,
         index <= m_captureToolObjects.size()) {
         if (auto* copied = captureTool->copy(captureTool->parent())) {
             m_captureToolObjects.insert(index, copied);
+            m_layerVersions.insert(index, ++m_versionCounter);
         }
+    }
+}
+
+void CaptureToolObjects::touchLayer(int index)
+{
+    if (index >= 0 && index < m_captureToolObjects.size()) {
+        if (index >= m_layerVersions.size()) {
+            m_layerVersions.resize(m_captureToolObjects.size());
+        }
+        m_layerVersions[index] = ++m_versionCounter;
     }
 }
 
@@ -70,6 +86,9 @@ void CaptureToolObjects::clear()
         }
     }
     m_captureToolObjects.clear();
+    // Reset versions with the layers (D1): no stale occupant's version may
+    // leak into a later partial compose.
+    m_layerVersions.clear();
 }
 
 QList<QPointer<CaptureTool>> CaptureToolObjects::captureToolObjects() const
@@ -89,6 +108,11 @@ bool CaptureToolObjects::move(int from, int to)
         return false;
     }
     m_captureToolObjects.move(from, to);
+    if (from < m_layerVersions.size() && to < m_layerVersions.size()) {
+        m_layerVersions.move(from, to);
+    }
+    // A reorder changes what is below every layer between from and to.
+    touchLayer(qMin(from, to));
     return true;
 }
 
@@ -99,6 +123,11 @@ void CaptureToolObjects::removeAt(int index)
         if (!item.isNull()) {
             delete item.data();
         }
+        if (index < m_layerVersions.size()) {
+            m_layerVersions.removeAt(index);
+        }
+        // Layers above the removed one now sit on different content below.
+        touchLayer(index);
     }
 }
 
@@ -268,24 +297,15 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
     // New compose generation: effect tools key their cache on this so a
     // below-effect edit earlier in the same compose is never missed
     // (cacheKey does not advance while the sole painter is alive).
-    const quint64 generation = ++composeGenerationStorage();
-    // Stamp the per-layer generations for this compose. Effect tools read
-    // belowLayerVersion(theirLayer) (via currentBelowVersion() during the
-    // paint below) instead of the global generation, so an edit confined to
-    // layers ABOVE an effect no longer forces its recompute, while any edit
-    // at or below it still does.
-    if (m_layerGenerations.size() < static_cast<qsizetype>(size())) {
-        m_layerGenerations.resize(size());
-    }
-    for (int index = start; index < last; ++index) {
-        m_layerGenerations[index] = generation;
-    }
-    if (start > 0) {
-        // Layers below this range keep their older generation, which is
-        // exactly what belowLayerVersion() for layers inside the range
-        // must see (they were composed in an earlier compose; the entry
-        // source-key sample in each effect's process() catches the rest).
-    }
+    ++composeGenerationStorage();
+    // D1: do NOT stamp per-layer versions here. The version a paint reads is
+    // the content version accumulated before this compose began; stamping
+    // the fresh generation into [start, last) first made
+    // belowLayerVersion(effect) always read that fresh value, so every
+    // compose recomputed every effect (correct pixels, inert optimization).
+    // Versions advance only on content change (append/insert/move/removeAt/
+    // clear/assign/touchLayer), so an above-layer-only edit leaves the
+    // below-version of an effect unchanged and its cache engages.
     const int savedPaintingLayer = paintingLayerStorage();
     const quint64 savedPaintingBelow = paintingBelowVersionStorage();
     QPainter painter(&pixmap);
@@ -315,13 +335,14 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
 quint64 CaptureToolObjects::belowLayerVersion(int layer) const
 {
     quint64 version = 0;
-    const int upto = qMin(layer, m_layerGenerations.size());
+    const int upto = qMin(layer, m_layerVersions.size());
     for (int i = 0; i < upto; ++i) {
-        version = qMax(version, m_layerGenerations.at(i));
+        version = qMax(version, m_layerVersions.at(i));
     }
-    // Outside any composeRange() stamp the global generation is the sound
-    // answer (it only ever advances), and inside one m_layerGenerations has
-    // been stamped for exactly this compose.
+    // A layer-0 effect (or a list with no recorded versions) falls back to
+    // the global compose generation: conservative (always recomputes on the
+    // next compose) and correct -- there is nothing below layer 0 to stay
+    // stable against, and an unversioned list has unknown provenance.
     return version != 0 ? version : composeGenerationStorage();
 }
 
@@ -351,5 +372,11 @@ CaptureToolObjects& CaptureToolObjects::operator=(
 
     clear();
     m_captureToolObjects = std::move(newObjects);
+    // Copies are new content: fresh versions for every layer (D1 reset).
+    m_layerVersions.clear();
+    m_layerVersions.resize(m_captureToolObjects.size());
+    for (int i = 0; i < m_layerVersions.size(); ++i) {
+        m_layerVersions[i] = ++m_versionCounter;
+    }
     return *this;
 }

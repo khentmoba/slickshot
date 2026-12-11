@@ -32,17 +32,25 @@ public:
     int find(const QPoint& pos, QSize captureSize);
     // Number of failed hit-tests that painted a candidate patch (tests).
     int hitTestPatchCount() const { return m_hitTestPatchCount; }
-    // Version of everything below layer @p layer: the generation stamped by
-    // the last composeRange() whose range included layers below @p layer
-    // (see composeRange()). Effect tools key their cache on this instead of
-    // the global generation, so moving an unrelated above-layer tool no
-    // longer forces an effect recompute, while any edit below the effect
-    // still advances it and forces one.
+    // Content version of everything below layer @p layer: bumped whenever a
+    // tool below @p layer changes content (append/insert/move/remove/clear/
+    // assign -- structural changes -- or an explicit touchLayer() from
+    // CaptureWidget after drawMove/move/onSizeChanged/onColorChanged of that
+    // layer). Effect tools key their cache on this instead of the global
+    // compose generation, so moving an unrelated above-layer tool no longer
+    // forces an effect recompute, while any edit below the effect does.
+    // A composeRange() that repaints layers below @p layer WITHOUT a content
+    // change (undo restore, layer reorder) leaves the version untouched only
+    // if CaptureWidget touches the affected layers -- see touchLayer().
     quint64 belowLayerVersion(int layer) const;
     // belowLayerVersion() of the layer currently being painted by
     // composeRange(), or the global composeGeneration() when called outside
     // a compose (standalone process() paints in tests/previews).
     static quint64 currentBelowVersion();
+    // Marks layer @p index's content as changed: advances the versions of
+    // every layer above it. Called by CaptureWidget when a tool's geometry,
+    // thickness, or color changes outside CaptureToolObjects' control.
+    void touchLayer(int index);
     // Cheap hover test: is any object near pos? Unlike find() this never
     // paints a patch, so it is safe to run on every mouse-move event.
     bool anyNear(const QPoint& pos) const;
@@ -79,10 +87,14 @@ private:
     // class members
     QList<QPointer<CaptureTool>> m_captureToolObjects;
     int m_hitTestPatchCount = 0;
-    // Per-layer compose generations, stamped by composeRange() (const, hence
-    // mutable): entry i is the generation of the last compose whose range
-    // included layer i. belowLayerVersion(L) is the max over i < L.
-    mutable QVector<quint64> m_layerGenerations;
+    // Per-layer content versions (D1 fix): entry i is bumped when layer i's
+    // content changes (structural op, or touchLayer() from CaptureWidget);
+    // composeRange() NEVER stamps it -- that was the inert-optimization bug.
+    // belowLayerVersion(L) is the max over i < L. Reset alongside
+    // m_captureToolObjects in every structural op so no stale occupant's
+    // version can leak into a later partial compose.
+    mutable QVector<quint64> m_layerVersions;
+    mutable quint64 m_versionCounter = 0;
     // Paint cursor mirrored into the statics beside composeGenerationStorage
     // (see the .cpp): the statics are what effect tools reach during
     // process(), these members just document the pairing. Nested composes

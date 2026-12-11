@@ -60,6 +60,9 @@ void logFallback(const char* reason, HRESULT hr = S_OK)
 
 HMONITOR monitorFor(QScreen* screen)
 {
+    if (!screen) {
+        return nullptr;
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     auto* windowsScreen =
       screen->nativeInterface<QNativeInterface::QWindowsScreen>();
