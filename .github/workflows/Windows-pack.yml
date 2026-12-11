@@ -135,7 +135,14 @@ jobs:
         if:  matrix.type == 'installer'
         working-directory: build
         shell: pwsh
-        run: cmake --install . --config Release --prefix "$env:GITHUB_WORKSPACE\build\staging"
+        run: |
+          cmake --install . --config Release --prefix "$env:GITHUB_WORKSPACE\build\staging"
+          # cmake --install stages dev headers/libs (include/, lib/) from
+          # bundled KDSingleApplication; end users must not receive them.
+          foreach ($dir in @('include', 'lib', 'share')) {
+            $path = Join-Path "$env:GITHUB_WORKSPACE\build\staging" $dir
+            if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+          }
 
       - name: Package Clean
         shell: pwsh

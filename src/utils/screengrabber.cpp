@@ -1208,14 +1208,21 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
 
     QList<QRect> logicalGeoms;
     QList<qreal> dprs;
-    QList<QPixmap> screenPixmaps;
     logicalGeoms.reserve(screens.size());
     dprs.reserve(screens.size());
-    screenPixmaps.reserve(screens.size());
 
     for (QScreen* screen : screens) {
         logicalGeoms.append(screen->geometry());
         dprs.append(screen->devicePixelRatio());
+    }
+
+    // Physical rects carry the grabbed size (logical x DPR), so the canvas
+    // extent is known before any grab. Grabbing one screen at a time keeps
+    // peak memory at canvas + one screen instead of canvas + all screens.
+    const QList<QRect> physRects =
+      computePhysicalScreenRects(logicalGeoms, dprs);
+
+    auto grabOneScreen = [wid](QScreen* screen) {
         QPixmap screenPixmap;
 #if defined(Q_OS_WIN)
         if (wid == 0) {
@@ -1234,26 +1241,21 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
             return QPixmap();
         }
         screenPixmap.setDevicePixelRatio(1.0);
-        screenPixmaps.append(screenPixmap);
-    }
-
-    const QList<QRect> physRects =
-      computePhysicalScreenRects(logicalGeoms, dprs);
+        return screenPixmap;
+    };
 
     if (screens.size() == 1 && physRects[0].topLeft() == QPoint(0, 0)) {
-        return screenPixmaps[0];
+        return grabOneScreen(screens[0]);
     }
 
     int canvasWidth = 0;
     int canvasHeight = 0;
     for (int i = 0; i < screens.size(); ++i) {
-        canvasWidth =
-          qMax(canvasWidth, physRects[i].x() + screenPixmaps[i].width());
-        canvasHeight =
-          qMax(canvasHeight, physRects[i].y() + screenPixmaps[i].height());
+        canvasWidth = qMax(canvasWidth, physRects[i].right() + 1);
+        canvasHeight = qMax(canvasHeight, physRects[i].bottom() + 1);
     }
 
-    // Composite all screens onto canvas
+    // Composite all screens onto canvas, releasing each grab as we go.
     QPixmap desktop(canvasWidth, canvasHeight);
     desktop.fill(Qt::black);
 
@@ -1261,7 +1263,7 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
     painter.setCompositionMode(QPainter::CompositionMode_Source);
 
     for (int i = 0; i < screens.size(); ++i) {
-        painter.drawPixmap(physRects[i].topLeft(), screenPixmaps[i]);
+        painter.drawPixmap(physRects[i].topLeft(), grabOneScreen(screens[i]));
     }
     painter.end();
 

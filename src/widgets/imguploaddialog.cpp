@@ -13,7 +13,6 @@
 ImgUploadDialog::ImgUploadDialog(QDialog* parent)
   : QDialog(parent)
 {
-    setAttribute(Qt::WA_DeleteOnClose);
     setMinimumSize(400, 120);
     setWindowIcon(QIcon(GlobalValues::iconPath()));
     setWindowTitle(tr("Upload Confirmation"));

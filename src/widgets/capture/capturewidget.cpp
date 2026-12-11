@@ -1047,6 +1047,9 @@ void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
             // object, not the one we read before the refresh.
             updateLayersPanel();
             m_activeTool = m_captureToolObjects.at(activeLayerIndex);
+            if (m_activeTool.isNull() || m_activeTool->pos() == nullptr) {
+                return;
+            }
             m_mouseIsClicked = false;
             m_context.mousePos = *m_activeTool->pos();
             m_captureToolObjectsBackup = m_captureToolObjects;

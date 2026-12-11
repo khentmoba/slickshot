@@ -62,8 +62,16 @@ void ImageLabel::mouseMoveEvent(QMouseEvent* event)
     if (!(event->buttons() & Qt::LeftButton)) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    const int dragThreshold =
+      QGuiApplication::styleHints()->startDragDistance();
+#else
+    // startDragDistance() is Qt 6.5+; keep the 6.4 floor with the same
+    // fallback the platform settings framework uses.
+    const int dragThreshold = 10;
+#endif
     if ((event->pos() - m_dragStartPosition).manhattanLength() <
-        QGuiApplication::styleHints()->startDragDistance()) {
+        dragThreshold) {
         return;
     }
     setCursor(Qt::OpenHandCursor);

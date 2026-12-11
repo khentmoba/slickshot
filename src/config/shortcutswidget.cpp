@@ -18,6 +18,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QRect>
 #include <QScreen>
 #include <QStringList>
@@ -134,8 +135,16 @@ void ShortcutsWidget::onShortcutCellClicked(int row, int col)
         }
 
         QString shortcutName = m_shortcuts.at(row).at(0);
-        auto* setShortcutDialog = new SetShortcutDialog(nullptr, shortcutName);
-        if (0 != setShortcutDialog->exec()) {
+        // QPointer guards the delete below if the dialog ever gains
+        // WA_DeleteOnClose (close()-event self-deletion would otherwise
+        // make the unconditional delete a double-free).
+        QPointer<SetShortcutDialog> setShortcutDialog =
+          new SetShortcutDialog(nullptr, shortcutName);
+        const int execResult =
+          setShortcutDialog ? setShortcutDialog->exec() : QDialog::Rejected;
+        // Re-check: a dialog that gained WA_DeleteOnClose self-deletes in
+        // accept()/close() before exec() returns, nulling the QPointer.
+        if (setShortcutDialog && 0 != execResult) {
             QKeySequence shortcutValue = setShortcutDialog->shortcut();
 
             // set no shortcut is Backspace

@@ -7,6 +7,26 @@
 #include <QPixmap>
 #include <QString>
 
+// Scales a pixmap down to the history preview box, preserving aspect.
+// The int cross-products overflow for very large images, so they are
+// widened to qint64 (History::save and the upload-history thumbnail both
+// funnel through here so the two cannot drift apart again).
+inline QPixmap scaleHistoryPreview(const QPixmap& pixmap)
+{
+    if (pixmap.isNull()) {
+        return pixmap;
+    }
+    if (static_cast<qint64>(pixmap.height()) *
+          HISTORYPIXMAP_MAX_PREVIEW_WIDTH >=
+        static_cast<qint64>(pixmap.width()) *
+          HISTORYPIXMAP_MAX_PREVIEW_HEIGHT) {
+        return pixmap.scaledToHeight(HISTORYPIXMAP_MAX_PREVIEW_HEIGHT,
+                                     Qt::SmoothTransformation);
+    }
+    return pixmap.scaledToWidth(HISTORYPIXMAP_MAX_PREVIEW_WIDTH,
+                                Qt::SmoothTransformation);
+}
+
 struct HistoryFileName
 {
     QString file;
