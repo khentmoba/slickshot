@@ -264,6 +264,25 @@ void SlickShotTests::cleanupTestCase()
 }
 
 #if defined(Q_OS_WIN)
+namespace {
+// Audit R8: scope guard so the sentinel write to the real Run key is
+// restored even if the test body throws/aborts between write and verify.
+struct RegistryRestoreGuard
+{
+    QSettings* settings;
+    QString key;
+    QString original;
+    ~RegistryRestoreGuard()
+    {
+        if (original.isEmpty()) {
+            settings->remove(key);
+        } else {
+            settings->setValue(key, original);
+        }
+    }
+};
+} // namespace
+
 void SlickShotTests::testStartupLaunchDoesNotRewriteRegistryInTestMode()
 {
     QVERIFY(QStandardPaths::isTestModeEnabled());
@@ -275,17 +294,23 @@ void SlickShotTests::testStartupLaunchDoesNotRewriteRegistryInTestMode()
     const QString sentinel =
       QCoreApplication::applicationFilePath() + QStringLiteral(".sentinel");
 
+    // Audit R8/D8: never clobber a real autostart entry with the sentinel.
+    // If the dev machine already has SlickShot autostart enabled, the
+    // original value points at the real binary; overwriting it (even
+    // briefly) and crashing before restore would leave autostart broken.
+    // QSKIP (not QEXPECT_FAIL+Continue, which still fell through into the
+    // write this guard exists to prevent).
+    if (!original.isEmpty()) {
+        QSKIP("SlickShot autostart is enabled on this machine; skipping "
+              "sentinel-write test to avoid clobbering the real entry");
+    }
+
+    RegistryRestoreGuard guard{ &bootUpSettings, key, original };
     bootUpSettings.setValue(key, sentinel);
     ConfigHandler().startupLaunch();
     GeneralConf conf;
     Q_UNUSED(conf);
     const QString after = bootUpSettings.value(key).toString();
-
-    if (original.isEmpty()) {
-        bootUpSettings.remove(key);
-    } else {
-        bootUpSettings.setValue(key, original);
-    }
     QCOMPARE(after, sentinel);
 }
 #endif

@@ -226,7 +226,14 @@ void UtilityPanel::fillCaptureTools(
         // each rebuild is O(layers) file reads per edit.
         static QMap<CaptureTool::Type, QIcon> s_iconCache;
         for (const auto& toolItem : captureToolObjects) {
+            // Audit B2: never skip a null entry. The panel maps rows 1:1
+            // onto m_captureToolObjects indices everywhere else, so a
+            // skipped null would make every later row act on the wrong
+            // object. Keep the row (disabled, placeholder text) instead.
             if (toolItem.isNull()) {
+                auto* item = new QListWidgetItem(tr("<removed>"));
+                item->setFlags(Qt::NoItemFlags);
+                m_captureTools->addItem(item);
                 continue;
             }
             const CaptureTool::Type type = toolItem->type();

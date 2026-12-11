@@ -15,6 +15,19 @@
 #include <QTimer>
 
 #if defined(Q_OS_WIN)
+namespace {
+// Audit R1: Windows silently removes a WH_KEYBOARD_LL hook that exceeds
+// its timeout. The filter only warns at install-failure time and only
+// force-reinstalls at startup+5s and on display/power events, so a
+// mid-session removal left Win+Shift+S/PrintScreen interception dead
+// until a display change. A 60 s watchdog re-syncs when the hook is
+// needed; the RegisterHotKey fallbacks cover the gaps for plain
+// PrintScreen/Win+Shift+S.
+constexpr int kHookWatchdogIntervalMs = 60 * 1000;
+} // namespace
+#endif
+
+#if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -325,6 +338,19 @@ GlobalShortcutFilter::GlobalShortcutFilter(QObject* parent)
         }
     });
 
+    // Audit R1: periodic watchdog. Windows silently removes a timed-out
+    // WH_KEYBOARD_LL hook; without this the interception stayed dead
+    // until a display change. syncHotkeys(true) force-reinstalls when
+    // the hook is needed and clears it when it is not.
+    m_hookWatchdog = new QTimer(this);
+    m_hookWatchdog->setInterval(kHookWatchdogIntervalMs);
+    connect(m_hookWatchdog, &QTimer::timeout, this, [this]() {
+        if (s_replaceSnippingTool || s_intlBackslashCapture) {
+            syncHotkeys(true);
+        }
+    });
+    m_hookWatchdog->start();
+
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::fileChanged,
             this,
@@ -418,10 +444,14 @@ bool GlobalShortcutFilter::nativeEventFilter(const QByteArray& eventType,
                 return true;
             }
 #else
-            // Without Imgur the Shift+PrintScreen fallback hotkey (ID 2) is
-            // registered unconditionally; treat it exactly like plain
-            // PrintScreen instead of eating the key with no action when the
-            // low-level hook is bypassed.
+            // Audit R1: Without Imgur the Shift+PrintScreen fallback hotkey
+            // (ID 2) is registered unconditionally; treat it exactly like
+            // plain PrintScreen instead of eating the key with no action
+            // when the low-level hook is bypassed. (The hook itself treats
+            // Shift+PrintScreen as a plain capture when Imgur is compiled
+            // out; the WM_HOTKEY path used to do nothing, so a
+            // silently-removed hook degraded Shift+PrintScreen
+            // inconsistently.)
             if (VK_SNAPSHOT == keycode && MOD_SHIFT == modifiers) {
                 Flameshot::instance()->requestCapture(
                   CaptureRequest(CaptureRequest::GRAPHICAL_MODE));

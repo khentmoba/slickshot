@@ -56,7 +56,12 @@ PinWidget::PinWidget(const QPixmap& pixmap,
       conf.shortcut("TYPE_CLOSE_ACTIVE_PIN_WINDOW");
 
     // Coalesce zoom events and update geometry before the next paint.
+    // Audit P6: the timer was single-shot with no interval, so start()
+    // fired on the next event-loop turn and barely coalesced anything --
+    // every wheel notch rescaled the full-resolution source pixmap.
+    // 16 ms coalesces a wheel burst into one scale per frame.
     m_updateTimer.setSingleShot(true);
+    m_updateTimer.setInterval(16);
     connect(&m_updateTimer, &QTimer::timeout, this, &PinWidget::updatePixmap);
     m_qualityTimer.setSingleShot(true);
     m_qualityTimer.setInterval(ZOOM_SETTLE_INTERVAL);

@@ -2,23 +2,184 @@
 // SPDX-FileCopyrightText: 2017-2019 Alejandro Sirgo Rica & Contributors
 
 #include "winlnkfileparse.h"
+#include <QCache>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileIconProvider>
 #include <QImageWriter>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QString>
+#include <QThread>
 
 #include <shlobj.h>
 
-WinLnkFileParser::WinLnkFileParser()
+WinLnkFileParser::WinLnkFileParser(QObject* parent)
+  : QObject(parent)
 {
     QStringList sListImgFileExt;
     for (const auto& ext : QImageWriter::supportedImageFormats()) {
         sListImgFileExt.append(ext);
     }
     this->getImageFileExtAssociates(sListImgFileExt);
+}
+
+WinLnkFileParser::~WinLnkFileParser()
+{
+    // Audit D2/D12: the parser owns the thread and worker for their whole
+    // lifetime. Nothing self-deletes on finished (the old
+    // finished -> deleteLater left m_scanThread dangling: every
+    // close-after-scan dereferenced freed memory, and a rescan was
+    // permanently blocked). quit() + wait() joins an in-progress walk
+    // (bounded Start Menu reads), then the parser deletes both itself.
+    if (m_scanThread != nullptr) {
+        m_scanThread->quit();
+        m_scanThread->wait();
+        delete m_scanWorker;
+        delete m_scanThread;
+        m_scanWorker = nullptr;
+        m_scanThread = nullptr;
+    }
+}
+
+void WinLnkFileParser::startScanAsync()
+{
+    if (m_scanThread != nullptr) {
+        return;
+    }
+    m_scanWorker = new WinLnkScanWorker();
+    m_scanThread = new QThread(this);
+    m_scanWorker->moveToThread(m_scanThread);
+    // The worker lives on the worker thread, so started() invokes
+    // runScan() there directly (audit D2). On completion the worker
+    // quits its thread; the parser keeps ownership (no self-delete --
+    // audit D12) and nulls the members in onScanThreadFinished so a
+    // later startScanAsync() can run a fresh scan.
+    connect(m_scanThread, &QThread::started, m_scanWorker, &WinLnkScanWorker::runScan);
+    connect(m_scanWorker,
+            &WinLnkScanWorker::scanFinished,
+            this,
+            &WinLnkFileParser::handleScanFinished);
+    connect(m_scanWorker, &WinLnkScanWorker::scanFinished, m_scanThread, &QThread::quit);
+    connect(m_scanThread, &QThread::finished, this, [this]() {
+        delete m_scanWorker;
+        delete m_scanThread;
+        m_scanWorker = nullptr;
+        m_scanThread = nullptr;
+    });
+    m_scanThread->start();
+}
+
+void WinLnkFileParser::handleScanFinished(
+  const QVector<slickshot::openwith::ScannedApp>& apps)
+{
+    // Runs on the GUI thread (this parser is GUI-owned and the signal is
+    // queued). Shell-icon extraction happens here: QIcon creation is
+    // GUI-thread work (audit D2).
+    m_appList.clear();
+    m_appList.reserve(apps.size());
+    static QFileIconProvider provider;
+    for (const auto& scanned : apps) {
+        DesktopAppData app;
+        app.name = scanned.name;
+        app.exec = scanned.exec;
+        app.categories = scanned.categories;
+        app.icon = provider.icon(QFileInfo(scanned.exec));
+        m_appList.append(app);
+    }
+    emit scanFinished(apps);
+}
+
+WinLnkScanWorker::WinLnkScanWorker(QObject* parent)
+  : QObject(parent)
+{
+    // Same graphic-app associates as the parser (read once, worker-local).
+    QStringList sListImgFileExt;
+    for (const auto& ext : QImageWriter::supportedImageFormats()) {
+        sListImgFileExt.append(ext);
+    }
+    const QString sReg("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\"
+                       "CurrentVersion\\Explorer\\FileExts\\.%1\\OpenWithList");
+    for (const auto& sExt : std::as_const(sListImgFileExt)) {
+        QSettings registry(sReg.arg(sExt), QSettings::NativeFormat);
+        for (const auto& key : registry.allKeys()) {
+            if (1 == key.size()) {
+                const QString sVal = registry.value(key, QString()).toString();
+                if (sVal.endsWith(QLatin1String(".exe")) &&
+                    !m_GraphicAppsList.contains(sVal)) {
+                    m_GraphicAppsList << sVal;
+                }
+            }
+        }
+    }
+}
+
+void WinLnkScanWorker::runScan()
+{
+    // Walk only: resolve .lnk targets, dedupe, categorize. No icons here.
+    QStringList sListMenuFilter;
+    sListMenuFilter << "Accessibility"
+                    << "Administrative Tools"
+                    << "Setup"
+                    << "System Tools"
+                    << "Uninstall"
+                    << "Update"
+                    << "Updater"
+                    << "Windows PowerShell";
+    const QString sMenuFilter("\\b(" + sListMenuFilter.join('|') + ")\\b");
+    static const QRegularExpression regexfilter(sMenuFilter);
+
+    QVector<slickshot::openwith::ScannedApp> apps;
+    auto processDir = [&](const QDir& dir) {
+        QDirIterator it(dir.absolutePath(),
+                        { QStringLiteral("*.lnk") },
+                        QDir::NoFilter,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QFileInfo fiLnk(it.next());
+            if (regexfilter.match(fiLnk.absoluteFilePath()).hasMatch()) {
+                continue;
+            }
+            const QFileInfo fiSymlink(fiLnk.symLinkTarget());
+            if (!fiSymlink.exists() || !fiSymlink.fileName().endsWith(QLatin1String(".exe")) ||
+                fiSymlink.baseName().contains(QLatin1String("unins"))) {
+                continue;
+            }
+            slickshot::openwith::ScannedApp scanned;
+            scanned.name = fiLnk.baseName();
+            scanned.exec = fiSymlink.absoluteFilePath();
+            if (scanned.exec.isEmpty() || scanned.name.isEmpty()) {
+                continue;
+            }
+            bool duplicate = false;
+            for (const auto& existing : apps) {
+                if (existing.exec == scanned.exec) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+            scanned.categories =
+              m_GraphicAppsList.contains(fiSymlink.fileName())
+                ? QStringList{ QStringLiteral("Graphics") }
+                : QStringList{ QStringLiteral("Utility") };
+            apps.append(scanned);
+        }
+    };
+
+    const QStringList locations = QStandardPaths::standardLocations(
+      QStandardPaths::ApplicationsLocation);
+    for (const QString& location : locations) {
+        processDir(QDir(location));
+    }
+    const QString dir(WinLnkFileParser::getAllUsersStartMenuPath());
+    if (!dir.isEmpty()) {
+        processDir(QDir(dir));
+    }
+    emit scanFinished(apps);
 }
 
 DesktopAppData WinLnkFileParser::parseLnkFile(const QFileInfo& fiLnk,
@@ -36,20 +197,32 @@ DesktopAppData WinLnkFileParser::parseLnkFile(const QFileInfo& fiLnk,
 
     res.name = fiLnk.baseName();
     res.exec = fiSymlink.absoluteFilePath();
-    static QFileIconProvider provider;
-    res.icon = provider.icon(QFileInfo(fiSymlink.filePath()));
+
+    // Audit P2: duplicate check BEFORE icon extraction. The old order
+    // paid a shell icon query for every .lnk, including duplicates that
+    // were then discarded.
+    for (const auto& app : m_appList) {
+        if (app.exec == res.exec) {
+            ok = false;
+            return res;
+        }
+    }
+
+    // Cache icons by exe path: the same target reached through several
+    // Start Menu folders must not pay repeated shell extraction.
+    static QCache<QString, QIcon> iconCache(256);
+    if (auto* cached = iconCache.object(res.exec)) {
+        res.icon = *cached;
+    } else {
+        static QFileIconProvider provider;
+        res.icon = provider.icon(QFileInfo(fiSymlink.filePath()));
+        iconCache.insert(res.exec, new QIcon(res.icon));
+    }
 
     if (m_GraphicAppsList.contains(fiSymlink.fileName())) {
         res.categories = QStringList() << "Graphics";
     } else {
         res.categories = QStringList() << "Utility";
-    }
-
-    for (const auto& app : m_appList) {
-        if (app.exec == res.exec) {
-            ok = false;
-            break;
-        }
     }
 
     if (res.exec.isEmpty() || res.name.isEmpty()) {

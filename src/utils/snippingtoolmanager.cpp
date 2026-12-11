@@ -463,10 +463,60 @@ bool SnippingToolManager::replaceSnippingTool()
 
 bool SnippingToolManager::restoreSnippingTool()
 {
+    // Audit R4/D11: only remove registrations that point at SlickShot
+    // itself, checked per registry entry (not the all-or-nothing
+    // is*Registered() helpers). Unconditional deletion also tore down
+    // components owned by other snipping-replacement tools:
+    // autoConfigureOnStartup() calls this whenever the SlickShot replace
+    // feature is off but ANY hijack component is present. A half-registered
+    // state (one App Paths entry ours, the other removed) must still
+    // clean up the entry we own, so each entry is matched individually
+    // with commandMatchesAppPath.
+    //
+    // PrintScreenKeyForSnippingEnabled has no owner to match against (it
+    // is a plain 0/1 toggle every replacer uses), so it cannot be
+    // ownership-checked per value. It is only deleted when SlickShot
+    // provably owned the rest of the hijack in this same restore (an
+    // ms-screenclip or App Paths entry pointing at us), i.e. the state
+    // this restore is cleaning up is ours. A lone =0 with no SlickShot
+    // component is left alone -- it likely belongs to another tool.
     bool ok = true;
-    ok &= disablePrintScreenHijack(false);
-    ok &= registerMsScreenclip(false);
-    ok &= registerAppPaths(false);
+    const QString expected = QString::fromStdWString(currentAppPath());
+    const auto appPathPointsAtUs = [&](const wchar_t* subKey) {
+        std::wstring cmd;
+        return getRegString(HKEY_CURRENT_USER, subKey, L"", cmd) &&
+               commandMatchesAppPath(QString::fromStdWString(cmd), expected);
+    };
+    const bool snippingOurs = appPathPointsAtUs(
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+      L"Paths\\SnippingTool.exe");
+    const bool hostOurs = appPathPointsAtUs(
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+      L"Paths\\ScreenClippingHost.exe");
+    const bool screenclipOurs = isMsScreenclipRegistered();
+
+    if (snippingOurs || hostOurs || screenclipOurs) {
+        if (isPrintScreenHijackDisabled()) {
+            ok &= disablePrintScreenHijack(false);
+        }
+    }
+    if (screenclipOurs) {
+        ok &= registerMsScreenclip(false);
+    }
+    // Audit D15: delete each App Paths tree only if its own entry matched
+    // us -- deleting both when only one is ours would remove another
+    // tool's registration (the registerAppPaths(false) else-branch deletes
+    // both trees unconditionally, so gate per entry here).
+    if (snippingOurs) {
+        ok &= deleteRegTree(HKEY_CURRENT_USER,
+                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                            L"Paths\\SnippingTool.exe");
+    }
+    if (hostOurs) {
+        ok &= deleteRegTree(HKEY_CURRENT_USER,
+                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                            L"Paths\\ScreenClippingHost.exe");
+    }
     return ok;
 }
 
@@ -491,7 +541,26 @@ void SnippingToolManager::autoConfigureOnStartup()
         // caught here even though isSnippingToolReplaced() ANDs all
         // three. restoreSnippingTool() is idempotent, so cleaning up
         // absent components is harmless.
+        //
+        // Audit D15: a half-owned state (one App Paths entry ours, the
+        // other removed) fails isAppPathsRegistered()'s both-required
+        // check, so also enter restore when either entry alone points at
+        // us; restoreSnippingTool() matches each entry individually.
         restoreSnippingTool();
+    } else {
+        const QString expected = QString::fromStdWString(currentAppPath());
+        const auto pointsAtUs = [&](const wchar_t* subKey) {
+            std::wstring cmd;
+            return getRegString(HKEY_CURRENT_USER, subKey, L"", cmd) &&
+                   commandMatchesAppPath(QString::fromStdWString(cmd),
+                                         expected);
+        };
+        if (pointsAtUs(L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                       L"Paths\\SnippingTool.exe") ||
+            pointsAtUs(L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                       L"Paths\\ScreenClippingHost.exe")) {
+            restoreSnippingTool();
+        }
     }
 }
 

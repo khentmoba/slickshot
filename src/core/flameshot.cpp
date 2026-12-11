@@ -223,7 +223,12 @@ Flameshot::Flameshot()
     }
 #endif
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
-    registerGlobalHotkeys();
+    // Audit D1: go through the guard that populates the cached sequences.
+    // A direct registerGlobalHotkeys() call here created every QHotkey
+    // with empty sequences (the members were only filled by
+    // registerGlobalHotkeysIfChanged on a later fileChanged), leaving the
+    // startup hotkeys dead until the config file changed.
+    registerGlobalHotkeysIfChanged();
     // Audit: the QHotkeys were created once in this constructor, so editing
     // the global screenshot hotkey in Settings saved the value but left the
     // old chord registered (and the new one dead) until restart. Re-register
@@ -231,7 +236,7 @@ Flameshot::Flameshot()
     QObject::connect(ConfigHandler::getInstance(),
                      &ConfigHandler::fileChanged,
                      this,
-                     [this]() { registerGlobalHotkeys(); });
+                     [this]() { registerGlobalHotkeysIfChanged(); });
 #endif
 #if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
     registerHistoryHotkey();
@@ -243,6 +248,32 @@ Flameshot::Flameshot()
 }
 
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+void Flameshot::registerGlobalHotkeysIfChanged()
+{
+    // Audit P3: fileChanged fires for every INI write, including debounced
+    // tool-size/color persistence flushes. Tearing down and recreating all
+    // three QHotkeys on every burst churns OS hotkey registration and
+    // leaves a window where a press can be missed. Only re-register when
+    // one of the three shortcut sequences actually changed.
+    const QKeySequence screenshotSeq(
+      ConfigHandler().shortcut("TAKE_SCREENSHOT"));
+    const QKeySequence instantSeq(
+      ConfigHandler().shortcut("TAKE_SCREENSHOT_INSTANT"));
+    const QKeySequence directSeq(
+      ConfigHandler().shortcut("TAKE_SCREENSHOT_NO_OVERLAY"));
+    if (m_globalHotkeysInitialized &&
+        screenshotSeq == m_registeredScreenshotSeq &&
+        instantSeq == m_registeredInstantSeq &&
+        directSeq == m_registeredDirectSeq) {
+        return;
+    }
+    m_globalHotkeysInitialized = true;
+    m_registeredScreenshotSeq = screenshotSeq;
+    m_registeredInstantSeq = instantSeq;
+    m_registeredDirectSeq = directSeq;
+    registerGlobalHotkeys();
+}
+
 void Flameshot::registerGlobalHotkeys()
 {
     delete m_HotkeyScreenshotCapture;
@@ -259,8 +290,8 @@ void Flameshot::registerGlobalHotkeys()
         }
     };
 
-    m_HotkeyScreenshotCapture = new QHotkey(
-      QKeySequence(ConfigHandler().shortcut("TAKE_SCREENSHOT")), true, this);
+    m_HotkeyScreenshotCapture =
+      new QHotkey(m_registeredScreenshotSeq, true, this);
     QObject::connect(m_HotkeyScreenshotCapture,
                      &QHotkey::activated,
                      qApp,
@@ -268,8 +299,7 @@ void Flameshot::registerGlobalHotkeys()
     warnIfUnregistered(m_HotkeyScreenshotCapture,
                        QStringLiteral("TAKE_SCREENSHOT"));
 
-    const QKeySequence instantSeq(
-      ConfigHandler().shortcut("TAKE_SCREENSHOT_INSTANT"));
+    const QKeySequence& instantSeq = m_registeredInstantSeq;
     if (!instantSeq.isEmpty()) {
         m_HotkeyScreenshotCaptureInstant = new QHotkey(instantSeq, true, this);
         QObject::connect(m_HotkeyScreenshotCaptureInstant,
@@ -287,8 +317,7 @@ void Flameshot::registerGlobalHotkeys()
 
     // No-overlay capture: grab the full desktop (or the last region) directly
     // and apply the export tasks without showing the editor.
-    const QKeySequence directSeq(
-      ConfigHandler().shortcut("TAKE_SCREENSHOT_NO_OVERLAY"));
+    const QKeySequence& directSeq = m_registeredDirectSeq;
     if (!directSeq.isEmpty()) {
         m_HotkeyInstantDirect = new QHotkey(directSeq, true, this);
         QObject::connect(
@@ -309,10 +338,16 @@ void Flameshot::registerGlobalHotkeys()
 #if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
 void Flameshot::registerHistoryHotkey()
 {
+    // Audit P3: same guard as the global hotkeys -- a history-hotkey edit
+    // is rare, but tool-size/color persistence writes must not churn it.
+    const QKeySequence seq(ConfigHandler().shortcut("SCREENSHOT_HISTORY"));
+    if (seq == m_registeredHistorySeq) {
+        return;
+    }
+    m_registeredHistorySeq = seq;
     delete m_HotkeyScreenshotHistory;
     m_HotkeyScreenshotHistory = nullptr;
-    m_HotkeyScreenshotHistory = new QHotkey(
-      QKeySequence(ConfigHandler().shortcut("SCREENSHOT_HISTORY")), true, this);
+    m_HotkeyScreenshotHistory = new QHotkey(seq, true, this);
     QObject::connect(m_HotkeyScreenshotHistory,
                      &QHotkey::activated,
                      qApp,
@@ -352,6 +387,16 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
     // is looking at. m_guiOpening only covered the synchronous constructor
     // window; the pending flag covers the whole capture lifetime.
     if (!beginCapture()) {
+        // Audit B1: the existing window is still the live capture; leave
+        // the in-progress flag set (the guard below does not run here, so
+        // a duplicate request must never clear it and let a concurrent
+        // screen/full grab race this overlay) and bring a hidden window
+        // back to the front rather than returning an invisible one.
+        if (m_captureWindow != nullptr && !m_captureWindow->isVisible()) {
+            m_captureWindow->show();
+            m_captureWindow->raise();
+            m_captureWindow->activateWindow();
+        }
         return m_captureWindow;
     }
     // The macro below guarantees endCapture() on every exit path. Once the
@@ -370,7 +415,17 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
         }
     } guard{ this, false };
 
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict -- resolving twice re-enters the modal
+    // after a rejection (the guard clears on return) and shows it again.
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        // Audit D13: a duplicate request during the outer modal resolver.
+        // Silent-return like the beginCapture() duplicate path above: a
+        // deferred captureFailed would exit one-shot CLI under the outer
+        // capture the user is resolving.
+        return nullptr;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1: same deferred emit as requestCapture, so a config
         // rejection here (e.g. during --delay) cannot hang one-shot CLI.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
@@ -462,7 +517,16 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
     } else {
         // A capture window is already open (duplicate hotkey/request). Hand
         // back the live window instead of failing: captureFailed would exit
-        // CLI mode and kill the capture the user is looking at.
+        // CLI mode and kill the capture the user is looking at. Keep the
+        // guard released: the window's destroyed connection owns the flag
+        // now, so the CaptureGuard must not clear it underneath the live
+        // overlay. If it was hidden (REQ_HIDE_GUI), show it again.
+        guard.released = true;
+        if (!m_captureWindow->isVisible()) {
+            m_captureWindow->show();
+            m_captureWindow->raise();
+            m_captureWindow->activateWindow();
+        }
         return m_captureWindow;
     }
 }
@@ -481,7 +545,12 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
         ~CaptureGuard() { self->endCapture(); }
     } guard{ this };
 
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict (see gui()).
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
@@ -568,7 +637,12 @@ void Flameshot::full(const CaptureRequest& req)
         ~CaptureGuard() { self->endCapture(); }
     } guard{ this };
 
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict (see gui()).
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
@@ -595,7 +669,12 @@ void Flameshot::instantCapture(const CaptureRequest& req)
         ~CaptureGuard() { self->endCapture(); }
     } guard{ this };
 
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict (see gui()).
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
@@ -630,7 +709,12 @@ void Flameshot::instantCapture(const CaptureRequest& req)
 
 void Flameshot::launcher()
 {
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict (see gui()).
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1 class: never silent-return on config rejection.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
@@ -647,7 +731,12 @@ void Flameshot::launcher()
 
 void Flameshot::config()
 {
-    if (!resolveAnyConfigErrors()) {
+    // Audit D18: cache the verdict (see gui()).
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // Review N1 class: never silent-return on config rejection.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
@@ -791,8 +880,29 @@ Flameshot::Origin Flameshot::origin()
  * @brief Prompt the user to resolve config errors if necessary.
  * @return Whether errors were resolved.
  */
-bool Flameshot::resolveAnyConfigErrors()
+Flameshot::ConfigResolution Flameshot::resolveAnyConfigErrors()
 {
+    // Audit B3/D5/D13: the modal exec() below pumps events; a second
+    // hotkey arriving during the nested loop reaches here before
+    // m_captureInProgress is set by gui/screen/full (that flag is claimed
+    // inside those entry points, after this resolver, and requestCapture()
+    // enters the resolver before claiming either flag). Never stack a
+    // second resolver on top of the first, and never pretend the nested
+    // duplicate resolved: return Duplicate so callers silent-return
+    // (duplicate suppression, exactly like beginCapture()) instead of
+    // either proceeding over the modal or emitting a deferred
+    // captureFailed that exits one-shot CLI under the outer capture.
+    static bool resolvingConfig = false;
+    if (resolvingConfig) {
+        return ConfigResolution::Duplicate;
+    }
+    struct ResolvingGuard
+    {
+        bool& flag;
+        ~ResolvingGuard() { flag = false; }
+    } resolvingGuard{ resolvingConfig };
+    resolvingConfig = true;
+
     // shared_ptr<bool>: the lambdas outlive this frame only while exec() runs,
     // and a late fileChanged -> populate() -> accept() must not write through
     // a dangling stack reference after we return.
@@ -811,7 +921,7 @@ bool Flameshot::resolveAnyConfigErrors()
         delete resolver;
         qApp->processEvents();
     }
-    return *resolved;
+    return *resolved ? ConfigResolution::Resolved : ConfigResolution::Rejected;
 }
 
 void Flameshot::requestCapture(const CaptureRequest& request)
@@ -823,10 +933,17 @@ void Flameshot::requestCapture(const CaptureRequest& request)
     // second line. Return quietly without captureFailed, exactly like
     // the gui() duplicate path, so one-shot CLI cannot exit underneath
     // the capture the user is looking at.
-    if (m_captureInProgress) {
+    if (m_captureInProgress || m_delayedCapturePending) {
         return;
     }
-    if (!resolveAnyConfigErrors()) {
+    const ConfigResolution resolution = resolveAnyConfigErrors();
+    if (resolution == ConfigResolution::Duplicate) {
+        // Audit D13: nested duplicate during the outer modal resolver.
+        // Silent-return (like the guard above): a deferred captureFailed
+        // here would exit one-shot CLI under the outer capture.
+        return;
+    }
+    if (resolution == ConfigResolution::Rejected) {
         // One-shot CLI connects captureFailed only after requestCapture()
         // returns (main.cpp), so a synchronous emit here would be lost and
         // the process would hang in exec(). Defer past the connect; the
@@ -843,8 +960,15 @@ void Flameshot::requestCapture(const CaptureRequest& request)
                   [this, request]() { full(request); },
                   Qt::QueuedConnection);
             } else {
+                // Audit B3: hold the pending flag across the delay window
+                // so a second delayed request cannot schedule a twin grab;
+                // the delayed entry point clears it.
+                m_delayedCapturePending = true;
                 QTimer::singleShot(
-                  request.delay(), this, [this, request]() { full(request); });
+                  request.delay(), this, [this, request]() {
+                      m_delayedCapturePending = false;
+                      full(request);
+                  });
             }
             break;
         case CaptureRequest::SCREEN_MODE: {
@@ -855,8 +979,10 @@ void Flameshot::requestCapture(const CaptureRequest& request)
                   [this, request, number]() { screen(request, number); },
                   Qt::QueuedConnection);
             } else {
+                m_delayedCapturePending = true;
                 QTimer::singleShot(
                   request.delay(), this, [this, request, number]() {
+                      m_delayedCapturePending = false;
                       screen(request, number);
                   });
             }
@@ -869,8 +995,12 @@ void Flameshot::requestCapture(const CaptureRequest& request)
                   [this, request]() { gui(request); },
                   Qt::QueuedConnection);
             } else {
+                m_delayedCapturePending = true;
                 QTimer::singleShot(
-                  request.delay(), this, [this, request]() { gui(request); });
+                  request.delay(), this, [this, request]() {
+                      m_delayedCapturePending = false;
+                      gui(request);
+                  });
             }
             break;
         }

@@ -83,7 +83,18 @@ public slots:
 
 private:
     Flameshot();
-    bool resolveAnyConfigErrors();
+    // Audit D5/D13: tri-state config resolution. A nested call during the
+    // outer modal exec() must silent-return (duplicate suppression, like
+    // beginCapture()) instead of being reported as a failure -- in
+    // one-shot CLI a deferred captureFailed exits the process under the
+    // outer capture the user is resolving.
+    enum class ConfigResolution
+    {
+        Resolved,
+        Rejected,
+        Duplicate
+    };
+    ConfigResolution resolveAnyConfigErrors();
     bool beginCapture();
     void endCapture();
 
@@ -95,6 +106,11 @@ private:
     // capture window) is in progress. A second hotkey during that window
     // must be ignored, never fail the in-progress capture.
     bool m_captureInProgress = false;
+    // True while a --delay request is scheduled (B3): covers the window
+    // between dispatch in requestCapture() and the delayed entry point
+    // claiming m_captureInProgress, so a second delayed request cannot
+    // schedule a twin grab. Cleared when the delayed entry point runs.
+    bool m_delayedCapturePending = false;
 
     QPointer<CaptureWidget> m_captureWindow;
     QPointer<InfoWindow> m_infoWindow;
@@ -112,12 +128,20 @@ private:
 
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     void registerGlobalHotkeys();
+    // Audit P3: only tear down/rebuild the QHotkeys when a shortcut
+    // sequence actually changed, not on every config file write.
+    void registerGlobalHotkeysIfChanged();
+    bool m_globalHotkeysInitialized = false;
+    QKeySequence m_registeredScreenshotSeq;
+    QKeySequence m_registeredInstantSeq;
+    QKeySequence m_registeredDirectSeq;
     QHotkey* m_HotkeyScreenshotCapture;
     QHotkey* m_HotkeyScreenshotCaptureInstant;
     QHotkey* m_HotkeyInstantDirect;
 #endif
 #if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
     void registerHistoryHotkey();
+    QKeySequence m_registeredHistorySeq;
     QHotkey* m_HotkeyScreenshotHistory;
 #endif
 };

@@ -107,6 +107,27 @@ bool AppUpdate::isTrustedReleasePageUrl(const QString& value)
            hasRepoReleasePath(page);
 }
 
+bool AppUpdate::isTrustedRedirectUrl(const QUrl& url)
+{
+    if (!hasSafeHttpsAuthority(url)) {
+        return false;
+    }
+    const QString host = url.host().toLower();
+    const QUrl normalized = url.adjusted(QUrl::NormalizePathSegments);
+    const QString path = normalized.path(QUrl::FullyDecoded);
+    if (path.contains(QLatin1String(".."))) {
+        return false;
+    }
+    if (host == QLatin1String("api.github.com")) {
+        constexpr QLatin1String prefix("/repos/khentmoba/slickshot/releases");
+        return path == prefix || path.startsWith(prefix + QLatin1Char('/'));
+    }
+    if (host == QLatin1String("github.com")) {
+        return hasRepoReleasePath(url);
+    }
+    return false;
+}
+
 AppUpdateInfo AppUpdate::releaseInfo(const QJsonObject& release)
 {
     AppUpdateInfo info;

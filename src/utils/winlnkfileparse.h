@@ -11,6 +11,7 @@
 
 class QDir;
 class QString;
+class QThread;
 
 struct CompareAppByName
 {
@@ -20,20 +21,70 @@ struct CompareAppByName
     }
 };
 
-struct WinLnkFileParser
+namespace slickshot::openwith {
+
+// Pure scan data produced off the GUI thread. Icons are extracted on the
+// GUI thread afterwards (audit D2): shell-icon extraction creates
+// pixmap-backed QIcons, which must happen on the thread with a GUI.
+struct ScannedApp
 {
-    WinLnkFileParser();
+    QString name;
+    QString exec;
+    QStringList categories;
+};
+
+} // namespace slickshot::openwith
+
+// Worker QObject that owns the scan. It lives on the worker thread (moved
+// there by startScanAsync()), so its slots genuinely run off the GUI
+// thread -- connecting QThread::started with a GUI-owned context object
+// would queue the slot back to the GUI thread (audit D2).
+class WinLnkScanWorker : public QObject
+{
+    Q_OBJECT
+public:
+    explicit WinLnkScanWorker(QObject* parent = nullptr);
+
+public slots:
+    void runScan();
+
+signals:
+    // Delivered queued to the GUI thread (the receiver lives there).
+    void scanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
+
+private:
+    QStringList m_GraphicAppsList;
+};
+
+class WinLnkFileParser : public QObject
+{
+    Q_OBJECT
+public:
+    explicit WinLnkFileParser(QObject* parent = nullptr);
+    ~WinLnkFileParser() override;
     DesktopAppData parseLnkFile(const QFileInfo& fiLnk, bool& ok) const;
     int processDirectory(const QDir& dir);
     static QString getAllUsersStartMenuPath();
 
+    // Audit P2/D2: run the Start Menu walk on a worker thread (only the
+    // walk + target resolution); emits scanFinished on completion so the
+    // caller extracts icons and populates the UI on the GUI thread.
+    void startScanAsync();
     QVector<DesktopAppData> getAppsByCategory(const QString& category);
     QMap<QString, QVector<DesktopAppData>> getAppsByCategory(
       const QStringList& categories);
+
+signals:
+    void scanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
+
+private slots:
+    void handleScanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
 
 private:
     void getImageFileExtAssociates(const QStringList& sListImgExt);
 
     QVector<DesktopAppData> m_appList;
     QStringList m_GraphicAppsList;
+    QThread* m_scanThread = nullptr;
+    WinLnkScanWorker* m_scanWorker = nullptr;
 };

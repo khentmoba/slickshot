@@ -140,7 +140,9 @@ if(USE_KDSINGLEAPPLICATION)
       FetchContent_Declare(
         kdsingleApplication
         GIT_REPOSITORY https://github.com/KDAB/KDSingleApplication.git
-        GIT_TAG v1.2.1
+        # Audit R8: pinned to the v1.2.1 commit SHA (a movable tag would
+        # silently change vendored code on a re-tagged upstream release).
+        GIT_TAG af804b1eede9708d1c1ca46fd0e8a0c58a4d1116
       )
       FetchContent_MakeAvailable(kdsingleApplication)
     endif()

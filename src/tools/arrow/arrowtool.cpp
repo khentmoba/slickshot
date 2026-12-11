@@ -125,12 +125,15 @@ QLineF getCurvedArrowShaft(QPointF p1, QPointF p2, const int thickness)
 ArrowTool::ArrowTool(QObject* parent)
   : AbstractTwoPointTool(parent)
 {
-    const int configuredArrowStyle = ConfigHandler().arrowStyle();
+    // Audit P7: one ConfigHandler for both reads instead of two
+    // temporaries (each constructs a QSettings on the activation path).
+    ConfigHandler config;
+    const int configuredArrowStyle = config.arrowStyle();
     if (isValidArrowStyle(configuredArrowStyle)) {
         m_arrowStyle = static_cast<ArrowStyle>(configuredArrowStyle);
     }
 
-    m_reverseArrow = ConfigHandler().reverseArrow();
+    m_reverseArrow = config.reverseArrow();
     setPadding(ArrowWidth / 2);
     m_supportsOrthogonalAdj = true;
     m_supportsDiagonalAdj = true;

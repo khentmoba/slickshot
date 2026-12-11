@@ -362,7 +362,16 @@ CaptureWidget::~CaptureWidget()
         }
     }
 #endif
-    if (m_captureDone) {
+    // Audit R6/D14: the happy path exports in closeEvent() (above the
+    // GNOME workaround), while the widget is fully alive. The destructor
+    // only exports as a fallback for paths that never reached closeEvent
+    // (e.g. a grab failure deleted by the caller), and even then only
+    // when closeEvent did not already do it -- and never when the GNOME
+    // clipboard workaround owns this widget: if it is deleted without a
+    // second closeEvent, re-exporting here would run the SAVE modal
+    // dialog from inside the destructor (the R6 case) and duplicate the
+    // clipboard set the workaround already owns.
+    if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundDone) {
         const QRect selection =
           m_selection
             ? m_selection->geometry().translated(m_context.widgetOffset)
@@ -372,7 +381,7 @@ CaptureWidget::~CaptureWidget()
         }
         Flameshot::instance()->exportCapture(
           pixmap(), selection, m_context.request);
-    } else {
+    } else if (!m_captureDone) {
         // Optionally keep the region the user had selected even though the
         // capture was dismissed. This makes repeated captures with the same
         // area much faster without changing the default behaviour.
@@ -896,6 +905,60 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
         QWidget::closeEvent(event);
         return;
     }
+    // Audit R6/D4: export explicitly here, while the widget is fully
+    // alive, instead of from ~CaptureWidget. The SAVE-without-path case
+    // opens a modal save dialog; running that nested exec() from the
+    // destructor made teardown re-entrant (nested event delivery could
+    // paint/touch the dying widget) and could leave the process stuck
+    // inside a destructor. The flag keeps the destructor to bookkeeping
+    // only.
+    //
+    // On GNOME/Wayland the workaround below owns this close instead: it
+    // ignores the close, strips COPY, and sets the clipboard itself.
+    // Exporting here first would run every task (double save dialog /
+    // double file, plus a clipboard set the workaround then repeats)
+    // and set the flag, leaving the workaround's second pass to rely on
+    // ordering luck. Detect that case up front and skip the export so
+    // exactly one of the two paths exports.
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+    if (m_captureDone && !m_captureExported) {
+        const bool copyRequested =
+          (m_context.request.tasks() & CaptureRequest::COPY);
+        bool gnomeOwnsClose = false;
+        if (copyRequested && !m_clipboardWorkaroundDone) {
+            DesktopInfo desktopInfo;
+            gnomeOwnsClose =
+              desktopInfo.waylandDetected() &&
+              desktopInfo.windowManager() == DesktopInfo::GNOME;
+        }
+        if (!gnomeOwnsClose) {
+            m_captureExported = true;
+            const QRect selection =
+              m_selection
+                ? m_selection->geometry().translated(m_context.widgetOffset)
+                : m_context.selection;
+            if (m_selection) {
+                setLastRegion(selection);
+            }
+            Flameshot::instance()->exportCapture(
+              pixmap(), selection, m_context.request);
+        }
+    }
+#else
+    if (m_captureDone && !m_captureExported) {
+        m_captureExported = true;
+        const QRect selection =
+          m_selection
+            ? m_selection->geometry().translated(m_context.widgetOffset)
+            : m_context.selection;
+        if (m_selection) {
+            setLastRegion(selection);
+        }
+        Flameshot::instance()->exportCapture(
+          pixmap(), selection, m_context.request);
+    }
+#endif
+
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     /* GNOME copy problem workaround, copy
        operation seems to work only when there
@@ -2594,6 +2657,7 @@ void CaptureWidget::redrawFromLayer(int layer)
         }
     }
 
+    bool freshBase = false;
     if (m_dragBase.isNull() || m_dragBaseLayer != layer) {
         // Objects below the dragged layer stay put while it moves, so compose
         // them once into the drag base. Release the old screenshot shares
@@ -2614,6 +2678,7 @@ void CaptureWidget::redrawFromLayer(int layer)
         m_dragBaseLayer = layer;
         m_context.screenshot = m_dragBase;
         m_dragDirtyRect = QRect();
+        freshBase = true;
     } else {
         const QRect restoreRect =
           (m_dragDirtyRect | currentBounds).intersected(rect());
@@ -2624,7 +2689,16 @@ void CaptureWidget::redrawFromLayer(int layer)
         }
     }
 
-    m_captureToolObjects.composeRange(m_context.screenshot, layer, count);
+    // Audit P1/D3: the base below `layer` only changes on a fresh-base
+    // frame (first drag frame, or a size/color edit of a below-effect
+    // layer made before the drag). Suppressing the generation bump for
+    // the whole drag is correct only on pure intra-drag moves over a
+    // settled base: bump on the fresh frame so an effect tool above the
+    // edited layer recomputes exactly once, then reuse its cache for the
+    // remaining frames (the below layers are frozen for the rest of the
+    // drag, so no per-frame pixelate/invert recompute).
+    m_captureToolObjects.composeRange(
+      m_context.screenshot, layer, count, QRect(), freshBase);
     // The moved object and the ones drawn over it can change, so refresh them
     const QRect repaintRect = m_dragDirtyRect | currentBounds;
     if (!repaintRect.isEmpty()) {
@@ -2838,10 +2912,10 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
         // Keep the previous composite alive across the release below; the
         // restore copies from it by value (same underlying buffer, shared).
         const QPixmap previousComposite = m_composedScreenshot;
-        // Capture the clean key BEFORE zeroing it below (D5): the seed-skip
-        // check compares the scratch key against the value the previous
-        // composite was recorded with, and reading the zeroed member there
-        // made the skip permanently false.
+        // Capture the clean key BEFORE zeroing it below (upstream D5 +
+        // audit P5): the seed-skip check compares the scratch key against
+        // the value the previous composite was recorded with, and reading
+        // the zeroed member there made the skip permanently false.
         const quint64 previousCleanKey = m_cleanCompositeKey;
         // Release the previous shares so the scratch paints without a
         // full-screen detach (see the full-recompose path below).

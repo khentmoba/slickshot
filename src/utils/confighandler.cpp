@@ -195,8 +195,12 @@ static QMap<class QString, QSharedPointer<ValueHandler>>
     OPTION("arrowMoveStep"               ,BoundedInt         ( 1, 200, 1     )),
     OPTION("arrowResizeStep"             ,BoundedInt         ( 1, 200, 1     )),
 #if defined(Q_OS_WIN)
-    // Not visible on settings dialog
-    OPTION("ignorePrntScrForcesSnipping" ,Bool               ( false         )),
+    // Audit R5: ignorePrntScrForcesSnipping was registered (and passed
+    // semantic checks) but never read anywhere -- a dead knob. It is
+    // removed from the recognized options; a stale INI key is now
+    // reported as unrecognized by the config resolver instead of
+    // silently doing nothing. The getter/setter is kept for source
+    // compatibility but no longer has a backing option.
 #endif
 #if !defined(Q_OS_MACOS)
     // Auto-select the monitor under the cursor instead of showing
@@ -280,6 +284,15 @@ static QMap<QString, QSharedPointer<KeySequence>> recognizedShortcuts = {
 // clang-format on
 
 // CLASS CONFIGHANDLER
+
+ConfigHandler::ConfigHandler(const QString& filePath)
+  : m_settings(filePath, QSettings::IniFormat)
+  , m_explicitFile(true)
+{
+    // Audit R3: an explicitly-file-backed handler is validation-only
+    // (config import). It must not install the watcher/timer or touch
+    // error state for the live config.
+}
 
 ConfigHandler::ConfigHandler()
 #ifndef USE_PORTABLE_CONFIG
@@ -1031,6 +1044,20 @@ bool ConfigHandler::hasUnresolvedConfigErrors()
         m_configErrorsChecked = true;
     }
     return m_hasUnresolvedConfigErrors;
+}
+
+bool ConfigHandler::isValidConfigFile(const QString& filePath)
+{
+    // Audit R3: import validation. An explicit-file handler runs the
+    // same unrecognized-key + semantic checks as the live config, so a
+    // syntactically valid file carrying bad values is rejected up
+    // front instead of bricking the next capture behind the resolver.
+    ConfigHandler candidate(filePath);
+    if (candidate.m_settings.status() != QSettings::NoError) {
+        return false;
+    }
+    return candidate.checkUnrecognizedSettings() &&
+           candidate.checkSemantics();
 }
 
 /// Error message that can be used by other classes as well

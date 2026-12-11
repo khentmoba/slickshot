@@ -385,4 +385,8 @@ private:
     QRect m_lastToolObjectRect;
 
     bool m_clipboardWorkaroundDone{ false };
+    // Audit R6: set once closeEvent() has exported the capture, so
+    // ~CaptureWidget never runs exportCapture (and its modal save
+    // dialog) from inside the destructor.
+    bool m_captureExported{ false };
 };

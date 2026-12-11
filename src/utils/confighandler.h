@@ -175,9 +175,11 @@ public:
                          showSelectionGeometryHideTime,
                          int)
 #if defined(Q_OS_WIN)
-    CONFIG_GETTER_SETTER(ignorePrntScrForcesSnipping,
-                         setIgnorePrntScrForcesSnipping,
-                         bool)
+    // Audit R5: ignorePrntScrForcesSnipping had no reader anywhere; the
+    // option registration was removed. Getters/setters remain (no-op
+    // accessors) so existing call sites keep compiling.
+    bool ignorePrntScrForcesSnipping() const { return false; }
+    void setIgnorePrntScrForcesSnipping(bool) {}
     CONFIG_GETTER_SETTER(replaceSnippingTool, setReplaceSnippingTool, bool)
 #endif
 #if !defined(Q_OS_MACOS)
@@ -204,6 +206,10 @@ public:
     QString filenamePatternDefault();
     void setDefaultSettings();
     QString configFilePath() const;
+    // Audit R3: validate candidate settings from an explicit INI file
+    // (config import) with the same unrecognized-key + semantic checks
+    // the live config runs. Pure/read-only: never touches the live file.
+    static bool isValidConfigFile(const QString& filePath);
 
     // GENERIC GETTERS AND SETTERS
     bool setShortcut(const QString& actionName, const QString& shortcut);
@@ -236,8 +242,14 @@ signals:
     void errorResolved() const;
     void fileChanged() const;
 
+public:
+    // Audit R3: construct a ConfigHandler backed by an explicit file
+    // (used by isValidConfigFile for import validation).
+    explicit ConfigHandler(const QString& filePath);
+
 private:
     mutable QSettings m_settings;
+    bool m_explicitFile = false;
 
     static bool m_hasError, m_errorCheckPending, m_skipNextErrorCheck;
     static bool m_configErrorsChecked, m_hasUnresolvedConfigErrors;
