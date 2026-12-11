@@ -36,6 +36,9 @@ private:
     QColor m_borderColor;
     QPixmap m_screenshot;
     QImage m_screenshotImage;
+    // Top-left of m_screenshotImage inside m_screenshot: only the patch
+    // window around the cursor is converted, not the whole desktop.
+    QPoint m_screenshotImageOffset;
 
     // Cached readout font/metrics, sampled patch and color label, reused
     // across mouse moves instead of being rebuilt on every paint.

@@ -13,6 +13,7 @@
 #include <QPropertyAnimation>
 #include <QTimer>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #define MARGIN (m_THandle.width())
@@ -262,10 +263,20 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         oldTop = newTopLeft.ry(), oldBottom = newBottomRight.ry();
     int &newLeft = newTopLeft.rx(), &newRight = newBottomRight.rx(),
         &newTop = newTopLeft.ry(), &newBottom = newBottomRight.ry();
+    // Aspect-preserving math divides by the dragged edge distance; guard
+    // every denominator so dragging exactly onto the opposite edge does not
+    // produce inf -> (int) casts (UB). A zero denominator falls through to
+    // the plain assignment.
+    const bool aspectUsable =
+      m_aspectRatio > 0.0f && std::isfinite(m_aspectRatio);
+    auto aspectLocked = [&](bool ok) {
+        return preserveAspect && aspectUsable && ok;
+    };
+
     switch (mouseSide) {
         case TOPLEFT_SIDE:
             if (m_activeSide) {
-                if (preserveAspect) {
+                if (aspectLocked(oldBottom - pos.y() != 0)) {
                     if ((float)(oldRight - pos.x()) /
                           (float)(oldBottom - pos.y()) >
                         m_aspectRatio) {
@@ -290,7 +301,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
             break;
         case BOTTOMRIGHT_SIDE:
             if (m_activeSide) {
-                if (preserveAspect) {
+                if (aspectLocked(pos.y() - oldTop != 0)) {
                     if ((float)(pos.x() - oldLeft) / (float)(pos.y() - oldTop) >
                         m_aspectRatio) {
                         newRight = pos.x();
@@ -309,7 +320,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
             break;
         case TOPRIGHT_SIDE:
             if (m_activeSide) {
-                if (preserveAspect) {
+                if (aspectLocked(oldBottom - pos.y() != 0)) {
                     if ((float)(pos.x() - oldLeft) /
                           (float)(oldBottom - pos.y()) >
                         m_aspectRatio) {
@@ -331,7 +342,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
             break;
         case BOTTOMLEFT_SIDE:
             if (m_activeSide) {
-                if (preserveAspect) {
+                if (aspectLocked(pos.y() - oldTop != 0)) {
                     if ((float)(oldRight - pos.x()) /
                           (float)(pos.y() - oldTop) >
                         m_aspectRatio) {
@@ -353,7 +364,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         case LEFT_SIDE:
             if (m_activeSide) {
                 newLeft = pos.x();
-                if (preserveAspect) {
+                if (aspectLocked(m_aspectRatio > 0.0f)) {
                     /* By default bottom edge moves when dragging sides, this
                      * behavior feels natural */
                     newBottom = oldTop + (int)(((float)(oldRight - pos.x())) /
@@ -364,7 +375,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         case RIGHT_SIDE:
             if (m_activeSide) {
                 newRight = pos.x();
-                if (preserveAspect) {
+                if (aspectLocked(m_aspectRatio > 0.0f)) {
                     newBottom = oldTop + (int)(((float)(pos.x() - oldLeft)) /
                                                m_aspectRatio);
                 }
@@ -373,7 +384,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         case TOP_SIDE:
             if (m_activeSide) {
                 newTop = pos.y();
-                if (preserveAspect) {
+                if (aspectLocked(m_aspectRatio > 0.0f)) {
                     /* By default right edge moves when dragging sides, this
                      * behavior feels natural */
                     newRight =
@@ -385,7 +396,7 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         case BOTTOM_SIDE:
             if (m_activeSide) {
                 newBottom = pos.y();
-                if (preserveAspect) {
+                if (aspectLocked(m_aspectRatio > 0.0f)) {
                     newRight =
                       oldLeft +
                       (int)(((float)(pos.y() - oldTop) * m_aspectRatio));

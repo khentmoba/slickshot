@@ -13,17 +13,12 @@ QRect logicalToPixmap(const QRect& rect, qreal dpr)
     if (!rect.isValid() || dpr <= 0) {
         return {};
     }
-    const qreal left = rect.left() * dpr;
-    const qreal top = rect.top() * dpr;
-    const qreal right = (rect.left() + rect.width()) * dpr;
-    const qreal bottom = (rect.top() + rect.height()) * dpr;
-    const QPoint topLeft(static_cast<int>(std::floor(left)),
-                         static_cast<int>(std::floor(top)));
-    const QPoint bottomRight(static_cast<int>(std::ceil(right)),
-                             static_cast<int>(std::ceil(bottom)));
-    return QRect(
-      topLeft,
-      QSize(bottomRight.x() - topLeft.x(), bottomRight.y() - topLeft.y()));
+    // Round origin and size independently (not floor+ceil): floor/ceil grows
+    // fractional-DPR rects by up to a pixel per axis. Matches
+    // logicalToPhysicalDesktop() and the macOS compositor.
+    const QPoint topLeft(qRound(rect.left() * dpr), qRound(rect.top() * dpr));
+    const QSize size(qRound(rect.width() * dpr), qRound(rect.height() * dpr));
+    return QRect(topLeft, size);
 }
 
 QRect pixmapToLogical(const QRect& rect, qreal dpr)

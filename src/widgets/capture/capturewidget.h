@@ -91,6 +91,8 @@ private slots:
     void handleButtonRightClick(CaptureToolButton* b);
     void setDrawColor(const QColor& c);
     void onToolSizeChanged(int size);
+    void schedulePersistToolSettings();
+    void flushPersistToolSettings();
     void updateActiveLayer(int layer);
     void onMoveCaptureToolUp(int captureToolIndex);
     void onMoveCaptureToolDown(int captureToolIndex);
@@ -267,6 +269,21 @@ private:
     // XYWH display position and timer
     bool m_xywhDisplay;
     QTimer m_xywhTimer;
+
+    // Coalesces tool size/color persistence: wheel, slider and color-wheel
+    // ticks emit at input rate, and writing QSettings on every tick stalls
+    // the capture UI thread. The latest value is kept in memory and flushed
+    // here (and on destruction, so fast captures still save them).
+    QTimer m_persistTimer;
+    bool m_persistSize{ false };
+    bool m_persistColor{ false };
+    // Tool each pending value belongs to, captured at schedule time: a
+    // tool switch within the debounce window reloads size/color from
+    // config, so the flush must not attribute the old value to the new tool.
+    CaptureTool::Type m_persistSizeTool{ CaptureTool::NONE };
+    CaptureTool::Type m_persistColorTool{ CaptureTool::NONE };
+    int m_persistSizeValue{ 0 };
+    QColor m_persistColorValue;
 
     QUndoStack m_undoStack;
 

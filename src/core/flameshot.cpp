@@ -139,10 +139,11 @@ QRect regionInDesktopPixmap(const QRect& region, const QPixmap& pixmap)
     if (local.isEmpty()) {
         return {};
     }
+    // `local` is already 0-based in pixmap space; it must NOT be translated
+    // back, or a secondary monitor left of the primary crops outside the
+    // pixmap. The caller copies directly from the returned rect.
     return GeometryUtils::logicalToPixmap(
-             local,
-             GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical))
-      .translated(desktopLogical.topLeft());
+      local, GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical));
 #endif
 }
 
@@ -287,9 +288,10 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
     // another Desktop you cannot take a new screenshot from the tray, you have
     // to switch back to the Flameshot Desktop manually. It is not obvious and a
     // large number of users are confused and report a bug.
+    // CaptureWidget has WA_DeleteOnClose, so close() deletes it; an explicit
+    // delete afterwards would double-free.
     if (m_captureWindow != nullptr) {
         m_captureWindow->close();
-        delete m_captureWindow;
         m_captureWindow = nullptr;
     }
 #endif
@@ -327,7 +329,9 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 
         m_captureWindow = new CaptureWidget(request);
         m_guiOpening = false;
-        if (!m_captureWindow->isCaptureValid()) {
+        // QPointer: if the constructor failed and the window was deleted,
+        // the member reads null here instead of dangling.
+        if (!m_captureWindow || !m_captureWindow->isCaptureValid()) {
             delete m_captureWindow;
             m_captureWindow = nullptr;
             emit captureFailed();
@@ -705,6 +709,7 @@ void Flameshot::exportCapture(const QPixmap& capture,
           << selection.x() << "+" << selection.y() << "\n";
     }
 
+    bool saveFailed = false;
     if (tasks & CR::PRINT_RAW) {
         QByteArray byteArray;
         QBuffer buffer(&byteArray);
@@ -712,6 +717,7 @@ void Flameshot::exportCapture(const QPixmap& capture,
             !capture.save(&buffer, "PNG")) {
             AbstractLogger::error()
               << QObject::tr("Unable to encode raw PNG capture.");
+            saveFailed = true;
         } else {
 #if defined(Q_OS_WIN)
             std::fflush(stdout);
@@ -722,22 +728,29 @@ void Flameshot::exportCapture(const QPixmap& capture,
                 file.write(byteArray) != byteArray.size()) {
                 AbstractLogger::error()
                   << QObject::tr("Unable to write raw PNG capture to stdout.");
+                saveFailed = true;
             }
             file.close();
         }
     }
 
-    bool saveFailed = false;
     if (tasks & CR::SAVE) {
         if (req.path().isEmpty()) {
             saveToFilesystemGUI(capture);
         } else {
-            saveFailed = !saveToFilesystem(capture, path);
+            // Evaluate the save first: `saveFailed || !save...` would
+            // short-circuit and skip the requested file save when an
+            // earlier task (e.g. raw) already failed.
+            saveFailed = !saveToFilesystem(capture, path) || saveFailed;
         }
     }
 
     if (tasks & CR::COPY) {
-        FlameshotDaemon::copyToClipboard(capture);
+        if (!FlameshotDaemon::copyToClipboard(capture)) {
+            AbstractLogger::error()
+              << QObject::tr("Unable to copy capture to clipboard.");
+            saveFailed = true;
+        }
     }
 
     if (tasks & CR::PIN) {

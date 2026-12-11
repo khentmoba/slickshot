@@ -115,6 +115,7 @@ private slots:
     void testSnippingToolCommandMatch();
     void testMultiMonitorPhysicalRects();
     void testRegionMappingUsesScreenOriginAndDpr();
+    void testLogicalToPixmapFractionalDpr();
     void testCreatePinFallsBackToLocalWidget();
     void testCaptureToolButtonCheckableState();
     void testButtonHandlerMultiRowHitTesting();
@@ -137,6 +138,7 @@ private slots:
     void testGridTileMatchesPerPaintDots();
     void testGridTileCachePromotion();
     void testMagnifierDrawsWithinReach();
+    void testMagnifierSamplePatchWindow();
     void testOverlayMessageStaticHelpersSurviveDestruction();
     void testColorGrabMapsLogicalCursorToDevicePixel();
     void testConfigWheelLeavesUnfocusedComboUnchanged();
@@ -855,6 +857,23 @@ void SlickShotTests::testRegionMappingUsesScreenOriginAndDpr()
     QVERIFY(!outside.valid);
 }
 
+// Fractional-DPR rects must round origin and size independently, not
+// floor+ceil (which inflated exports by up to a pixel per axis at 1.25).
+void SlickShotTests::testLogicalToPixmapFractionalDpr()
+{
+    // Exact integers stay exact at 1.5.
+    QCOMPARE(GeometryUtils::logicalToPixmap(QRect(80, 100, 200, 100), 1.5),
+             QRect(120, 150, 300, 150));
+    // 101 * 1.25 = 126.25 -> 126; 100 * 1.25 = 125 width (not 126).
+    QCOMPARE(GeometryUtils::logicalToPixmap(QRect(101, 50, 100, 80), 1.25),
+             QRect(126, 63, 125, 100));
+    // 1.75: 101 * 1.75 = 176.75 -> 177; 100 * 1.75 = 175.
+    QCOMPARE(GeometryUtils::logicalToPixmap(QRect(101, 50, 100, 80), 1.75),
+             QRect(177, 88, 175, 140));
+    QVERIFY(GeometryUtils::logicalToPixmap(QRect(), 1.25).isNull());
+    QVERIFY(GeometryUtils::logicalToPixmap(QRect(0, 0, 10, 10), 0).isNull());
+}
+
 void SlickShotTests::testCreatePinFallsBackToLocalWidget()
 {
 #if defined(Q_OS_WIN)
@@ -1416,6 +1435,65 @@ void SlickShotTests::testGridTileCachePromotion()
     QVERIFY(cache.tile().isNull());
     QVERIFY(cache.request(changed) == Cache::Request::DrawDirect);
     QVERIFY(cache.tile().isNull());
+}
+
+// The magnifier converts only the patch window around the cursor (not the
+// whole desktop); the sampled patch must still match the source pixmap,
+// including far from the origin and outside the first cached window.
+void SlickShotTests::testMagnifierSamplePatchWindow()
+{
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSKIP("Moves the cursor; runs only on the offscreen platform.");
+    }
+    QPixmap shot(800, 600);
+    shot.fill(QColor(10, 20, 30));
+    {
+        QPainter p(&shot);
+        p.fillRect(500, 400, 60, 60, QColor(200, 100, 50));
+        p.fillRect(20, 20, 40, 40, QColor(1, 2, 3));
+    }
+    QWidget parent;
+    parent.resize(800, 600);
+    MagnifierWidget magnifier(shot, QColor(2, 132, 199), true, &parent);
+    magnifier.resize(800, 600);
+    parent.show();
+
+    // Sample far from the origin: the loupe center must show the patch color.
+    QCursor::setPos(parent.mapToGlobal(QPoint(530, 430)));
+    QPixmap out1(800, 600);
+    magnifier.render(&out1);
+    QVERIFY(!out1.isNull());
+    // The readout label must show the sampled hex (windowed sampling).
+    bool foundPatchColor = false;
+    const QImage img1 = out1.toImage();
+    for (int y = 0; y < img1.height() && !foundPatchColor; ++y) {
+        for (int x = 0; x < img1.width(); ++x) {
+            if (img1.pixelColor(x, y) == QColor(200, 100, 50) ||
+                img1.pixelColor(x, y) == QColor(200, 100, 50, 130)) {
+                foundPatchColor = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(foundPatchColor);
+
+    // Move outside the first cached window: sampling must re-take the crop
+    // and show the other region's color.
+    QCursor::setPos(parent.mapToGlobal(QPoint(40, 40)));
+    QPixmap out2(800, 600);
+    magnifier.render(&out2);
+    QVERIFY(!out2.isNull());
+    const QImage img2 = out2.toImage();
+    bool foundNearColor = false;
+    for (int y = 0; y < img2.height() && !foundNearColor; ++y) {
+        for (int x = 0; x < img2.width(); ++x) {
+            if (img2.pixelColor(x, y) == QColor(1, 2, 3)) {
+                foundNearColor = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(foundNearColor);
 }
 
 void SlickShotTests::testMagnifierDrawsWithinReach()

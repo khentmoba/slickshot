@@ -2,9 +2,11 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -143,6 +145,26 @@ void AppUpdateInstaller::downloadChecksum()
         }
         downloadInstaller();
     });
+}
+
+void AppUpdateInstaller::cleanupStaleUpdateTempDirs()
+{
+    const QString tempDir =
+      QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    if (tempDir.isEmpty()) {
+        return;
+    }
+    const QDir dir(tempDir);
+    const QFileInfoList entries =
+      dir.entryInfoList({ QStringLiteral("SlickShot-update-*") },
+                        QDir::Dirs | QDir::NoDotAndDotDot);
+    const QDateTime cutoff = QDateTime::currentDateTime().addSecs(-3600);
+    for (const QFileInfo& entry : entries) {
+        if (entry.lastModified() < cutoff) {
+            QDir stale(entry.absoluteFilePath());
+            stale.removeRecursively();
+        }
+    }
 }
 
 void AppUpdateInstaller::downloadInstaller()

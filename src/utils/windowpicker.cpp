@@ -243,8 +243,26 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
             physicalPoint.y =
               lookup.rcMonitor.top + qRound(localLogical.y() * dpr);
         } else {
-            physicalPoint.x = qRound(globalPos.x() * dpr);
-            physicalPoint.y = qRound(globalPos.y() * dpr);
+            // No name match: resolve the monitor physically instead of
+            // scaling absolute logical coordinates (which double-counts
+            // the physical virtual-desktop offset on negative-origin
+            // monitors).
+            const HMONITOR nearest = MonitorFromPoint(
+              { qRound(globalPos.x() * dpr), qRound(globalPos.y() * dpr) },
+              MONITOR_DEFAULTTONEAREST);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (nearest && GetMonitorInfoW(nearest, &mi)) {
+                const QPoint localLogical =
+                  globalPos - screen->geometry().topLeft();
+                physicalPoint.x =
+                  mi.rcMonitor.left + qRound(localLogical.x() * dpr);
+                physicalPoint.y =
+                  mi.rcMonitor.top + qRound(localLogical.y() * dpr);
+            } else {
+                physicalPoint.x = qRound(globalPos.x() * dpr);
+                physicalPoint.y = qRound(globalPos.y() * dpr);
+            }
         }
     } else {
         physicalPoint.x = qRound(globalPos.x() * dpr);
@@ -286,10 +304,23 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
                            qRound((rect.bottom - rect.top) / targetDpr)));
     }
 
+    // GetMonitorInfoW on the window's monitor failed: `rect` is in global
+    // physical (virtual-desktop) coordinates. Convert to logical globals
+    // relative to that monitor's physical origin — adding the screen's
+    // logical origin on top would double-count it (e.g. −1920 + −1920).
+    const HMONITOR fallbackMon =
+      MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW fallbackInfo{};
+    fallbackInfo.cbSize = sizeof(fallbackInfo);
+    const RECT fallbackRc =
+      (fallbackMon && GetMonitorInfoW(fallbackMon, &fallbackInfo))
+        ? fallbackInfo.rcMonitor
+        : RECT{ 0, 0, 0, 0 };
     const QPoint fallbackOrigin =
       screen ? screen->geometry().topLeft() : QPoint(0, 0);
     return QRect(fallbackOrigin +
-                   QPoint(qRound(rect.left / dpr), qRound(rect.top / dpr)),
+                   QPoint(qRound((rect.left - fallbackRc.left) / dpr),
+                          qRound((rect.top - fallbackRc.top) / dpr)),
                  QSize(qRound((rect.right - rect.left) / dpr),
                        qRound((rect.bottom - rect.top) / dpr)));
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)

@@ -552,7 +552,10 @@ int main(int argc, char* argv[])
                       configArgument);
     // Parse
     if (!parser.parse(qApp->arguments())) {
-        goto finish;
+        // Invalid invocation must be visible to shell callers (scripts
+        // cannot distinguish it from success otherwise).
+        delete qApp;
+        return 1;
     }
 
     // PROCESS DATA

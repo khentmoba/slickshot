@@ -24,6 +24,11 @@ class AppUpdateInstaller : public QObject
 public:
     // Updates in place when possible, otherwise opens the release page.
     static void openUpdate(const AppUpdateInfo& info);
+    // Removes stale SlickShot-update-* temp installer dirs left behind when
+    // an update script was killed before it could clean up. Safe to call at
+    // daemon startup: dirs younger than an hour are kept (a just-launched
+    // updater script may still own them).
+    static void cleanupStaleUpdateTempDirs();
 
     ~AppUpdateInstaller() override;
 
