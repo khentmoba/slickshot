@@ -128,25 +128,34 @@ bool saveCaptureAtomically(const QPixmap& capture,
     // write it as confirmed instead of silently renumbering.
     QString targetPath = filePath;
     if (allowRenumber) {
+        // Audit D12: loop probe->renumber a bounded number of times. ANY
+        // non-Claimed second probe must fail the save - falling through to
+        // QSaveFile on Exists would silently overwrite the competitor's
+        // file, which is exactly the race this probe exists to close.
         QString probeError;
-        const auto reserved =
-          FileNameHandler::tryReservePath(targetPath, &probeError);
-        if (reserved == FileNameHandler::ReserveResult::Failed) {
-            errorString = probeError;
-            return false;
-        }
-        if (reserved == FileNameHandler::ReserveResult::Exists) {
+        bool claimed = false;
+        for (int attempt = 0; attempt < 4 && !claimed; ++attempt) {
+            const auto reserved =
+              FileNameHandler::tryReservePath(targetPath, &probeError);
+            if (reserved == FileNameHandler::ReserveResult::Claimed) {
+                claimed = true;
+                break;
+            }
+            if (reserved == FileNameHandler::ReserveResult::Failed) {
+                errorString = probeError;
+                return false;
+            }
+            // Exists: renumber and retry.
             targetPath = FileNameHandler().properScreenshotPath(targetPath);
             if (targetPath.isEmpty()) {
                 errorString =
                   QObject::tr("Unable to reserve a unique filename");
                 return false;
             }
-            if (FileNameHandler::tryReservePath(targetPath, &probeError) ==
-                FileNameHandler::ReserveResult::Failed) {
-                errorString = probeError;
-                return false;
-            }
+        }
+        if (!claimed) {
+            errorString = QObject::tr("Unable to reserve a unique filename");
+            return false;
         }
     }
     if (resolvedPath != nullptr) {
@@ -524,15 +533,17 @@ bool saveToFilesystemGUI(
 
     QString errorString;
     QString resolvedPath;
-    // Audit D11: the dialog-confirmed path is written as confirmed
+    // Audit D11/D13: the dialog-confirmed path is written as confirmed
     // (overwrite included) - no renumbering, and the resolved path is
     // adopted so report/remember/clipboard name the file actually written.
+    // The fixed-path branch never prompts, so it keeps renumber-on-
+    // collision (its path is pattern-generated, not user-confirmed).
     okay = saveCaptureAtomically(capture,
                                  savePath,
                                  config.jpegQuality(),
                                  errorString,
                                  &resolvedPath,
-                                 /*allowRenumber=*/false);
+                                 /*allowRenumber=*/config.savePathFixed());
     if (okay && !resolvedPath.isEmpty()) {
         savePath = resolvedPath;
     }

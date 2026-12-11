@@ -674,6 +674,24 @@ void SlickShotTests::testSaveToFilesystemGUIKeepsBaseSavePath()
     QCOMPARE(QDir(config.savePath()).absolutePath(),
              QDir(baseDir).absolutePath());
 
+    // 4. Audit D14/D11: dialog returning an EXISTING path writes it as
+    //    confirmed (overwrite in place) - no renumbered _1 sibling, and
+    //    the reported path is the confirmed file, not a renumber.
+    config.setSavePathFixed(false);
+    const QString existingPath = baseDir + QStringLiteral("/existing.png");
+    {
+        QFile existing(existingPath);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        existing.write("old-contents");
+        existing.close();
+    }
+    const qint64 oldSize = QFileInfo(existingPath).size();
+    QVERIFY(saveToFilesystemGUI(
+      pixmap, [&](const QString&, const QString&) { return existingPath; }));
+    QVERIFY(QFileInfo::exists(existingPath));
+    QVERIFY(QFileInfo(existingPath).size() != oldSize);
+    QVERIFY(!QFileInfo::exists(baseDir + QStringLiteral("/existing_1.png")));
+
     QFile::remove(config.configFilePath());
     QDir(baseDir).removeRecursively();
 }
