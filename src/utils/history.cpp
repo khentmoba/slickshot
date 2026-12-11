@@ -96,29 +96,34 @@ const QList<QString>& History::history()
 const HistoryFileName& History::unpackFileName(const QString& fileNamePacked)
 {
     int nPathIndex = fileNamePacked.lastIndexOf("/");
-    QStringList unpackedFileName;
-    if (nPathIndex == -1) {
-        unpackedFileName = fileNamePacked.split("-");
-    } else {
-        unpackedFileName = fileNamePacked.mid(nPathIndex + 1).split("-");
-    }
+    QString packed =
+      (nPathIndex == -1) ? fileNamePacked : fileNamePacked.mid(nPathIndex + 1);
 
-    switch (unpackedFileName.length()) {
-        case 3:
-            m_unpackedFileName.file = unpackedFileName[2];
-            m_unpackedFileName.token = unpackedFileName[1];
-            m_unpackedFileName.type = unpackedFileName[0];
-            break;
-        case 2:
-            m_unpackedFileName.file = unpackedFileName[1];
-            m_unpackedFileName.token = "";
-            m_unpackedFileName.type = unpackedFileName[0];
-            break;
-        default:
-            m_unpackedFileName.file = unpackedFileName[0];
-            m_unpackedFileName.token = "";
-            m_unpackedFileName.type = "";
-            break;
+    // Packed form: type[-token]-file. The file portion may itself contain
+    // '-' (user-chosen names), which the old split-on-'-' mishandled by
+    // silently truncating at the first dash. Take type/token from the
+    // front and keep the remainder — dashes included — as the file name,
+    // mirroring packFileName() below.
+    m_unpackedFileName.type = QString();
+    m_unpackedFileName.token = QString();
+    m_unpackedFileName.file = packed;
+
+    const int firstDash = packed.indexOf(QLatin1Char('-'));
+    if (firstDash <= 0) {
+        return m_unpackedFileName;
+    }
+    const QString type = packed.left(firstDash);
+    const QString rest = packed.mid(firstDash + 1);
+    const int secondDash = rest.indexOf(QLatin1Char('-'));
+    if (secondDash < 0) {
+        // type-file (no token)
+        m_unpackedFileName.type = type;
+        m_unpackedFileName.file = rest;
+    } else {
+        // type-token-file; the file keeps any further dashes.
+        m_unpackedFileName.type = type;
+        m_unpackedFileName.token = rest.left(secondDash);
+        m_unpackedFileName.file = rest.mid(secondDash + 1);
     }
     return m_unpackedFileName;
 }

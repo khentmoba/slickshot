@@ -501,7 +501,10 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
         if (ok) {
             QScreen* selectedScreen = grabber.getSelectedScreen();
             if (selectedScreen) {
-                geometry = ScreenGrabber().screenGeometry(selectedScreen);
+                // Reuse the one grabber instead of constructing throwaway
+                // ScreenGrabbers, each of which re-runs the global
+                // QImageReader allocation-limit bump in its constructor.
+                geometry = grabber.screenGeometry(selectedScreen);
             } else {
                 ok = false;
             }
@@ -513,9 +516,10 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
     } else {
         // Specific screen number provided - use grabScreen to bypass selector
         QScreen* screen = qApp->screens()[screenNumber];
-        p = ScreenGrabber().grabScreen(screen, ok);
+        ScreenGrabber grabber;
+        p = grabber.grabScreen(screen, ok);
         if (ok) {
-            geometry = ScreenGrabber().screenGeometry(screen);
+            geometry = grabber.screenGeometry(screen);
         }
     }
 
@@ -652,6 +656,15 @@ void Flameshot::config()
 #if defined(Q_OS_MACOS)
         showDockIcon(m_configWindow);
 #endif
+    } else {
+        // The window may exist but be hidden or minimized; re-show it like
+        // launcher() does instead of appearing to do nothing.
+        m_configWindow->show();
+        m_configWindow->raise();
+        m_configWindow->activateWindow();
+#if defined(Q_OS_MACOS)
+        showDockIcon(m_configWindow);
+#endif
     }
 }
 
@@ -659,6 +672,15 @@ void Flameshot::info()
 {
     if (m_infoWindow == nullptr) {
         m_infoWindow = new InfoWindow();
+#if defined(Q_OS_MACOS)
+        showDockIcon(m_infoWindow);
+#endif
+    } else {
+        // The ctor shows the window once; re-show on later calls so a
+        // hidden/minimized Info window is not a dead tray action.
+        m_infoWindow->show();
+        m_infoWindow->raise();
+        m_infoWindow->activateWindow();
 #if defined(Q_OS_MACOS)
         showDockIcon(m_infoWindow);
 #endif

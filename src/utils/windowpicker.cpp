@@ -312,17 +312,23 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
       MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXW fallbackInfo{};
     fallbackInfo.cbSize = sizeof(fallbackInfo);
-    const RECT fallbackRc =
-      (fallbackMon && GetMonitorInfoW(fallbackMon, &fallbackInfo))
-        ? fallbackInfo.rcMonitor
-        : RECT{ 0, 0, 0, 0 };
-    const QPoint fallbackOrigin =
-      screen ? screen->geometry().topLeft() : QPoint(0, 0);
-    return QRect(fallbackOrigin +
-                   QPoint(qRound((rect.left - fallbackRc.left) / dpr),
-                          qRound((rect.top - fallbackRc.top) / dpr)),
-                 QSize(qRound((rect.right - rect.left) / dpr),
-                       qRound((rect.bottom - rect.top) / dpr)));
+    if (fallbackMon && GetMonitorInfoW(fallbackMon, &fallbackInfo)) {
+        const RECT fallbackRc = fallbackInfo.rcMonitor;
+        const QPoint fallbackOrigin =
+          screen ? screen->geometry().topLeft() : QPoint(0, 0);
+        return QRect(fallbackOrigin +
+                       QPoint(qRound((rect.left - fallbackRc.left) / dpr),
+                              qRound((rect.top - fallbackRc.top) / dpr)),
+                     QSize(qRound((rect.right - rect.left) / dpr),
+                           qRound((rect.bottom - rect.top) / dpr)));
+    }
+    // Both monitor lookups failed: rect is in global physical coordinates,
+    // so the logical global rect is rect/dpr directly — no origin to add
+    // (the primary monitor's physical origin is (0,0)).
+    return QRect(qRound(rect.left / dpr),
+                 qRound(rect.top / dpr),
+                 qRound((rect.right - rect.left) / dpr),
+                 qRound((rect.bottom - rect.top) / dpr));
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
         return {};

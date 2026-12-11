@@ -57,6 +57,9 @@ CaptureTool* PixelateTool::copy(QObject* parent)
     tool->m_effectKey = m_effectKey;
     tool->m_cachedEffect = m_cachedEffect;
     tool->m_effectValid = m_effectValid;
+    // The entry sample is per-compose transient state; a copy starts a
+    // fresh compose and must re-sample the source identity.
+    tool->m_hasEntrySourceKey = false;
     return tool;
 }
 
@@ -64,6 +67,7 @@ void PixelateTool::invalidateCache()
 {
     m_effectValid = false;
     m_cachedEffect = QImage();
+    m_hasEntrySourceKey = false;
 }
 
 void PixelateTool::drawStart(const CaptureContext& context)
@@ -134,8 +138,8 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     if (pixelRatio <= 0.0 || pixmap.isNull()) {
         return;
     }
-    const QRect logicalBounds(QPoint(0, 0),
-                              (QSizeF(pixmap.size()) / pixelRatio).toSize());
+    const QRect logicalBounds(
+      QPoint(0, 0), GeometryUtils::logicalSize(pixmap.size(), pixelRatio));
     QRect selection = boundingRect().intersected(logicalBounds);
     if (selection.isEmpty()) {
         return;
@@ -148,9 +152,18 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     }
 
     // The effect is deterministic for these inputs. Reuse the cached image
-    // across paints (and mouse-move driven repaints) until one of them changes.
+    // across paints (and mouse-move driven repaints) until one of them
+    // changes. The pixmap cacheKey is the source identity (a below-effect
+    // edit changes the composed pixmap and advances it, so the effect
+    // recomputes), but composeRange paints tools into this very pixmap, so
+    // the key is sampled at compose entry rather than on every paint (see
+    // the end of process() for the re-sample).
+    if (!m_hasEntrySourceKey) {
+        m_entrySourceKey = pixmap.cacheKey();
+        m_hasEntrySourceKey = true;
+    }
     const EffectKey key{
-        selection, size(), useInsecurePixelate, fastPreview, pixmap.cacheKey()
+        selection, size(), useInsecurePixelate, fastPreview, m_entrySourceKey
     };
     if (!m_effectValid || !(m_effectKey == key)) {
         m_cachedEffect = computeEffect(pixmap,
@@ -171,6 +184,10 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     if (prevSmooth != painter.testRenderHint(QPainter::SmoothPixmapTransform)) {
         painter.setRenderHint(QPainter::SmoothPixmapTransform, prevSmooth);
     }
+    // This paint mutated the shared pixmap (advancing its cacheKey), so the
+    // next paint must re-sample the source identity rather than reuse the
+    // stale entry sample.
+    m_hasEntrySourceKey = false;
 }
 
 QImage PixelateTool::computeEffect(const QPixmap& pixmap,
@@ -188,8 +205,10 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
 
     if (useInsecurePixelate) {
         if (size() <= 1) {
-            const QSize physicalSize =
-              (QSizeF(selection.size()) * pixelRatio).toSize();
+            // Round, don't truncate: selectionScaled (from
+            // logicalToPixmap) already rounds, and an off-by-one here
+            // would shrink the blur image by a device pixel.
+            const QSize physicalSize(selectionScaled.size());
             QImage effect(physicalSize, QImage::Format_ARGB32_Premultiplied);
             effect.setDevicePixelRatio(pixelRatio);
             effect.fill(Qt::transparent);

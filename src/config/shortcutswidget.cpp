@@ -92,10 +92,10 @@ void ShortcutsWidget::populateInfoTable()
 
     // add content
     for (int i = 0; i < m_shortcuts.size(); ++i) {
-        const auto current_shortcut = m_shortcuts.at(i);
-        const auto identifier = current_shortcut.at(0);
-        const auto description = current_shortcut.at(1);
-        const auto key_sequence = current_shortcut.at(2);
+        const auto& current_shortcut = m_shortcuts.at(i);
+        const auto& identifier = current_shortcut.at(0);
+        const auto& description = current_shortcut.at(1);
+        const auto& key_sequence = current_shortcut.at(2);
         m_table->setItem(i, 0, new QTableWidgetItem(description));
 
 #if defined(Q_OS_MACOS)
@@ -312,8 +312,16 @@ void ShortcutsWidget::initReplaceSnippingToolCheckbox()
                         m_replaceSnippingToolCheckbox->setChecked(false);
                     }
                 } else {
-                    SnippingToolManager::restoreSnippingTool();
-                    ConfigHandler().setReplaceSnippingTool(false);
+                    if (SnippingToolManager::restoreSnippingTool()) {
+                        ConfigHandler().setReplaceSnippingTool(false);
+                    } else {
+                        QMessageBox::warning(
+                          this,
+                          tr("SlickShot"),
+                          tr("Unable to update registry settings to restore "
+                             "Snipping Tool."));
+                        m_replaceSnippingToolCheckbox->setChecked(true);
+                    }
                 }
                 populateInfoTable();
             });

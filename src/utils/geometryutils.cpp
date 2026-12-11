@@ -26,17 +26,23 @@ QRect pixmapToLogical(const QRect& rect, qreal dpr)
     if (!rect.isValid() || dpr <= 0) {
         return {};
     }
-    const qreal left = rect.left() / dpr;
-    const qreal top = rect.top() / dpr;
-    const qreal right = (rect.left() + rect.width()) / dpr;
-    const qreal bottom = (rect.top() + rect.height()) / dpr;
-    const QPoint topLeft(static_cast<int>(std::floor(left)),
-                         static_cast<int>(std::floor(top)));
-    const QPoint bottomRight(static_cast<int>(std::ceil(right)),
-                             static_cast<int>(std::ceil(bottom)));
-    return QRect(
-      topLeft,
-      QSize(bottomRight.x() - topLeft.x(), bottomRight.y() - topLeft.y()));
+    // Round origin and size independently, matching logicalToPixmap():
+    // the previous floor/ceil pair inflated the result by up to a logical
+    // pixel per axis at fractional DPR, so a round trip could grow a rect.
+    const QPoint topLeft(qRound(rect.left() / dpr), qRound(rect.top() / dpr));
+    const QSize size(qRound(rect.width() / dpr), qRound(rect.height() / dpr));
+    return QRect(topLeft, size);
+}
+
+// Size counterpart of logicalToPixmap(): rounds each axis independently.
+// QSizeF::toSize() truncates toward zero and would drop up to a logical
+// pixel at fractional DPR (125%/150%/175%).
+QSize logicalSize(const QSize& physical, qreal dpr)
+{
+    if (physical.isEmpty() || dpr <= 0) {
+        return {};
+    }
+    return { qRound(physical.width() / dpr), qRound(physical.height() / dpr) };
 }
 
 QRect logicalRectForPixmap(const QRect& rect, const QPixmap& pixmap)

@@ -592,11 +592,15 @@ QVariant Region::process(const QVariant& val)
     // is forbidden by Qt: the second constructor aborts early, but its
     // destructor still runs and corrupts global state (e.g. Wayland
     // connections), causing subsequent portal calls to hang.
-    auto argv = std::make_unique<char*[]>(1);
-    auto argc = std::make_unique<int>(0);
+    // argv[0] must be a valid string: Qt may read it depending on platform
+    // and session code paths, so keep initialized static storage instead of
+    // passing an uninitialized pointer.
+    static char appName[] = "flameshot";
+    static char* argv[] = { appName };
+    static int argc = 1;
     std::unique_ptr<QApplication> tempApp;
     if (!QCoreApplication::instance()) {
-        tempApp = std::make_unique<QApplication>(*argc, argv.get());
+        tempApp = std::make_unique<QApplication>(argc, argv);
     }
 
     QString str = val.toString().trimmed();

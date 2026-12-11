@@ -3,6 +3,8 @@
 
 #include "inverttool.h"
 
+#include "utils/geometryutils.h"
+
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
@@ -48,6 +50,7 @@ void InvertTool::invalidateCache()
 {
     m_effectValid = false;
     m_cachedEffect = QImage();
+    m_hasEntrySourceKey = false;
 }
 
 void InvertTool::drawStart(const CaptureContext& context)
@@ -97,14 +100,28 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     Q_UNUSED(pixmap)
     const qreal pixelRatio =
       pixmap.devicePixelRatio() > 0 ? pixmap.devicePixelRatio() : 1.0;
-    const QRect logicalBounds(QPoint(0, 0),
-                              (QSizeF(pixmap.size()) / pixelRatio).toSize());
+    const QRect logicalBounds(
+      QPoint(0, 0), GeometryUtils::logicalSize(pixmap.size(), pixelRatio));
     const QRect selection = boundingRect().intersected(logicalBounds);
     if (selection.isEmpty()) {
         return;
     }
 
-    const EffectKey key{ selection, pixmap.cacheKey(), pixelRatio };
+    // Source identity for the cache key. composeRange paints tools into
+    // this very pixmap, so its cacheKey advances on every paint of every
+    // tool — including this tool's own draw below — and keying on the live
+    // value would miss on every paint. Sample it at compose entry instead:
+    // the first paint of a compose sees the pristine source (the screenshot
+    // plus any below-effect tools already composited), and paints of the
+    // same compose reuse that sample. A below-effect edit changes the
+    // composed pixmap, so the next compose samples a new key and the stale
+    // effect recomputes. invalidateCache() (own move/resize) still drops
+    // entries when this tool itself changes.
+    if (!m_hasEntrySourceKey) {
+        m_entrySourceKey = pixmap.cacheKey();
+        m_hasEntrySourceKey = true;
+    }
+    const EffectKey key{ selection, m_entrySourceKey, pixelRatio };
     if (!m_effectValid || !(m_effectKey == key)) {
         const QRect selectionScaled =
           QRect(qRound(selection.x() * pixelRatio),
@@ -123,6 +140,10 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     }
 
     painter.drawImage(selection, m_cachedEffect);
+    // This paint mutated the shared pixmap (advancing its cacheKey), so the
+    // next paint must re-sample the source identity rather than reuse the
+    // stale entry sample.
+    m_hasEntrySourceKey = false;
 }
 
 void InvertTool::drawSearchArea(QPainter& painter, const QPixmap& pixmap)

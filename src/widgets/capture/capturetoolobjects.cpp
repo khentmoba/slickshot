@@ -118,7 +118,6 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
                                        int radius)
 {
     const QRect canvas(QPoint(0, 0), captureSize);
-    QPixmap patch;
     for (int index = size() - 1; index >= 0; --index) {
         const QPointer<CaptureTool> toolItem = m_captureToolObjects.at(index);
         if (toolItem.isNull()) {
@@ -161,11 +160,6 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
             continue;
         }
 
-        if (patch.size() != area.size()) {
-            patch = QPixmap(area.size());
-            patch.fill(Qt::transparent);
-        }
-
         // Draw only this object, and only inside its own area, so objects
         // above it cannot leak into the result.
         // Paint straight into a CPU QImage instead of a QPixmap: converting
@@ -176,7 +170,10 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         if (!image.isNull()) {
             QPainter painter(&image);
             painter.translate(-area.topLeft());
-            toolItem->drawSearchArea(painter, patch);
+            // The pixmap argument is a size carrier only (overrides ignore
+            // it); pass an empty pixmap instead of allocating one per
+            // candidate just for its size.
+            toolItem->drawSearchArea(painter, QPixmap());
             painter.end();
         }
         for (int row = 0; row < image.height(); ++row) {

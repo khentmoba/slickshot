@@ -36,6 +36,11 @@ public slots:
     void move(const QPoint& pos) override;
 
 private:
+    // The key includes the source pixmap's cacheKey (identity of the
+    // pixels the effect was computed from): a below-effect tool edit
+    // changes the composed pixmap, advancing its cacheKey, so the effect
+    // recomputes. See process() for why the key is sampled at compose
+    // entry rather than on every paint.
     struct EffectKey
     {
         QRect selection;
@@ -57,4 +62,7 @@ private:
     bool m_effectValid = false;
     // True between drawStart and drawEnd: the live-drag preview.
     bool m_dragging = false;
+    // Source cacheKey sampled at compose entry (see process()).
+    qint64 m_entrySourceKey = 0;
+    bool m_hasEntrySourceKey = false;
 };
