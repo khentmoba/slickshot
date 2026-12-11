@@ -17,9 +17,9 @@ public:
     QString properScreenshotPath(QString filename,
                                  const QString& format = QString());
 
-    // Reserve a path with an exclusive create (see .cpp): use this at save
-    // time so simultaneous captures cannot claim the same filename.
-    QString reserveScreenshotPath(const QString& path);
+    // Atomically claim `path` via exclusive create (see .cpp). The probe
+    // file is removed before returning true; callers commit immediately.
+    static bool tryReservePath(const QString& path);
 
     static const int MAX_CHARACTERS = 70;
 

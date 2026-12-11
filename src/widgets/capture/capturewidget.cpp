@@ -2267,10 +2267,11 @@ void CaptureWidget::redrawFromLayer(int layer)
     if (m_dragBase.isNull() || m_dragBaseLayer != layer) {
         // Objects below the dragged layer stay put while it moves, so compose
         // them once into the drag base. Release the old screenshot shares
-        // first (same trick as drawToolsData) so origScreenshot is uniquely
-        // owned and composes in place; m_context.screenshot then shares the
-        // base buffer and detaches exactly once when the dragged range is
-        // painted below, instead of an explicit .copy() plus a detach.
+        // first (same trick as drawToolsData). Audit D7: this does not
+        // remove copies versus the old explicit .copy() - composing the
+        // base into a shared origScreenshot detaches once, and painting the
+        // dragged range into the shared screenshot detaches again. The win
+        // is only that the base is composed once per drag, not per move.
         m_context.screenshot = QPixmap();
         m_composedScreenshot = QPixmap();
         m_composedScreenshotKey = 0;

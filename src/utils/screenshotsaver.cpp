@@ -114,15 +114,32 @@ bool createParentDirectories(const QString& filePath)
 bool saveCaptureAtomically(const QPixmap& capture,
                            const QString& filePath,
                            int jpegQuality,
-                           QString& errorString)
+                           QString& errorString,
+                           QString* resolvedPath = nullptr)
 {
-    QSaveFile file(filePath);
+    // Audit (D2): claim the final name with an exclusive create
+    // immediately before writing, so two captures in the same
+    // pattern-second cannot both target it. On EEXIST, auto-numerate
+    // (via a fresh exclusive probe) instead of overwriting.
+    QString targetPath = filePath;
+    if (!FileNameHandler::tryReservePath(targetPath)) {
+        targetPath = FileNameHandler().properScreenshotPath(targetPath);
+        if (targetPath.isEmpty() ||
+            !FileNameHandler::tryReservePath(targetPath)) {
+            errorString = QObject::tr("Unable to reserve a unique filename");
+            return false;
+        }
+    }
+    if (resolvedPath != nullptr) {
+        *resolvedPath = targetPath;
+    }
+    QSaveFile file(targetPath);
     if (!file.open(QIODevice::WriteOnly)) {
         errorString = file.errorString();
         return false;
     }
 
-    const QString ext = QFileInfo(filePath).suffix().toLower();
+    const QString ext = QFileInfo(targetPath).suffix().toLower();
     QByteArray fmt = ext.toLatin1();
     if (fmt.isEmpty() || !QImageWriter::supportedImageFormats().contains(fmt)) {
         // Audit: an explicit unsupported suffix (e.g. "shot.txt") used to
@@ -176,17 +193,19 @@ bool saveToFilesystem(const QPixmap& capture,
         return false;
     }
 
-    // Audit: reserve the final name exclusively at write time so two
-    // captures in the same pattern-second cannot both claim it - the
-    // existence check in properScreenshotPath() above raced the save,
-    // and the second QSaveFile commit silently replaced the first.
-    completePath = FileNameHandler().reserveScreenshotPath(completePath);
-    if (completePath.isEmpty()) {
-        return false;
-    }
+    // Audit (D2): the existence check in properScreenshotPath() above
+    // raced the actual save - two captures in the same pattern-second
+    // computed the same name and the second QSaveFile commit silently
+    // replaced the first. saveCaptureAtomically() now re-probes the
+    // final path with an exclusive create immediately before commit and
+    // auto-numerates on EEXIST, shrinking the window to probe->commit.
     QString errorString;
+    QString resolvedPath;
     const bool okay = saveCaptureAtomically(
-      capture, completePath, config.jpegQuality(), errorString);
+      capture, completePath, config.jpegQuality(), errorString, &resolvedPath);
+    if (okay && !resolvedPath.isEmpty()) {
+        completePath = resolvedPath;
+    }
 
     QString saveMessage = messagePrefix;
     if (!saveMessage.isEmpty()) {

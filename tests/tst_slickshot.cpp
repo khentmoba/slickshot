@@ -3359,17 +3359,13 @@ void SlickShotTests::testReserveScreenshotPathExclusiveCreate()
 {
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
-    FileNameHandler handler;
 
     const QString first = tempDir.filePath(QStringLiteral("shot.png"));
-    // First reservation claims the name exclusively...
-    const QString reserved1 = handler.reserveScreenshotPath(first);
-    QCOMPARE(reserved1, first);
-    // ...and it cleans up after itself (no stray file left behind).
+    // Exclusive probe claims a free name and cleans up after itself...
+    QVERIFY(FileNameHandler::tryReservePath(first));
     QVERIFY(!QFileInfo::exists(first));
 
-    // Simulate a competing capture that already took the name: the next
-    // reservation must auto-numerate instead of claiming the same path
+    // ...and refuses a name a competing same-second capture already took
     // (the old check-then-write race overwrote the first capture).
     {
         QFile anchor(first);
@@ -3377,10 +3373,9 @@ void SlickShotTests::testReserveScreenshotPathExclusiveCreate()
         anchor.write("taken");
         anchor.close();
     }
-    const QString reserved2 = handler.reserveScreenshotPath(first);
-    QVERIFY(reserved2 != first);
-    QVERIFY(reserved2.startsWith(tempDir.path()));
-    QVERIFY(!QFileInfo::exists(reserved2));
+    QVERIFY(!FileNameHandler::tryReservePath(first));
+    QFile::remove(first);
+    QVERIFY(FileNameHandler::tryReservePath(first));
 }
 
 void SlickShotTests::testPathToolThinsDensePointsAndKeepsBounds()

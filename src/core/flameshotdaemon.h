@@ -86,7 +86,9 @@ private:
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     static QDBusMessage createMethodCall(const QString& method);
     static void checkDBusConnection(const QDBusConnection& connection);
-    static void call(const QDBusMessage& m);
+    // Returns the reply so callers can check for errors instead of
+    // discarding them (D1: the old void version hid every failure).
+    static QDBusMessage call(const QDBusMessage& m);
 #endif
 
     bool m_persist;

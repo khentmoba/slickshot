@@ -108,6 +108,10 @@ QWidget* TextTool::widget()
     m_widget = new TextWidget();
     m_widget->setTextColor(m_color);
     m_font.setPointSize(m_size + BASE_POINT_SIZE);
+    // Audit D10: every other font mutator refreshes the cached area;
+    // widget() must too, or process() reads a stale size under the new
+    // caching until the next text/size change.
+    refreshTextArea();
     m_widget->setFont(m_font);
     m_widget->setAlignment(m_alignment);
     m_widget->setShadow(m_shadow);

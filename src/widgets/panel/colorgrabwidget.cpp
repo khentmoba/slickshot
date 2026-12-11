@@ -215,9 +215,11 @@ const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
     const QRect window = QRect(physicalCenter, QSize(1, 1))
                            .adjusted(-256, -256, 256, 256)
                            .intersected(m_pixmap.rect());
+    // Audit D5: recenter only when the requested window leaves the cached
+    // one (like the magnifier). The old offset-equality clause forced a
+    // fresh copy on EVERY mouse move, defeating the cache.
     if (m_cachedImage.isNull() ||
-        !QRect(m_cachedImageOffset, m_cachedImage.size()).contains(window) ||
-        m_cachedImageOffset != window.topLeft()) {
+        !QRect(m_cachedImageOffset, m_cachedImage.size()).contains(window)) {
         m_cachedImage = m_pixmap.copy(window).toImage();
         if (m_cachedImage.format() != QImage::Format_ARGB32 &&
             m_cachedImage.format() != QImage::Format_RGB32 &&

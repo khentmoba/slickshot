@@ -298,8 +298,13 @@ ConfigHandler::ConfigHandler()
     // forbids pre-init QCoreApplication calls; construction with an empty
     // org/app name simply yields no file until a real instance overwrites
     // it on the next construction.
+    // Audit D6: if the FIRST construction happens before qApp exists, the
+    // watcher/timer setup below would latch against an empty org/app path
+    // and never re-run - fileChanged (which hotkey re-registration and the
+    // config resolver depend on) would silently never fire. Skip setup
+    // entirely while pre-init; the first real construction retries it.
     static bool firstInitialization = true;
-    if (firstInitialization) {
+    if (firstInitialization && qApp != nullptr) {
         // check for error every time the file changes
         m_configWatcher.reset(new QFileSystemWatcher());
         qAddPostRoutine([]() { ConfigHandler::m_configWatcher.reset(); });
@@ -340,8 +345,8 @@ ConfigHandler::ConfigHandler()
                                  m_errorCheckPending = true;
                              }
                          });
+        firstInitialization = false;
     }
-    firstInitialization = false;
 }
 
 /// Serves as an object to which slots can be connected.

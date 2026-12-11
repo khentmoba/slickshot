@@ -216,23 +216,23 @@ QString FileNameHandler::properScreenshotPath(QString path,
     }
 }
 
-// Reserve `path` with an exclusive create so two captures computing the
-// same name in the same second cannot both claim it (the old flow checked
-// existence, then wrote later; the second commit silently replaced the
-// first). Returns the reserved path, or auto-numerates on EEXIST.
-QString FileNameHandler::reserveScreenshotPath(const QString& path)
+// Exclusive-create probe used by saveCaptureAtomically(): returns true
+// only if `path` did not exist and was claimed atomically by creating it.
+// The probe file is removed again; the caller commits immediately after,
+// so the race window shrinks from "several user actions" (the old
+// check-then-write-later flow, where two same-second captures computed
+// the same name and the second commit silently replaced the first) to
+// the few instructions between probe and QSaveFile commit. The file is
+// NOT held open across the probe - QSaveFile needs to own the target.
+bool FileNameHandler::tryReservePath(const QString& path)
 {
-    QFile probeFile;
-    const auto tryReserve = [&probeFile](const QString& candidate) -> bool {
-        probeFile.setFileName(candidate);
-        return probeFile.open(QIODevice::WriteOnly | QIODevice::NewOnly);
-    };
-    if (tryReserve(path)) {
-        probeFile.close();
-        probeFile.remove();
-        return path;
+    QFile probeFile(path);
+    if (!probeFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        return false;
     }
-    return autoNumerateDuplicate(path);
+    probeFile.close();
+    probeFile.remove();
+    return true;
 }
 
 QString FileNameHandler::autoNumerateDuplicate(const QString& path)

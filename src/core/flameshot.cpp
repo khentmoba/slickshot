@@ -783,6 +783,16 @@ bool Flameshot::resolveAnyConfigErrors()
 
 void Flameshot::requestCapture(const CaptureRequest& request)
 {
+    // Audit D3: gate at the dispatch point too. A duplicate queued
+    // request must not open the modal config resolver (or dispatch a
+    // second grab) over an in-progress capture / monitor picker; the
+    // per-mode guards in gui/screen/full/instantCapture remain as the
+    // second line. Return quietly without captureFailed, exactly like
+    // the gui() duplicate path, so one-shot CLI cannot exit underneath
+    // the capture the user is looking at.
+    if (m_captureInProgress) {
+        return;
+    }
     if (!resolveAnyConfigErrors()) {
         // One-shot CLI connects captureFailed only after requestCapture()
         // returns (main.cpp), so a synchronous emit here would be lost and

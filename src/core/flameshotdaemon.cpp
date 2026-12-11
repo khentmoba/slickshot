@@ -204,7 +204,12 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
     stream << capture << geometry << capture.devicePixelRatio();
     QDBusMessage m = createMethodCall(QStringLiteral("attachPin"));
     m << data;
-    call(m);
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        qWarning() << "FlameshotDaemon: attachPin failed:"
+                   << reply.errorMessage() << "- falling back to local pin";
+        createLocalPin(capture, geometry);
+    }
 #endif
 }
 
@@ -276,7 +281,15 @@ void FlameshotDaemon::copyToClipboard(const QString& text,
 #else
     auto m = createMethodCall(QStringLiteral("attachTextToClipboard"));
     m << text << notification;
-    call(m);
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        qWarning() << "FlameshotDaemon: attachTextToClipboard failed:"
+                   << reply.errorMessage() << "- setting clipboard locally";
+        if (!notification.isEmpty()) {
+            AbstractLogger::info() << notification;
+        }
+        QApplication::clipboard()->setText(text);
+    }
 #endif
 }
 
@@ -709,11 +722,11 @@ void FlameshotDaemon::checkDBusConnection(const QDBusConnection& connection)
     }
 }
 
-void FlameshotDaemon::call(const QDBusMessage& m)
+QDBusMessage FlameshotDaemon::call(const QDBusMessage& m)
 {
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
     checkDBusConnection(sessionBus);
-    sessionBus.call(m);
+    return sessionBus.call(m);
 }
 #endif
 

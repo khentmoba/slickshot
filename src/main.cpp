@@ -618,12 +618,15 @@ int main(int argc, char* argv[])
             // rect whose centre (0,0) spuriously matches the primary screen
             // and installs an empty initial selection. Fail fast instead.
             {
-                const bool isScreenRegion =
-                  region.startsWith(QStringLiteral("screen"));
-                if (isScreenRegion) {
+                // Audit D9: match Region::check's spelling (trimmed,
+                // case-insensitive) so SCREEN9 / " screen9 " cannot slip
+                // past this guard into the empty-rect path.
+                const QString trimmed = region.trimmed();
+                if (trimmed.startsWith(QStringLiteral("screen"),
+                                       Qt::CaseInsensitive)) {
                     bool ok = false;
                     const int index =
-                      region.mid(QStringLiteral("screen").size()).toInt(&ok);
+                      trimmed.mid(QStringLiteral("screen").size()).toInt(&ok);
                     if (ok && index >= QGuiApplication::screens().size()) {
                         AbstractLogger::error()
                           << QObject::tr(

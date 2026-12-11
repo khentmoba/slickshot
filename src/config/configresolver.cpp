@@ -148,12 +148,13 @@ void ConfigResolver::populate()
     auto* details = new QPushButton(tr("Details"));
     buttons->addButton(details, BBox::HelpRole);
     connect(details, &QPushButton::clicked, this, [this]() {
-        // Parent to qApp, not to this resolver: a fileChanged during the
-        // nested exec() must not delete this dialog (or the details dialog
-        // underneath it) while its event loop is running.
-        (new ConfigErrorDetails(
-           qApp->activeWindow() != this ? qApp->activeWindow() : nullptr))
-          ->exec();
+        // Stack-allocate: a fileChanged during the nested exec() must not
+        // delete this dialog (or the details dialog underneath it) while
+        // its event loop is running, and a null-parent heap dialog would
+        // leak one per click (D8). The local owns cleanup at scope exit.
+        ConfigErrorDetails detailsDialog(
+          qApp->activeWindow() != this ? qApp->activeWindow() : nullptr);
+        detailsDialog.exec();
     });
 
     buttons->addButton(BBox::Cancel);
