@@ -400,23 +400,9 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
             return nullptr;
         }
         m_guiOpening = true;
-        // A modal save/config dialog is the user mid-task: reject at most a
-        // couple of strays, then give up quietly. The old 25x20ms spin
-        // blocked the activation path for ~500ms and could cancel an
-        // in-progress save.
-        for (int attempt = 0; attempt < 3; ++attempt) {
-            QWidget* modalWidget = qApp->activeModalWidget();
-            if (nullptr == modalWidget) {
-                break;
-            }
-            if (auto* dialog = qobject_cast<QDialog*>(modalWidget)) {
-                dialog->reject();
-            } else {
-                modalWidget->close();
-            }
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,
-                                            20);
-        }
+        // A modal dialog (e.g. an in-progress save) means the user is
+        // mid-task: never reject it. Ignore this duplicate activation
+        // instead; beginCapture() above already guards a duplicate capture.
         if (qApp->activeModalWidget() != nullptr) {
             m_guiOpening = false;
             return nullptr;

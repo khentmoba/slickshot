@@ -48,14 +48,11 @@ private:
         QRect selection;
         int size = 0;
         bool insecure = false;
-        bool fastPreview = false;
         qint64 pixmapKey = 0;
         bool operator==(const EffectKey& other) const
         {
             return selection == other.selection && size == other.size &&
-                   insecure == other.insecure &&
-                   fastPreview == other.fastPreview &&
-                   pixmapKey == other.pixmapKey;
+                   insecure == other.insecure && pixmapKey == other.pixmapKey;
         }
     };
 
@@ -64,8 +61,7 @@ private:
                          const QRect& selection,
                          const QRect& selectionScaled,
                          qreal pixelRatio,
-                         bool useInsecurePixelate,
-                         bool fastPreview = false) const;
+                         bool useInsecurePixelate) const;
 
     bool m_insecurePixelate = false;
     // True between drawStart and drawEnd: the live-drag preview.

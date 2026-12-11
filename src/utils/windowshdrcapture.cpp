@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QScreen>
+#include <QThread>
 
 #ifdef FLAMESHOT_DEBUG_CAPTURE
 #include <QDebug>
@@ -23,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include <d3d11.h>
@@ -144,7 +146,11 @@ std::optional<double> advancedColorSdrWhiteNits(
         }
         return white.SDRWhiteLevel / 1000.0 * kScRgbWhiteNits;
     }
-    return 0.0;
+    // No active path matched this monitor (e.g. a transient
+    // QueryDisplayConfig race during a display change). That is not a
+    // confirmed SDR verdict, so report a transient failure: the caller
+    // falls back to GDI without caching and re-probes on the next capture.
+    return std::nullopt;
 }
 
 // Finds the DXGI output driving the monitor, and the adapter it belongs to:
@@ -357,6 +363,27 @@ void ensureScRgbToSrgbLut(ScRgbToSrgbLut& lut, double sdrWhiteNits)
 // precomputed 64 KB FP16->sRGB8 LUT. Values are normalized so that the
 // monitor's SDR white level becomes 1.0, keeping SDR content looking as it
 // does on screen, and anything brighter than SDR white is clipped.
+void convertRows(const uchar* bits,
+                 qsizetype bytesPerLine,
+                 int width,
+                 int yBegin,
+                 int yEnd,
+                 const quint8* lutData,
+                 QImage& image)
+{
+    for (int y = yBegin; y < yEnd; ++y) {
+        // Rows are bytesPerLine apart, which may exceed width * 8 bytes
+        const auto* src = reinterpret_cast<const quint16*>(
+          bits + static_cast<qsizetype>(y) * bytesPerLine);
+        auto* out = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < width; ++x) {
+            const quint16* px = src + static_cast<size_t>(x) * 4;
+            // qRgb() is opaque; the desktop alpha channel is not used
+            out[x] = qRgb(lutData[px[0]], lutData[px[1]], lutData[px[2]]);
+        }
+    }
+}
+
 QImage convertScRgbToSdrWithLut(const uchar* bits,
                                 qsizetype bytesPerLine,
                                 int width,
@@ -372,16 +399,58 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
     }
 
     const quint8* lutData = lut.table.data();
-    for (int y = 0; y < height; ++y) {
-        // Rows are bytesPerLine apart, which may exceed width * 8 bytes
-        const auto* src =
-          reinterpret_cast<const quint16*>(bits + y * bytesPerLine);
-        auto* out = reinterpret_cast<QRgb*>(image.scanLine(y));
-        for (int x = 0; x < width; ++x) {
-            const quint16* px = src + static_cast<size_t>(x) * 4;
-            // qRgb() is opaque; the desktop alpha channel is not used
-            out[x] = qRgb(lutData[px[0]], lutData[px[1]], lutData[px[2]]);
+    const int threads = QThread::idealThreadCount();
+    const int pixels = width * height;
+    if (threads <= 1 || pixels < 262144) {
+        convertRows(bits, bytesPerLine, width, 0, height, lutData, image);
+        return image;
+    }
+
+    // Parallelize by row bands on a worker thread. The LUT is read-only
+    // and each band writes disjoint rows, so no synchronization is needed.
+    // Blocking the caller only for the conversion (mutex already released)
+    // keeps HDR capture latency off the activation path as much as possible.
+    struct Band
+    {
+        int yBegin = 0;
+        int yEnd = 0;
+    };
+    std::vector<Band> bands;
+    bands.reserve(static_cast<size_t>(threads));
+    for (int t = 0; t < threads; ++t) {
+        const int y0 = height * t / threads;
+        const int y1 = height * (t + 1) / threads;
+        if (y1 > y0) {
+            bands.push_back({ y0, y1 });
         }
+    }
+    if (bands.size() <= 1) {
+        convertRows(bits, bytesPerLine, width, 0, height, lutData, image);
+        return image;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(bands.size() - 1);
+    for (size_t i = 1; i < bands.size(); ++i) {
+        const Band band = bands[i];
+        workers.emplace_back([&, band]() {
+            convertRows(bits,
+                        bytesPerLine,
+                        width,
+                        band.yBegin,
+                        band.yEnd,
+                        lutData,
+                        image);
+        });
+    }
+    convertRows(bits,
+                bytesPerLine,
+                width,
+                bands[0].yBegin,
+                bands[0].yEnd,
+                lutData,
+                image);
+    for (auto& worker : workers) {
+        worker.join();
     }
     return image;
 }

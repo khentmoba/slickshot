@@ -364,8 +364,12 @@ CaptureWidget::~CaptureWidget()
 #endif
     if (m_captureDone) {
         const QRect selection =
-          m_selection->geometry().translated(m_context.widgetOffset);
-        setLastRegion(selection);
+          m_selection
+            ? m_selection->geometry().translated(m_context.widgetOffset)
+            : m_context.selection;
+        if (m_selection) {
+            setLastRegion(selection);
+        }
         Flameshot::instance()->exportCapture(
           pixmap(), selection, m_context.request);
     } else {
@@ -510,7 +514,17 @@ void CaptureWidget::handleButtonLeftClick(CaptureToolButton* b)
 void CaptureWidget::xywhTick()
 {
     m_xywhDisplay = false;
-    update();
+    if (!m_xywhBoxRect.isEmpty()) {
+        // Repaint the union of every box painted since the last tick:
+        // intermediate boxes may sit partly outside the final one (and
+        // outside the geometryChanged margin), so last-box-only would
+        // leave ghost fragments behind (D4).
+        update(m_xywhPaintedRect.intersected(rect()));
+        m_xywhBoxRect = QRect();
+        m_xywhPaintedRect = QRect();
+    } else {
+        update();
+    }
 }
 
 void CaptureWidget::onDisplayGridChanged(bool display)
@@ -844,6 +858,10 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
 
         QColor uicolor = m_uiColor;
         uicolor.setAlpha(200);
+        // Record where the box lands so xywhTick can repaint just it (and
+        // every box painted since, via the union in m_xywhPaintedRect).
+        m_xywhBoxRect = QRect(x0, y0, xybox.width(), xybox.height());
+        m_xywhPaintedRect |= m_xywhBoxRect;
         painter.fillRect(
           x0, y0, xybox.width(), xybox.height(), QBrush(uicolor));
         painter.setPen(ColorUtils::colorIsDark(uicolor) ? Qt::white
@@ -1566,9 +1584,13 @@ void CaptureWidget::initSelection()
     });
     connect(m_selection, &SelectionWidget::visibilityChanged, this, [this]() {
         if (!m_selection->isVisible()) {
-            // The border child vanished; repaint the parent so the dimmed
-            // strips it painted are refreshed instead of left behind.
-            update();
+            // The border child vanished; repaint only the selection area
+            // (plus margin for its handles) so the dimmed strips are
+            // refreshed without blitting the whole desktop (P2).
+            const QRect area = (m_context.selection | m_selection->geometry())
+                                 .adjusted(-32, -32, 32, 32)
+                                 .intersected(rect());
+            update(area.isEmpty() ? rect() : area);
             if (!m_helpMessage.isEmpty()) {
                 OverlayMessage::push(m_helpMessage);
             }
@@ -2760,9 +2782,12 @@ void CaptureWidget::undo()
 
 void CaptureWidget::redo()
 {
+    // invalidateToolObjectsRegion() already queued repaints of the old
+    // objects and setCaptureToolObjects() (via drawToolsData) queues the
+    // new ones, so a blanket update() here only blits the whole desktop
+    // again (P2).
     invalidateToolObjectsRegion();
     m_undoStack.redo();
-    update();
     updateLayersPanel();
 
     restoreCircleCountState();

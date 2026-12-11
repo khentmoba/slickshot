@@ -36,7 +36,9 @@
 #include <QVersionNumber>
 #include <QWheelEvent>
 #include <QWidget>
+#include <functional>
 #include <memory>
+#include <thread>
 
 #include "cli/commandargument.h"
 #include "cli/commandlineparser.h"
@@ -65,6 +67,7 @@
 #include "tools/text/texttool.h"
 #include "tools/text/textwidget.h"
 #include "tools/toolfactory.h"
+#include "utils/abstractlogger.h"
 #include "utils/appupdate.h"
 #include "utils/filenamehandler.h"
 #include "utils/geometryutils.h"
@@ -203,14 +206,18 @@ private slots:
     void testStartupLaunchGetterPureOutsideTestMode();
     void testMonitorPreviewRegionThumbnailMatchesCrop();
     void testConfigBadKeyDoesNotBlockUnrelatedWrites();
-    void testReserveScreenshotPathExclusiveCreate();
     void testSaveToFilesystemOverwriteExistingFile();
+    void testSaveToFilesystemConcurrentClaimsDistinctNames();
+    void testSelectedScreenshotAreaClipsToPixmap();
+    void testCompositeDesktopFailsOnNullMonitor();
+    void testPixelateLargeInsecureSelectionNoCrash();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
     void testSetShortcutDialogCloseEventDoesNotSelfDelete();
     void testScaleThumbnailScalesToPreviewBox();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
+    void testWindowsHdrConvertParallelMatchesSerial();
     void testQtRuntimeDeployedForStandaloneLaunch();
 #endif
 #if !defined(DISABLE_UPDATE_CHECKER)
@@ -1907,6 +1914,63 @@ void SlickShotTests::testWindowsHdrConvertScRgbToSdr()
         }
     }
 }
+
+void SlickShotTests::testWindowsHdrConvertParallelMatchesSerial()
+{
+    // P1: the parallel row-band conversion must produce identical pixels
+    // to the serial reference everywhere, not just in band 0. Compare the
+    // full output against refEncode (same reference as
+    // testWindowsHdrConvertScRgbToSdr) so every band is verified even on
+    // single-core CI where the serial branch runs.
+    auto refEncode = [](float scRgb, double sdrWhiteNits) -> quint8 {
+        const float invScale = static_cast<float>(80.0 / sdrWhiteNits);
+        const float normalized = scRgb * invScale;
+        const float linear = normalized > 0.0f ? qMin(normalized, 1.0f) : 0.0f;
+        const double l =
+          static_cast<double>(static_cast<int>(linear * 65535.0f + 0.5f)) /
+          65535.0;
+        const double v =
+          l <= 0.0031308 ? 12.92 * l : 1.055 * std::pow(l, 1.0 / 2.4) - 0.055;
+        return static_cast<quint8>(qBound(0, qRound(v * 255.0), 255));
+    };
+
+    const int width = 640;
+    const int height = 480;
+    const qsizetype bytesPerLine = static_cast<qsizetype>(width) * 8 + 32;
+    std::vector<uchar> buffer(static_cast<size_t>(bytesPerLine) * height);
+    quint32 state = 0x12345678u;
+    for (int y = 0; y < height; ++y) {
+        auto* row =
+          reinterpret_cast<qfloat16*>(buffer.data() + y * bytesPerLine);
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                const float f =
+                  static_cast<float>(state % 8000) / 1000.0f - 1.0f;
+                row[x * 4 + c] = qfloat16(f);
+            }
+        }
+    }
+    const QImage out = WindowsHdrCapture::convertScRgbToSdr(
+      buffer.data(), bytesPerLine, width, height, 200.0);
+    QCOMPARE(out.size(), QSize(width, height));
+    for (int y = 0; y < height; ++y) {
+        const auto* row =
+          reinterpret_cast<const qfloat16*>(buffer.data() + y * bytesPerLine);
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const float in = static_cast<float>(row[x * 4 + c]);
+                const quint8 expected = refEncode(in, 200.0);
+                const quint8 actual = c == 0   ? qRed(out.pixel(x, y))
+                                      : c == 1 ? qGreen(out.pixel(x, y))
+                                               : qBlue(out.pixel(x, y));
+                QCOMPARE(actual, expected);
+            }
+        }
+    }
+}
 #endif
 
 void SlickShotTests::testTextWidgetShortcutOverrideWordDeletion()
@@ -3489,42 +3553,6 @@ void SlickShotTests::testConfigBadKeyDoesNotBlockUnrelatedWrites()
     QCOMPARE(config.savePath(), QDir::tempPath());
 }
 
-void SlickShotTests::testReserveScreenshotPathExclusiveCreate()
-{
-    QTemporaryDir tempDir;
-    QVERIFY(tempDir.isValid());
-
-    const QString first = tempDir.filePath(QStringLiteral("shot.png"));
-    // Exclusive probe claims a free name and cleans up after itself...
-    QCOMPARE(FileNameHandler::tryReservePath(first),
-             FileNameHandler::ReserveResult::Claimed);
-    QVERIFY(!QFileInfo::exists(first));
-
-    // ...refuses a name a competing same-second capture already took
-    // (Exists, the old check-then-write race overwrote the first capture)...
-    {
-        QFile anchor(first);
-        QVERIFY(anchor.open(QIODevice::WriteOnly));
-        anchor.write("taken");
-        anchor.close();
-    }
-    QCOMPARE(FileNameHandler::tryReservePath(first),
-             FileNameHandler::ReserveResult::Exists);
-
-    // ...and distinguishes a real failure (missing parent dir) from a
-    // collision, with the OS error surfaced (D11).
-    QString probeError;
-    QCOMPARE(
-      FileNameHandler::tryReservePath(
-        tempDir.filePath(QStringLiteral("no_such_dir/shot.png")), &probeError),
-      FileNameHandler::ReserveResult::Failed);
-    QVERIFY(!probeError.isEmpty());
-
-    QFile::remove(first);
-    QCOMPARE(FileNameHandler::tryReservePath(first),
-             FileNameHandler::ReserveResult::Claimed);
-}
-
 void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()
 {
     // Audit D11: saveToFilesystem (the automatic path) must renumber a
@@ -3548,6 +3576,147 @@ void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()
     const QString sibling = tempDir.filePath(QStringLiteral("shot_1.png"));
     QVERIFY(QFileInfo::exists(sibling));
     QVERIFY(QFileInfo(path).size() > 0);
+}
+
+void SlickShotTests::testSaveToFilesystemConcurrentClaimsDistinctNames()
+{
+    // B3: captures racing the same target name must never overwrite
+    // each other. The held-open exclusive-create claim in
+    // saveCaptureAtomically means the loser renumbers instead of
+    // replacing the winner's file.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString path = tempDir.filePath(QStringLiteral("race.png"));
+    constexpr int kThreads = 4;
+    // std::vector<char> (not vector<bool>: packed bits would race), and a
+    // per-thread pixmap (QPixmap is not safe to share across threads).
+    std::vector<char> results(kThreads, 0);
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int i = 0; i < kThreads; ++i) {
+        workers.emplace_back([&, i]() {
+            QPixmap pixmap(32, 32);
+            pixmap.fill(Qt::red);
+            results[static_cast<size_t>(i)] =
+              saveToFilesystem(pixmap, path, QStringLiteral("")) ? 1 : 0;
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    for (char ok : results) {
+        QVERIFY(ok != 0);
+    }
+    // Every racer claimed a distinct name; the original is intact and
+    // the renumbered siblings exist with content. (autoNumerateDuplicate
+    // appends _1 rather than incrementing, so don't assert exact names.)
+    QVERIFY(QFileInfo(path).size() > 0);
+    const QStringList saved =
+      QDir(tempDir.path())
+        .entryList(QStringList{ QStringLiteral("race*.png") }, QDir::Files);
+    QCOMPARE(saved.size(), kThreads);
+    for (const QString& name : saved) {
+        QVERIFY2(QFileInfo(tempDir.filePath(name)).size() > 0,
+                 qPrintable(name));
+    }
+    // No temp leftovers either.
+    const QStringList entries =
+      QDir(tempDir.path())
+        .entryList(QStringList{ QStringLiteral(".slickshot-*.tmp") },
+                   QDir::Files | QDir::Hidden);
+    QVERIFY2(entries.isEmpty(), qPrintable(entries.join(QStringLiteral(","))));
+}
+
+void SlickShotTests::testSelectedScreenshotAreaClipsToPixmap()
+{
+    // B5: fractional-DPR edge selections can extend a device pixel past
+    // the pixmap; selectedScreenshotArea must clip to the pixmap bounds
+    // so the exported size matches the reported geometry.
+    CaptureContext ctx;
+    QPixmap shot(100, 80);
+    shot.fill(Qt::green);
+    shot.setDevicePixelRatio(1.25);
+    ctx.screenshot = shot;
+    ctx.selection = QRect(90, 70, 20, 20); // extends past right/bottom
+    QCOMPARE(ctx.selectedScreenshotArea().size(), QSize(10, 10));
+
+    // Fully outside selection is invalid: null result, not a silent
+    // full-screen export.
+    ctx.selection = QRect(500, 500, 10, 10);
+    QVERIFY(ctx.selectedScreenshotArea().isNull());
+}
+
+void SlickShotTests::testCompositeDesktopFailsOnNullMonitor()
+{
+    // B1: a failed per-monitor grab must fail the whole composite, not
+    // leave a black rectangle that looks like a successful capture.
+    const QList<QRect> rects{ QRect(0, 0, 40, 30), QRect(40, 0, 40, 30) };
+    auto solid = [](const QColor& color) {
+        QPixmap p(40, 30);
+        p.fill(color);
+        return p;
+    };
+    const QPixmap ok =
+      ScreenGrabber::compositeDesktop(rects, [&solid](int index) {
+          return solid(index == 0 ? Qt::red : Qt::blue);
+      });
+    QCOMPARE(ok.size(), QSize(80, 30));
+
+    const QPixmap failed =
+      ScreenGrabber::compositeDesktop(rects, [&solid](int index) {
+          return index == 1 ? QPixmap() : solid(Qt::red);
+      });
+    QVERIFY2(failed.isNull(),
+             "composite with a failed monitor must return null");
+}
+
+void SlickShotTests::testPixelateLargeInsecureSelectionNoCrash()
+{
+    // P4: a >2 MiB insecure pixelate takes the FastTransformation
+    // downscale; it must still paint a real effect over the selection.
+    // The insecure flag comes from config at construction time.
+    ConfigHandler().setInsecurePixelate(true);
+    PixelateTool tool;
+    ConfigHandler().setInsecurePixelate(false);
+
+    // 2200x1200 = 2.64M device pixels, past the 2 MiB gate. Use a
+    // gradient source: pixelating a flat color would (correctly) return
+    // the same color, so the effect must be checked on varying pixels.
+    QImage grad(2200, 1200, QImage::Format_RGB32);
+    for (int y = 0; y < grad.height(); ++y) {
+        QRgb* row = reinterpret_cast<QRgb*>(grad.scanLine(y));
+        for (int x = 0; x < grad.width(); ++x) {
+            row[x] = qRgb(x % 256, y % 256, (x + y) % 256);
+        }
+    }
+    QPixmap shot = QPixmap::fromImage(grad);
+    CaptureContext ctx;
+    ctx.screenshot = shot;
+    ctx.origScreenshot = shot;
+    ctx.mousePos = QPoint(0, 0);
+    ctx.toolSize = 6;
+    tool.drawStart(ctx);
+    tool.drawMove(QPoint(2000, 1100));
+    tool.drawEnd(QPoint(2000, 1100));
+    QPainter painter(&shot);
+    tool.process(painter, shot);
+    painter.end();
+    QVERIFY(!tool.boundingRect().isEmpty());
+    // The effect must actually change pixels inside the selection: the
+    // downscaled-upscaled blocks differ from the source gradient.
+    const QImage img = shot.toImage();
+    QVERIFY(!img.isNull());
+    int changed = 0;
+    for (int y = 100; y < 1000 && changed == 0; y += 97) {
+        for (int x = 100; x < 1900; x += 89) {
+            if (img.pixel(x, y) != grad.pixel(x, y)) {
+                ++changed;
+                break;
+            }
+        }
+    }
+    QVERIFY2(changed > 0, "pixelate effect left every sampled pixel unchanged");
 }
 
 void SlickShotTests::testPathToolThinsDensePointsAndKeepsBounds()

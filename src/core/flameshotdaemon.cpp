@@ -741,7 +741,10 @@ QDBusMessage FlameshotDaemon::call(const QDBusMessage& m)
 {
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
     checkDBusConnection(sessionBus);
-    return sessionBus.call(m);
+    // Bounded wait: a wedged daemon must not hang the caller forever.
+    // Timeout is reported as an ErrorMessage, which callers already fall
+    // back from (copyToClipboard/createPin).
+    return sessionBus.call(m, QDBus::Block, 5000);
 }
 #endif
 
