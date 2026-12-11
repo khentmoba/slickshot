@@ -172,6 +172,27 @@ bool getRegString(HKEY root,
         out = buffer.data();
         return true;
     }
+    // The comment above promises "one retry at the reported required
+    // size": if the value grew between the size query and the fetch,
+    // RegGetValueW fails with ERROR_MORE_DATA and updates `size` to the
+    // required byte count. Retry once at that size instead of returning
+    // a false negative (which made startup auto-configure rewrite a
+    // valid registration).
+    if (status == ERROR_MORE_DATA && size > 0) {
+        buffer.assign(size / sizeof(wchar_t), L'\0');
+        status =
+          RegGetValueW(hKey,
+                       nullptr,
+                       valName,
+                       RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                       nullptr,
+                       buffer.data(),
+                       &size);
+        if (status == ERROR_SUCCESS) {
+            out = buffer.data();
+            return true;
+        }
+    }
     return false;
 }
 

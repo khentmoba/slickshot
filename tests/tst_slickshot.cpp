@@ -194,6 +194,8 @@ private slots:
     void testConfigBadKeyFallsBackOnlyForThatKey();
     void testCaptureToolObjectsAnyNear();
     void testArrowMoveClearsStalePathBounds();
+    void testArrowSizeChangeClearsStalePathBounds();
+    void testDeleteAndUndoTakeDirtyRecompose();
     void testUtilityPanelClearToolWidgetNullsPointer();
     void testTextToolCopyDoesNotFollowSourceWidget();
     void testTextToolCaseOnlyEditIsUndoable();
@@ -2584,6 +2586,27 @@ void SlickShotTests::testStrfparseEdgeCases()
     QCOMPARE(strfparse::format_time_string("screenshot"),
              std::string("screenshot"));
     QCOMPARE(strfparse::format_time_string("%"), std::string("%"));
+    // %% must collapse to a literal % (strftime semantics), alone and
+    // mixed with real specifiers; a lone %% next to a specifier must not
+    // consume or corrupt it.
+    QCOMPARE(strfparse::format_time_string("a%%b"), std::string("a%b"));
+    QCOMPARE(strfparse::format_time_string("%%%%"), std::string("%%"));
+    QCOMPARE(strfparse::format_time_string("%%Y"), std::string("%Y"));
+    QCOMPARE(strfparse::format_time_string("100%%_done"),
+             std::string("100%_done"));
+    {
+        const std::string mixed = strfparse::format_time_string("%%-%Y");
+        QVERIFY(mixed.size() == 6); // "%-" + 4-digit year
+        QCOMPARE(mixed.substr(0, 2), std::string("%-"));
+    }
+    {
+        // Odd run: first %% collapses, the remaining %Y is a real
+        // specifier -- result must be "%" + year, not "%Y" or "%%Y".
+        const std::string odd = strfparse::format_time_string("%%%Y");
+        QVERIFY(odd.size() == 5);
+        QCOMPARE(odd.substr(0, 1), std::string("%"));
+        QVERIFY(odd.substr(1) != "%Y");
+    }
 
     const std::string formatted = strfparse::format_time_string("%Y-%m-%d");
     QCOMPARE(formatted.size(), static_cast<std::size_t>(10));
@@ -3150,6 +3173,124 @@ void SlickShotTests::testArrowMoveClearsStalePathBounds()
     // Same size, translated by the move delta - no stale head unioned in.
     QCOMPARE(after.size(), before.size());
     QCOMPARE(after.topLeft(), before.topLeft() + QPoint(100, 100));
+}
+
+void SlickShotTests::testArrowSizeChangeClearsStalePathBounds()
+{
+    // Regression: onSizeChanged() left the cached arrowhead (built at the
+    // old thickness) in place, so boundingRect() reported the old head's
+    // bounds after a resize -- redrawFromLayer() reads boundingRect()
+    // before recomposing, so repaint/dirty-clip rects were computed from
+    // the stale head and thick heads ghosted/clipped until a full repaint.
+    ArrowTool arrow;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 1;
+    ctx.mousePos = QPoint(100, 100);
+    arrow.drawStart(ctx);
+    arrow.drawMove(QPoint(240, 160));
+    arrow.drawEnd(QPoint(240, 160));
+
+    QPixmap canvas(800, 600);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas);
+        arrow.process(painter, canvas); // fills the arrowhead path cache
+    }
+    const QRect thin = arrow.boundingRect();
+    QVERIFY(thin.isValid());
+
+    // Grow the tool 1 -> 50: the head grows by ~2*thickness per side, so
+    // the bounds must grow well past the thin arrow's.
+    arrow.onSizeChanged(50);
+    const QRect thick = arrow.boundingRect();
+    QVERIFY(thick.isValid());
+    QVERIFY2(thick.width() > thin.width() + 40 &&
+               thick.height() > thin.height() + 40,
+             "bounds did not grow with the resized arrowhead");
+
+    // The reported bounds must match a freshly process()ed head too (the
+    // cached-path fallback and the painted head agree at any thickness).
+    QPixmap canvas2(800, 600);
+    canvas2.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas2);
+        arrow.process(painter, canvas2);
+    }
+    QCOMPARE(arrow.boundingRect(), thick);
+}
+
+void SlickShotTests::testDeleteAndUndoTakeDirtyRecompose()
+{
+    // Perf: deleting a single annotation (and undoing/redoing a commit)
+    // recomposed the entire desktop before. removeToolObject() and
+    // setCaptureToolObjects() now pass the touched padded bounds as the
+    // dirty rect, so the clean-composite gate takes the fast path. The
+    // dirty counter proves the fast path ran (pixels alone cannot: the
+    // full recompose gives the same image). Same offscreen skip as
+    // testDirtyRectRecomposeMatchesFullRecompose: no real grab, no
+    // origScreenshot to recompose against. NOTE: CI runs offscreen, so
+    // this asserts nothing there -- it guards the fast path only on a
+    // real display. The circle-counter renumber case (dirty rect must
+    // also cover every renumbered counter, or the old digit survives in
+    // the composite) has no offscreen harness either; it is covered by
+    // code inspection + the review loop, not by this test.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), true, nullptr);
+    if (!capture.isCaptureValid()) {
+        QSKIP("no fullscreen grab offscreen");
+    }
+    capture.show();
+    QCoreApplication::processEvents();
+    QVERIFY(capture.pixmap().width() >= 600 &&
+            capture.pixmap().height() >= 500);
+
+    auto makeArrow = [](const QPoint& from, const QPoint& to, int size) {
+        auto* arrow = new ArrowTool();
+        CaptureContext ctx;
+        ctx.mousePos = from;
+        ctx.color = Qt::red;
+        ctx.toolSize = size;
+        arrow->drawStart(ctx);
+        arrow->drawMove(to);
+        arrow->drawEnd(to);
+        QPixmap canvas(800, 600);
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        arrow->process(painter, canvas);
+        return arrow;
+    };
+
+    CaptureToolObjects seed;
+    seed.append(makeArrow(QPoint(100, 100), QPoint(240, 160), 4));
+    capture.setCaptureToolObjects(seed);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+
+    // Delete the only arrow: must take the dirty path, not a full recompose.
+    // removeToolObject takes the 1-based panel row (UtilityPanel passes
+    // currentRow); row 1 is the first (only) tool.
+    const int dirtyBeforeDelete = capture.dirtyRecomposeCount();
+    capture.removeToolObject(1);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 0);
+    QCOMPARE(capture.dirtyRecomposeCount(), dirtyBeforeDelete + 1);
+    QVERIFY(!capture.pixmap().isNull());
+
+    // Undo restores the arrow through setCaptureToolObjects: the union of
+    // outgoing (empty) and incoming bounds is the arrow's bounds, which
+    // the gate checks against the bounds recorded by the delete recompose
+    // (undo/redo share the same command path, so this covers redo too).
+    // Drive it through the Ctrl+Z shortcut (CaptureWidget::undo is a
+    // private slot; the suite already drives shortcuts via keyClick).
+    const int dirtyBeforeUndo = capture.dirtyRecomposeCount();
+    QTest::keyClick(&capture, Qt::Key_Z, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.dirtyRecomposeCount(), dirtyBeforeUndo + 1);
+    QVERIFY(!capture.pixmap().isNull());
+
+    capture.close();
 }
 
 void SlickShotTests::testUtilityPanelClearToolWidgetNullsPointer()
@@ -3828,10 +3969,15 @@ void SlickShotTests::testDirtyRectRecomposeMatchesFullRecompose()
         // clip-boundary antialiasing delta (see the note in
         // drawToolsData): recomposing intersecting tools under a clip
         // changes edge blending where strokes straddle the clip, by a
-        // few intensity steps on the seed's edges. Drive the full
+        // few intensity steps on the seed's edges. Drive the reference
         // recompose through the widget itself (setCaptureToolObjects
-        // always takes the full path) and require: exact agreement
-        // OUTSIDE the union of both tools' bounds, and inside it, every
+        // historically always took the full path; since the delete/undo
+        // dirty-rect change it may take the dirty path too, in which
+        // case this compares dirty-vs-dirty -- the pixel gate invariants
+        // still hold, and dirty-vs-full equivalence is covered
+        // separately by testComposeRangeSplitMatchesFull) and require:
+        // exact agreement OUTSIDE the union of both tools' bounds, and
+        // inside it, every
         // differing pixel within a small per-channel tolerance confined
         // to the seed's bounds. A lost seed, stale handle, or wrong clip
         // would produce large or out-of-bounds differences.

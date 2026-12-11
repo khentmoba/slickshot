@@ -33,6 +33,7 @@
 
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #endif
 
@@ -253,13 +254,11 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
         return;
     }
 
+#if defined(USE_KDSINGLEAPPLICATION) &&                                        \
+  (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
-
-    // A QPixmap loses its device pixel ratio when streamed, so send it along.
-#if defined(USE_KDSINGLEAPPLICATION) &&                                        \
-  (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachPin") << capture << geometry
            << capture.devicePixelRatio();
@@ -275,26 +274,16 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
     }
     createLocalPin(capture, geometry);
 #else
-    stream << capture << geometry << capture.devicePixelRatio();
-    QDBusMessage m = createMethodCall(QStringLiteral("attachPin"));
-    m << data;
     // The daemon-side receiver silently drops messages over
-    // kMaxIpcMessageBytes, so an oversize pin must go local here.
-    if (data.size() > kMaxIpcMessageBytes) {
-        qWarning()
-          << "FlameshotDaemon: attachPin message exceeds IPC size limit ("
-          << data.size() << " bytes) - falling back to local pin";
-        createLocalPin(capture, geometry);
-        return;
-    }
-    // Async: a wedged daemon must not freeze the capture destructor for
-    // up to 5 s. The local pin is the fallback on error/timeout — but a
-    // one-shot process exits on captureTaken long before the 2 s timeout,
-    // so the callback alone does not guarantee the pin shows. Create the
-    // pin locally (this process already does for GUI-process pins via
+    // kMaxIpcMessageBytes, and a one-shot process exits on captureTaken
+    // long before an async DBus reply/timeout completes, so the callback
+    // alone does not guarantee the pin shows. Create the pin locally
+    // (this process already does for GUI-process pins via
     // instance()->attachPin, and a local pin keeps the process alive via
-    // hasLocalPins()); the daemon copy is then redundant, so skip the
-    // IPC entirely.
+    // hasLocalPins()); the daemon copy is redundant, so skip the IPC
+    // entirely -- including the previous unconditional QDataStream
+    // serialization of the full pixmap into `data`, which was built and
+    // thrown away on every Linux pin (up to ~132 MB at 4K DPR-2).
     createLocalPin(capture, geometry);
 #endif
 }
@@ -305,12 +294,11 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
         return instance()->attachScreenshotToClipboard(capture);
     }
 
+#if defined(USE_KDSINGLEAPPLICATION) &&                                        \
+  (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
-
-#if defined(USE_KDSINGLEAPPLICATION) &&                                        \
-  (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachScreenshotToClipboard") << capture
            << capture.devicePixelRatio();
@@ -332,37 +320,73 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     // so set it here instead of silently dropping the capture.
     return saveToClipboard(capture);
 #else
-    stream << capture << capture.devicePixelRatio();
-    QDBusMessage m =
-      createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
-
-    m << data;
-    // The daemon-side receiver silently drops messages over
-    // kMaxIpcMessageBytes, so an oversize capture must go local here.
-    if (data.size() > kMaxIpcMessageBytes) {
-        qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
-                      "limit ("
-                   << data.size()
-                   << " bytes) - falling back to local "
-                      "clipboard";
-        return saveToClipboard(capture);
-    }
-    // Async: this runs in the capture-widget destructor (exportCapture),
-    // so the old blocking call froze window teardown / one-shot CLI exit
-    // for up to 5 s on a wedged daemon. The daemon call now completes in
-    // the background and only reports the outcome; a local clipboard
-    // write is the safe immediate answer, so optimistically return its
-    // result. (Where the daemon path was previously honoured, the daemon
-    // still receives the same message.) On failure the immediate local
-    // write has already covered the fallback, so the callback must NOT
-    // write again (that would duplicate the notification/file side
-    // effects of saveToClipboard).
-    callAsync(m, [](bool ok) {
-        if (!ok) {
-            qWarning() << "FlameshotDaemon: attachScreenshotToClipboard "
-                          "failed (local clipboard already set)";
+    // This runs in the capture-widget destructor (exportCapture), so a
+    // blocking DBus call froze window teardown / one-shot CLI exit for up
+    // to 5 s on a wedged daemon: the local write below stays the immediate
+    // answer. It is NOT the whole answer on X11, where the clipboard dies
+    // with this process -- the daemon exists to host it ("the daemon is
+    // necessary in order to ... host the clipboard on X11"). So when a
+    // daemon is registered, also hand it the capture async (the old
+    // shape): it re-sets the clipboard as owner and keeps hosting after
+    // we exit. The registration probe itself is synchronous, so it is
+    // null-guarded and timeout-bounded (interface() timeout; a wedged bus
+    // must not stall teardown again). The QDataStream serialization is
+    // paid only in that case (and skipped for oversize captures the
+    // receiver would drop); with no daemon registered there is no
+    // receiver and nothing to serialize. The callback must not write
+    // again on failure: the local write has already covered the fallback,
+    // and re-writing would duplicate its notification/file side effects.
+    // Direct blocking call with an explicit timeout instead of
+    // QDBusConnectionInterface::isServiceRegistered: interface() returns
+    // the connection-shared singleton, so setTimeout() on it would mutate
+    // every later bus call in the process (systemnotification, portal
+    // probe). Null-guarded: interface() can be null when unconnected.
+    bool daemonRegistered = false;
+    {
+        const QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected() && bus.interface() != nullptr) {
+            const QDBusMessage reply =
+              bus.call(QDBusMessage::createMethodCall(
+                         QStringLiteral("org.freedesktop.DBus"),
+                         QStringLiteral("/org/freedesktop/DBus"),
+                         QStringLiteral("org.freedesktop.DBus"),
+                         QStringLiteral("IsServiceRegistered"))
+                         << QStringLiteral("org.flameshot.Flameshot"),
+                       QDBus::Block,
+                       2000);
+            if (reply.type() == QDBusMessage::ReplyMessage) {
+                daemonRegistered = reply.arguments().value(0).toBool();
+            } else {
+                // Error/timeout degrades to local-only; on X11 that means
+                // the clipboard dies with this process, so say why.
+                qWarning() << "FlameshotDaemon: daemon registration probe "
+                              "failed: "
+                           << reply.errorMessage() << " - local clipboard only";
+            }
         }
-    });
+    }
+    if (daemonRegistered) {
+        QByteArray data;
+        QDataStream stream(&data, QIODevice::WriteOnly);
+        stream.setVersion(kIpcStreamVersion);
+        stream << capture << capture.devicePixelRatio();
+        if (data.size() <= kMaxIpcMessageBytes) {
+            QDBusMessage m =
+              createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
+            m << data;
+            callAsync(m, [](bool ok) {
+                if (!ok) {
+                    qWarning()
+                      << "FlameshotDaemon: attachScreenshotToClipboard "
+                         "failed (local clipboard already set)";
+                }
+            });
+        } else {
+            qWarning() << "FlameshotDaemon: clipboard message exceeds IPC "
+                          "size limit ("
+                       << data.size() << " bytes) - local clipboard only";
+        }
+    }
     return saveToClipboard(capture);
 #endif
 }
@@ -663,12 +687,21 @@ void FlameshotDaemon::editPin(PinWidget& existing)
     });
 }
 
-bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap)
+bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
+                                                  bool remoteReceiver)
 {
     m_hostingClipboard = true;
     QClipboard* clipboard = QApplication::clipboard();
     clipboard->blockSignals(true);
-    const bool ok = saveToClipboard(pixmap);
+    // Tail ownership (notification + save-after-copy file) by caller origin:
+    // - remoteReceiver (DBus QByteArray receiver): the sender already ran
+    //   full saveToClipboard() locally -> write only, or the tail runs
+    //   twice (duplicate notification, renumbered duplicate file).
+    // - instance path / KDSA receiver: this side owns the tail -> full
+    //   saveToClipboard() (the KDSA sender returns after sendMessage
+    //   without running the tail itself).
+    const bool ok = remoteReceiver ? writeCaptureToClipboard(pixmap)
+                                   : saveToClipboard(pixmap);
     clipboard->blockSignals(false);
     return ok;
 }
@@ -718,7 +751,9 @@ void FlameshotDaemon::attachScreenshotToClipboard(const QByteArray& screenshot)
     }
 
     if (stream.status() == QDataStream::Ok && !p.isNull()) {
-        attachScreenshotToClipboard(p);
+        // Remote receiver: the sender already ran saveToClipboard()'s
+        // tail locally before this async handoff, so write only.
+        attachScreenshotToClipboard(p, /*remoteReceiver=*/true);
     }
 }
 

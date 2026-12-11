@@ -245,6 +245,15 @@ void ArrowTool::drawMoveWithAdjustment(const QPoint& p)
     m_arrowPath = QPainterPath();
 }
 
+void ArrowTool::onSizeChanged(int size)
+{
+    AbstractTwoPointTool::onSizeChanged(size);
+    // The cached head was built for the old thickness; clearing it makes
+    // boundingRect() recompute the head (same fallback move() uses) so
+    // repaint/clip rects cannot go stale when a selected arrow is resized.
+    m_arrowPath = QPainterPath();
+}
+
 QWidget* ArrowTool::configurationWidget()
 {
     auto* widget = new QWidget();

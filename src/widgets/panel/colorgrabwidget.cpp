@@ -233,8 +233,14 @@ const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
     // old code called toImage() on the first mouse move, a full GPU->CPU
     // conversion of a multi-4K/DPR-2 desktop on the UI thread. The
     // magnifier already solved this with a windowed copy; mirror it.
+    // Audit: the window was +/-256 px (513x513, ~1 MB) re-copied from the
+    // GPU pixmap on every mouse move that left the cached window. The
+    // largest region ever read out of the cache is updateWidget()'s
+    // preview sourceRect -- WIDTH2/ZOOM2 = 165/15 = 11 px wide -- so a
+    // +/-32 px sampling window (65x65) covers every read with margin
+    // while cutting the per-move copy ~60x.
     const QRect window = QRect(physicalCenter, QSize(1, 1))
-                           .adjusted(-256, -256, 256, 256)
+                           .adjusted(-32, -32, 32, 32)
                            .intersected(m_pixmapPtr->rect());
     // Audit D5: recenter only when the requested window leaves the cached
     // one (like the magnifier). The old offset-equality clause forced a

@@ -493,7 +493,21 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
 
     if (screenNumber < 0) {
         ScreenGrabber grabber;
-        p = grabber.grabEntireDesktop(ok);
+        // Resolve the "-1" sentinel (documented default: screen containing
+        // the cursor, main.cpp) to the cursor screen's index and pass it
+        // as the pre-selected monitor. grabEntireDesktop() without one
+        // drops into the interactive monitor picker whenever
+        // captureActiveMonitor is false (the non-Windows default), so a
+        // scripted `screen -c` without -n blocked in a GUI picker for up
+        // to 60 s on Linux. Reuse the screens list grabEntireDesktop
+        // indexes, so the index matches its own validation. When the
+        // cursor screen cannot be determined, -1 keeps the old behavior
+        // (picker/active-monitor resolution).
+        int cursorMonitor = -1;
+        if (QScreen* cursorScreen = QGuiAppCurrentScreen().currentScreen()) {
+            cursorMonitor = QGuiApplication::screens().indexOf(cursorScreen);
+        }
+        p = grabber.grabEntireDesktop(ok, cursorMonitor);
         if (ok) {
             QScreen* selectedScreen = grabber.getSelectedScreen();
             if (selectedScreen) {
