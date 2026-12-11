@@ -1461,8 +1461,8 @@ void SlickShotTests::testExtractRegionFromOffsetDesktop()
     }
     const QList<QRect> parts{ QRect(190, 0, 10, 300),
                               QRect(200, 100, 10, 200) };
-    const QPixmap crop = GeometryUtils::extractRegionFromDesktopPixmap(
-      desktop, parts);
+    const QPixmap crop =
+      GeometryUtils::extractRegionFromDesktopPixmap(desktop, parts);
     QVERIFY(!crop.isNull());
     QCOMPARE(crop.width(), 20);
     QCOMPARE(crop.height(), 300);
@@ -1474,10 +1474,10 @@ void SlickShotTests::testExtractRegionFromOffsetDesktop()
     QCOMPARE(img.pixel(15, 5), qRgb(0x00, 0x00, 0x00));
     QCOMPARE(img.pixel(15, 150), QColor(Qt::green).rgb());
     // Empty input stays empty.
-    QVERIFY(GeometryUtils::extractRegionFromDesktopPixmap(QPixmap(), parts)
-              .isNull());
-    QVERIFY(GeometryUtils::extractRegionFromDesktopPixmap(desktop, {})
-              .isNull());
+    QVERIFY(
+      GeometryUtils::extractRegionFromDesktopPixmap(QPixmap(), parts).isNull());
+    QVERIFY(
+      GeometryUtils::extractRegionFromDesktopPixmap(desktop, {}).isNull());
 
     // Scaled desktop (single-monitor retag with the real DPR): fragments are
     // device pixels, so painting must happen before the DPR tag is applied.

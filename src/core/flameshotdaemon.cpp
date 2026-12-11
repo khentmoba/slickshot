@@ -72,8 +72,7 @@ std::thread* s_hdrWarmThreadToJoin = nullptr;
 
 void joinHdrWarmThread()
 {
-    if (s_hdrWarmThreadToJoin != nullptr &&
-        s_hdrWarmThreadToJoin->joinable()) {
+    if (s_hdrWarmThreadToJoin != nullptr && s_hdrWarmThreadToJoin->joinable()) {
         s_hdrWarmThreadToJoin->join();
     }
 }
