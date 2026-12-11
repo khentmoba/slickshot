@@ -3,7 +3,7 @@
 
 #include "capturerequest.h"
 
-#include <stdexcept>
+#include <QDebug>
 #include <utility>
 
 CaptureRequest::CaptureRequest(CaptureRequest::CaptureMode mode,
@@ -56,14 +56,20 @@ QRect CaptureRequest::pinWindowGeometry() const
 void CaptureRequest::addTask(CaptureRequest::ExportTask task)
 {
     if (task == SAVE) {
-        throw std::logic_error("SAVE task must be added using addSaveTask");
+        // SAVE needs a path (see addSaveTask). Throwing here would abort
+        // the process if it ever bubbled out of a Qt slot, so log and
+        // ignore instead: a misuse becomes a no-op, not a crash.
+        qWarning() << "CaptureRequest::addTask(SAVE) ignored; "
+                      "use addSaveTask(path)";
+        return;
     }
     m_tasks |= task;
 }
 
 void CaptureRequest::removeTask(ExportTask task)
 {
-    ((int&)m_tasks) &= ~task;
+    m_tasks = static_cast<ExportTask>(static_cast<int>(m_tasks) &
+                                      ~static_cast<int>(task));
 }
 
 void CaptureRequest::addSaveTask(const QString& path)

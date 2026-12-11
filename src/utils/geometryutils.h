@@ -19,6 +19,7 @@ struct RegionMapping
 
 QRect logicalToPixmap(const QRect& rect, qreal dpr);
 QRect pixmapToLogical(const QRect& rect, qreal dpr);
+QSize logicalSize(const QSize& physical, qreal dpr);
 QRect logicalRectForPixmap(const QRect& rect, const QPixmap& pixmap);
 qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
                                  const QRect& desktopLogical);

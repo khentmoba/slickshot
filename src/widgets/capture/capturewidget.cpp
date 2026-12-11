@@ -191,7 +191,8 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         // fractional logical dimensions on 125%/150%/175% displays.
         QSize windowSize = selectedScreen
                              ? selectedScreen->geometry().size()
-                             : pixmap().deviceIndependentSize().toSize();
+                             : GeometryUtils::logicalSize(
+                                 pixmap().size(), pixmap().devicePixelRatio());
         resize(windowSize);
 
         if (selectedScreen != nullptr && windowHandle()) {
@@ -523,9 +524,10 @@ void CaptureWidget::onDisplayGridChanged(bool display)
 
 void CaptureWidget::onGridSizeChanged(int size)
 {
-    // drawGrid() mods and snapToGrid() divides by this value; never let a
-    // programmatic zero reach them (the spinbox range alone is not a guard).
-    m_gridSize = qMax(1, size);
+    // drawGrid() takes integer modulo by m_gridSize and snapToGrid()
+    // divides by it; 0 would crash / produce inf. Clamp at the setter
+    // (the spinbox range alone is not a guard).
+    m_gridSize = qBound(1, size, 1000);
     update();
 }
 
@@ -799,12 +801,13 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
         QRect xybox;
         QFontMetrics fm = painter.fontMetrics();
 
-        QString xy =
-          QString("%1x%2+%3+%4")
-            .arg(QString::number(static_cast<int>(selection.width() * scale)),
-                 QString::number(static_cast<int>(selection.height() * scale)),
-                 QString::number(static_cast<int>(selection.left() * scale)),
-                 QString::number(static_cast<int>(selection.top() * scale)));
+        // Round like logicalToPixmap() does for the exported region, so the
+        // readout matches the pixmap the user actually gets at fractional DPR.
+        QString xy = QString("%1x%2+%3+%4")
+                       .arg(QString::number(qRound(selection.width() * scale)),
+                            QString::number(qRound(selection.height() * scale)),
+                            QString::number(qRound(selection.left() * scale)),
+                            QString::number(qRound(selection.top() * scale)));
 
         xybox = fm.boundingRect(xy);
         // the small numbers here are just margins so the text doesn't
@@ -2325,7 +2328,10 @@ QImage CaptureWidget::renderGridTile(const QPointF& limit,
     const QSize tileSize(static_cast<int>(std::ceil(limit.x())) + 2 * margin,
                          static_cast<int>(std::ceil(limit.y())) + 2 * margin);
 
-    QImage tile((QSizeF(tileSize) * dpr).toSize(),
+    // Round the physical tile size so it covers the whole logical tile at
+    // fractional DPR instead of truncating a device pixel off the edge.
+    QImage tile(QSize(qRound(tileSize.width() * dpr),
+                      qRound(tileSize.height() * dpr)),
                 QImage::Format_ARGB32_Premultiplied);
     tile.setDevicePixelRatio(dpr);
     tile.fill(Qt::transparent);
@@ -2381,6 +2387,9 @@ void CaptureWidget::drawGridDots(QPainter& painter,
 
 void CaptureWidget::drawGrid(QPainter& painter)
 {
+    if (m_gridSize <= 0) {
+        return;
+    }
     const auto scale{ m_context.screenshot.devicePixelRatio() };
     auto topLeft = mapToGlobal(m_context.selection.topLeft() / scale);
     // Audit F13: C++ % is negative for negative coords, snapping the grid
@@ -2552,6 +2561,9 @@ CaptureTool::Type CaptureWidget::activeButtonToolType() const
 
 QPoint CaptureWidget::snapToGrid(const QPoint& point) const
 {
+    if (m_gridSize <= 0) {
+        return point;
+    }
     QPoint snapPoint = mapToGlobal(point);
 
     const int gridSize = qMax(1, m_gridSize);

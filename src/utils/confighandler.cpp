@@ -283,13 +283,19 @@ static QMap<QString, QSharedPointer<KeySequence>> recognizedShortcuts = {
 
 ConfigHandler::ConfigHandler()
 #ifndef USE_PORTABLE_CONFIG
+  // qApp may be null before QApplication exists; fall back to the literal
+  // names set in main() instead of dereferencing it.
   : m_settings(QSettings::IniFormat,
                QSettings::UserScope,
-               qApp != nullptr ? qApp->organizationName() : QStringLiteral(""),
-               qApp != nullptr ? qApp->applicationName() : QStringLiteral(""))
+               qApp != nullptr ? qApp->organizationName()
+                               : QStringLiteral("flameshot"),
+               qApp != nullptr ? qApp->applicationName()
+                               : QStringLiteral("flameshot"))
 #else
-  : m_settings(qApp != nullptr ? qApp->applicationDirPath()
-                               : QStringLiteral("."),
+  // qApp may be null pre-init; applicationDirPath needs it, so fall back to
+  // the current directory's flameshot.ini in that (latent) case.
+  : m_settings(qApp != nullptr ? qApp->applicationDirPath() + "/flameshot.ini"
+                               : QStringLiteral("flameshot.ini"),
                QSettings::IniFormat)
 #endif
 {

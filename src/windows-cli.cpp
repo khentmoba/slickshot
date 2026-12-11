@@ -2,10 +2,32 @@
 // SPDX-FileCopyrightText: 2017-2019 Alejandro Sirgo Rica & Contributors
 
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 #include <windows.h>
+
+namespace {
+
+// Report a Win32 failure without leaking its raw value as the process exit
+// code (values like 2/3/5 collide with application exit-code semantics for
+// shell callers). The Win32 error goes to stderr; the exit code is 1.
+int failWithWin32Error(DWORD err)
+{
+    std::ostringstream oss;
+    oss << "slickshot: Windows error " << err << std::endl;
+    std::string msg = oss.str();
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE),
+              msg.data(),
+              static_cast<DWORD>(msg.size()),
+              &written,
+              NULL);
+    return 1;
+}
+
+} // namespace
 
 static void writeAll(HANDLE handle, const char* data, DWORD size)
 {
@@ -111,14 +133,14 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
         std::vector<wchar_t> buffer(capacity);
         DWORD len = GetModuleFileNameW(NULL, buffer.data(), capacity);
         if (len == 0) {
-            return static_cast<int>(GetLastError());
+            return failWithWin32Error(GetLastError());
         }
         if (len < capacity) {
             pathstring.assign(buffer.data(), len);
             break;
         }
         if (capacity >= 32768) {
-            return static_cast<int>(ERROR_BUFFER_OVERFLOW);
+            return failWithWin32Error(ERROR_BUFFER_OVERFLOW);
         }
         // Truncated: retry with a larger buffer. GetModuleFileNameW sets
         // ERROR_INSUFFICIENT_BUFFER when the buffer is too small.
@@ -149,7 +171,7 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
         if (!CreatePipe(&outRead, &outWrite, &sa, 0)) {
-            return static_cast<int>(GetLastError());
+            return failWithWin32Error(GetLastError());
         }
         SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
 
@@ -157,7 +179,7 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
             const DWORD err = GetLastError();
             CloseHandle(outRead);
             CloseHandle(outWrite);
-            return static_cast<int>(err);
+            return failWithWin32Error(err);
         }
         SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
 
@@ -197,7 +219,7 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
         if (errRead) {
             CloseHandle(errRead);
         }
-        return static_cast<int>(err);
+        return failWithWin32Error(err);
     }
 
     int exitCode = 0;
@@ -225,7 +247,14 @@ int CallFlameshot(int argc, wchar_t* argv[], bool wait)
         if (GetExitCodeProcess(pi.hProcess, &code)) {
             exitCode = static_cast<int>(code);
         } else {
-            exitCode = static_cast<int>(GetLastError());
+            // The child's exit code is unknown; don't leak the raw Win32
+            // error as our exit code — report it on stderr and return 1.
+            // Close the process handles first so this path doesn't leak
+            // them on the way out.
+            const DWORD err = GetLastError();
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return failWithWin32Error(err);
         }
     } else {
         // Not waiting: Exit code can't be known

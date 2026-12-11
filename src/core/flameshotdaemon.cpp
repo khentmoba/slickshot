@@ -3,6 +3,7 @@
 #include "tools/pin/pinwidget.h"
 #include "utils/abstractlogger.h"
 #include "utils/confighandler.h"
+#include "utils/geometryutils.h"
 #include "utils/globalvalues.h"
 #include "utils/screenshotsaver.h"
 #include "widgets/capture/capturewidget.h"
@@ -51,6 +52,7 @@
 #ifdef Q_OS_WIN
 #include "core/globalshortcutfilter.h"
 #include "utils/launcherutils.h"
+#include "utils/windowshdrcapture.h"
 #endif
 
 namespace {
@@ -82,7 +84,9 @@ bool readPin(QDataStream& stream, QPixmap& pixmap, QRect& geometry)
     }
     if (!geometry.isValid() || geometry.width() <= 0 ||
         geometry.height() <= 0) {
-        geometry = QRect(QPoint(0, 0), pixmap.deviceIndependentSize().toSize());
+        geometry = QRect(
+          QPoint(0, 0),
+          GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio()));
     }
     return true;
 }
@@ -153,6 +157,15 @@ FlameshotDaemon::FlameshotDaemon()
           launcherutils::openWithTempDir());
         // Same for updater temp installers whose script died mid-update.
         AppUpdateInstaller::cleanupStaleUpdateTempDirs();
+    });
+    // Pre-warm the HDR desktop duplication so the first capture doesn't
+    // pay its up-to-500 ms frame wait on the hotkey path (the CaptureWidget
+    // ctor grabs synchronously). Doing it once at idle moves that cost off
+    // activation; later captures reuse the duplication with a 0 ms timeout.
+    QTimer::singleShot(5000, this, []() {
+        if (QScreen* primary = QGuiApplication::primaryScreen()) {
+            (void)WindowsHdrCapture::grabScreen(primary);
+        }
     });
 #endif
 

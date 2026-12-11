@@ -53,8 +53,13 @@ ScreenGrabber::ScreenGrabber(QObject* parent)
 {
     // Increase image allocation limit for large screenshots
     // (multi-monitor/high-DPI) Default is 128MB, set to 1GB to handle 4K+
-    // multi-monitor setups
-    QImageReader::setAllocationLimit(1024);
+    // multi-monitor setups. This is global Qt state, so bump it once per
+    // process instead of on every construction.
+    static const bool allocationLimitBumped = [] {
+        QImageReader::setAllocationLimit(1024);
+        return true;
+    }();
+    Q_UNUSED(allocationLimitBumped)
 }
 
 ScreenGrabber::PortalStatus ScreenGrabber::freeDesktopPortal(
@@ -370,9 +375,10 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
     // secondary monitors - same bug grabScreen() already documents.
     screenshot = currentScreen->grabWindow(wid);
     ok = !screenshot.isNull();
-    if (ok) {
-        screenshot.setDevicePixelRatio(currentScreen->devicePixelRatio());
+    if (!ok) {
+        return QPixmap();
     }
+    screenshot.setDevicePixelRatio(currentScreen->devicePixelRatio());
     return screenshot;
 
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
@@ -1218,6 +1224,14 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
 #endif
         if (screenPixmap.isNull()) {
             screenPixmap = screen->grabWindow(wid);
+        }
+        if (screenPixmap.isNull()) {
+            // A black rectangle here would masquerade as a successful
+            // full-desktop capture. Fail the whole grab instead; callers
+            // already treat a null return as failure.
+            AbstractLogger::error()
+              << tr("Unable to capture monitor %1").arg(screen->name());
+            return QPixmap();
         }
         screenPixmap.setDevicePixelRatio(1.0);
         screenPixmaps.append(screenPixmap);

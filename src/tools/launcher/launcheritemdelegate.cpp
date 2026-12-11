@@ -30,8 +30,25 @@ void LauncherItemDelegate::paint(QPainter* painter,
     const int halfWidth = rect.width() / 2;
     const int halfHeight = rect.height() / 2;
     QSize size(iconSide, iconSide);
-    QPixmap pixIcon = icon.pixmap(size).scaled(
-      size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // Cache the smoothly-scaled pixmap: paint() runs per item per repaint,
+    // and re-scaling the source icon every time is wasted CPU. The icon's
+    // cache key changes when the underlying image changes. The pixmap is
+    // rendered at the painter's device pixel ratio so HiDPI stays sharp.
+    const qreal devicePixelRatio = painter->device()->devicePixelRatioF();
+    const quint64 cacheKey =
+      (static_cast<quint64>(icon.cacheKey()) << 32) ^
+      (static_cast<quint64>(qRound(size.width() * devicePixelRatio)) << 16) ^
+      static_cast<quint64>(qRound(size.height() * devicePixelRatio));
+    if (!m_iconCache.contains(cacheKey)) {
+        QPixmap scaled =
+          icon.pixmap(size, devicePixelRatio)
+            .scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (!scaled.isNull()) {
+            scaled.setDevicePixelRatio(devicePixelRatio);
+        }
+        m_iconCache.insert(cacheKey, scaled);
+    }
+    const QPixmap pixIcon = m_iconCache.value(cacheKey);
     painter->drawPixmap(rect.x() + (halfWidth - halfIcon),
                         rect.y() + (halfHeight / 2 - halfIcon),
                         iconSide,

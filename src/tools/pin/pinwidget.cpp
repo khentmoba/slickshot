@@ -5,6 +5,7 @@
 #include "core/flameshotdaemon.h"
 #include "core/qguiappcurrentscreen.h"
 #include "utils/confighandler.h"
+#include "utils/geometryutils.h"
 #include "utils/globalvalues.h"
 #include "utils/screenshotsaver.h"
 #include <QPointer>
@@ -36,7 +37,8 @@ PinWidget::PinWidget(const QPixmap& pixmap,
   : QWidget(parent)
   , m_originalPixmap(pixmap)
   , m_pixmap(pixmap)
-  , m_displaySize(pixmap.deviceIndependentSize().toSize())
+  , m_displaySize(
+      GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio()))
   , m_layout(new QVBoxLayout(this))
   , m_label(new QLabel())
   , m_shadowEffect(new QGraphicsDropShadowEffect(this))
@@ -83,7 +85,8 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     QRect pinGeometry = geometry;
     if (!pinGeometry.isValid() || pinGeometry.width() <= 0 ||
         pinGeometry.height() <= 0) {
-        const QSize logical = pixmap.deviceIndependentSize().toSize();
+        const QSize logical =
+          GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio());
         QScreen* screen = QGuiAppCurrentScreen().currentScreen();
         const QPoint cursorScreenOrigin =
           screen ? screen->geometry().topLeft() : QPoint(0, 0);
@@ -163,7 +166,15 @@ bool PinWidget::scrollEvent(QWheelEvent* event)
     // ScrollEnd is currently supported only on Mac OSX
     if (phase == Qt::ScrollPhase::ScrollEnd) {
 #else
-    else {
+    // Non-macOS: fold the accumulated step into scaleFactor only when a
+    // genuine scroll-end signal arrives. Continuous phases
+    // (ScrollUpdate, and NoScrollPhase on Windows/Unix where wheel events
+    // carry no phase) already took the first branch above and must not
+    // fold here — folding on every such event would compound the step on
+    // each wheel tick. Zoom still appears meanwhile because updatePixmap()
+    // multiplies step x scaleFactor.
+    else if (phase == Qt::ScrollPhase::ScrollEnd ||
+             phase == Qt::ScrollPhase::ScrollBegin) {
 #endif
         m_scaleFactor *= m_currentStepScaleFactor;
         m_currentStepScaleFactor = 1.0;
@@ -317,7 +328,7 @@ void PinWidget::updatePixmap()
     m_currentStepScaleFactor = 1.0;
     m_expanding = false;
     const QSize logicalSize =
-      (QSizeF(scaledSize) / m_pixmap.devicePixelRatio()).toSize();
+      GeometryUtils::logicalSize(scaledSize, m_pixmap.devicePixelRatio());
     m_displaySize =
       QSize(qMax(1, logicalSize.width()), qMax(1, logicalSize.height()));
     renderPixmap(Qt::FastTransformation);

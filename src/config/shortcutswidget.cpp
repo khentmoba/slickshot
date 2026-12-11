@@ -312,8 +312,16 @@ void ShortcutsWidget::initReplaceSnippingToolCheckbox()
                         m_replaceSnippingToolCheckbox->setChecked(false);
                     }
                 } else {
-                    SnippingToolManager::restoreSnippingTool();
-                    ConfigHandler().setReplaceSnippingTool(false);
+                    if (SnippingToolManager::restoreSnippingTool()) {
+                        ConfigHandler().setReplaceSnippingTool(false);
+                    } else {
+                        QMessageBox::warning(
+                          this,
+                          tr("SlickShot"),
+                          tr("Unable to update registry settings to restore "
+                             "Snipping Tool."));
+                        m_replaceSnippingToolCheckbox->setChecked(true);
+                    }
                 }
                 populateInfoTable();
             });

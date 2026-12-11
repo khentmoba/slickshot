@@ -35,6 +35,7 @@ bool SnippingToolManager::commandMatchesAppPath(const QString& command,
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -145,17 +146,30 @@ bool getRegString(HKEY root,
     }
 
     const wchar_t* valName = valueName.empty() ? nullptr : valueName.c_str();
-    wchar_t buffer[1024] = { 0 };
-    DWORD size = sizeof(buffer);
+    // Size the buffer from the value's actual length (with one retry at
+    // the reported required size) instead of a fixed 1024-wchar cap, so a
+    // longer command is not misread as "not registered".
+    DWORD size = 0;
     status = RegGetValueW(hKey,
                           nullptr,
                           valName,
                           RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
                           nullptr,
-                          buffer,
+                          nullptr,
+                          &size);
+    if (status != ERROR_SUCCESS || size == 0) {
+        return false;
+    }
+    std::vector<wchar_t> buffer(size / sizeof(wchar_t));
+    status = RegGetValueW(hKey,
+                          nullptr,
+                          valName,
+                          RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                          nullptr,
+                          buffer.data(),
                           &size);
     if (status == ERROR_SUCCESS) {
-        out = buffer;
+        out = buffer.data();
         return true;
     }
     return false;
@@ -186,20 +200,25 @@ bool getRegDword(HKEY root,
     return false;
 }
 
-void deleteRegTree(HKEY root, const std::wstring& subKey)
+// Both delete helpers report success, treating ERROR_FILE_NOT_FOUND as
+// success (the value/key being gone is the desired end state).
+bool deleteRegTree(HKEY root, const std::wstring& subKey)
 {
-    RegDeleteTreeW(root, subKey.c_str());
+    const LSTATUS status = RegDeleteTreeW(root, subKey.c_str());
+    return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
 }
 
-void deleteRegValue(HKEY root,
+bool deleteRegValue(HKEY root,
                     const std::wstring& subKey,
                     const std::wstring& valueName)
 {
     ScopedHKey hKey;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, hKey.get()) ==
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, hKey.get()) !=
         ERROR_SUCCESS) {
-        RegDeleteValueW(hKey, valueName.c_str());
+        return false;
     }
+    const LSTATUS status = RegDeleteValueW(hKey, valueName.c_str());
+    return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
 }
 
 std::wstring currentAppPath()
@@ -237,10 +256,9 @@ bool SnippingToolManager::disablePrintScreenHijack(bool disable)
                            L"PrintScreenKeyForSnippingEnabled",
                            0);
     } else {
-        deleteRegValue(HKEY_CURRENT_USER,
-                       L"Control Panel\\Keyboard",
-                       L"PrintScreenKeyForSnippingEnabled");
-        return true;
+        return deleteRegValue(HKEY_CURRENT_USER,
+                              L"Control Panel\\Keyboard",
+                              L"PrintScreenKeyForSnippingEnabled");
     }
 }
 
@@ -315,13 +333,16 @@ bool SnippingToolManager::registerMsScreenclip(bool reg)
 
         return ok;
     } else {
-        deleteRegTree(HKEY_CURRENT_USER, L"Software\\Classes\\ms-screenclip");
-        deleteRegTree(HKEY_CURRENT_USER,
-                      L"Software\\Classes\\SlickShot.ms-screenclip");
-        deleteRegTree(HKEY_CURRENT_USER, L"Software\\SlickShot");
-        deleteRegValue(
-          HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"SlickShot");
-        return true;
+        bool ok = true;
+        ok &= deleteRegTree(HKEY_CURRENT_USER,
+                            L"Software\\Classes\\ms-screenclip");
+        ok &= deleteRegTree(HKEY_CURRENT_USER,
+                            L"Software\\Classes\\SlickShot.ms-screenclip");
+        ok &= deleteRegTree(HKEY_CURRENT_USER, L"Software\\SlickShot");
+        ok &= deleteRegValue(HKEY_CURRENT_USER,
+                             L"Software\\RegisteredApplications",
+                             L"SlickShot");
+        return ok;
     }
 }
 
@@ -386,13 +407,15 @@ bool SnippingToolManager::registerAppPaths(bool reg)
 
         return ok;
     } else {
-        deleteRegTree(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                      L"Paths\\SnippingTool.exe");
-        deleteRegTree(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                      L"Paths\\ScreenClippingHost.exe");
-        return true;
+        bool ok = true;
+        ok &= deleteRegTree(HKEY_CURRENT_USER,
+                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                            L"Paths\\SnippingTool.exe");
+        ok &=
+          deleteRegTree(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\ScreenClippingHost.exe");
+        return ok;
     }
 }
 
@@ -413,10 +436,11 @@ bool SnippingToolManager::replaceSnippingTool()
 
 bool SnippingToolManager::restoreSnippingTool()
 {
-    disablePrintScreenHijack(false);
-    registerMsScreenclip(false);
-    registerAppPaths(false);
-    return true;
+    bool ok = true;
+    ok &= disablePrintScreenHijack(false);
+    ok &= registerMsScreenclip(false);
+    ok &= registerAppPaths(false);
+    return ok;
 }
 
 void SnippingToolManager::autoConfigureOnStartup()

@@ -44,6 +44,7 @@
 #include "config/configwindow.h"
 #include "config/generalconf.h"
 #include "config/shortcutswidget.h"
+#include "core/capturerequest.h"
 #include "core/flameshot.h"
 #include "core/flameshotdaemon.h"
 #include "core/qguiappcurrentscreen.h"
@@ -120,6 +121,11 @@ private slots:
     void testMultiMonitorPhysicalRects();
     void testRegionMappingUsesScreenOriginAndDpr();
     void testLogicalToPixmapFractionalDpr();
+    void testLogicalSizeRoundsFractionalDpr();
+    void testPixmapToLogicalRoundTrip();
+    void testGridSizeZeroIsClamped();
+    void testHistoryUnpackKeepsDashedFileName();
+    void testAddTaskSaveIsIgnored();
     void testCreatePinFallsBackToLocalWidget();
     void testCaptureToolButtonCheckableState();
     void testButtonHandlerMultiRowHitTesting();
@@ -926,6 +932,107 @@ void SlickShotTests::testLogicalToPixmapFractionalDpr()
              QRect(177, 88, 175, 140));
     QVERIFY(GeometryUtils::logicalToPixmap(QRect(), 1.25).isNull());
     QVERIFY(GeometryUtils::logicalToPixmap(QRect(0, 0, 10, 10), 0).isNull());
+}
+
+// Physical -> logical sizes must round, not truncate (QSizeF::toSize()
+// drops up to a logical pixel at 125%/150%/175% — the M2 audit finding).
+void SlickShotTests::testLogicalSizeRoundsFractionalDpr()
+{
+    // Exact integers stay exact at 1.5.
+    QCOMPARE(GeometryUtils::logicalSize(QSize(300, 150), 1.5), QSize(200, 100));
+    // 2127 / 1.25 = 1701.6 -> 1702 (toSize() would give 1701);
+    // 1197 / 1.25 = 957.6 -> 958.
+    QCOMPARE(GeometryUtils::logicalSize(QSize(2127, 1197), 1.25),
+             QSize(1702, 958));
+    // 1771 / 1.75 = 1012.0 stays; 996 / 1.75 = 569.14 -> 569.
+    QCOMPARE(GeometryUtils::logicalSize(QSize(1771, 996), 1.75),
+             QSize(1012, 569));
+    // 101 logical px at 1.25 exported as 126 device px must come back as
+    // 101 logical (126 / 1.25 = 100.8 -> 101), not 100.
+    QCOMPARE(GeometryUtils::logicalSize(QSize(126, 100), 1.25), QSize(101, 80));
+    QVERIFY(GeometryUtils::logicalSize(QSize(), 1.25).isEmpty());
+    QVERIFY(GeometryUtils::logicalSize(QSize(10, 10), 0).isEmpty());
+    QVERIFY(GeometryUtils::logicalSize(QSize(10, 10), -1.0).isEmpty());
+}
+
+// pixmapToLogical must use the same round-not-grow convention as
+// logicalToPixmap so a round trip does not inflate the rect.
+void SlickShotTests::testPixmapToLogicalRoundTrip()
+{
+    const QRect logical(101, 50, 100, 80);
+    const QRect physical = GeometryUtils::logicalToPixmap(logical, 1.25);
+    QCOMPARE(physical, QRect(126, 63, 125, 100));
+    QCOMPARE(GeometryUtils::pixmapToLogical(physical, 1.25), logical);
+}
+
+// gridSize == 0 must not reach the modulo/division sites in drawGrid() /
+// snapToGrid() (M1 audit finding: integer division by zero crash).
+void SlickShotTests::testGridSizeZeroIsClamped()
+{
+    CaptureWidget* cw = nullptr;
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+        if (auto* found = qobject_cast<CaptureWidget*>(w)) {
+            cw = found;
+            break;
+        }
+    }
+    if (!cw) {
+        QSKIP("No CaptureWidget available in this test run");
+    }
+    // Must not crash, and must not divide by zero internally. The slot is
+    // private, so invoke it through the meta-object (as the side panel
+    // signal would).
+    QVERIFY(QMetaObject::invokeMethod(
+      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 0)));
+    QVERIFY(QMetaObject::invokeMethod(
+      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, -5)));
+    QVERIFY(QMetaObject::invokeMethod(
+      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 10)));
+}
+
+// A '-' inside the file portion must survive unpacking (path segment of
+// the packed name is type-token-file; only the first two dashes split).
+void SlickShotTests::testHistoryUnpackKeepsDashedFileName()
+{
+    History history;
+
+    // unpackFileName returns a reference to shared member state, so copy
+    // each result before the next call overwrites it.
+    const HistoryFileName withToken =
+      history.unpackFileName(QStringLiteral("imgur-tok123-my-shot-01.png"));
+    QCOMPARE(withToken.type, QStringLiteral("imgur"));
+    QCOMPARE(withToken.token, QStringLiteral("tok123"));
+    QCOMPARE(withToken.file, QStringLiteral("my-shot-01.png"));
+
+    // Two-field packed name (type-file, no token): the file keeps its dash.
+    const HistoryFileName noToken =
+      history.unpackFileName(QStringLiteral("imgur-myshot.png"));
+    QCOMPARE(noToken.type, QStringLiteral("imgur"));
+    QCOMPARE(noToken.token, QString());
+    QCOMPARE(noToken.file, QStringLiteral("myshot.png"));
+
+    const HistoryFileName plain =
+      history.unpackFileName(QStringLiteral("plain.png"));
+    QCOMPARE(plain.type, QString());
+    QCOMPARE(plain.file, QStringLiteral("plain.png"));
+}
+
+// addTask(SAVE) is a programmer error (SAVE needs a path); it must be a
+// logged no-op, not a thrown exception that terminates the process (M7).
+void SlickShotTests::testAddTaskSaveIsIgnored()
+{
+    CaptureRequest req(CaptureRequest::SCREEN_MODE);
+    req.addTask(CaptureRequest::SAVE);
+    QVERIFY(!(req.tasks() & CaptureRequest::SAVE));
+
+    req.addTask(CaptureRequest::COPY);
+    QVERIFY(req.tasks() & CaptureRequest::COPY);
+
+    req.removeTask(CaptureRequest::COPY);
+    QVERIFY(!(req.tasks() & CaptureRequest::COPY));
+
+    req.addSaveTask(QStringLiteral("/tmp/x.png"));
+    QVERIFY(req.tasks() & CaptureRequest::SAVE);
 }
 
 void SlickShotTests::testCreatePinFallsBackToLocalWidget()

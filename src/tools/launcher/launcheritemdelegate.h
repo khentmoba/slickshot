@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <QHash>
+#include <QPixmap>
 #include <QStyledItemDelegate>
 
 class LauncherItemDelegate : public QStyledItemDelegate
@@ -17,4 +19,9 @@ public:
 
     QSize sizeHint(const QStyleOptionViewItem& option,
                    const QModelIndex& index) const override;
+
+private:
+    // Smoothly-scaled icon pixmaps keyed by (icon cache key, size, DPR).
+    // mutable because paint() is const but populating the cache is its job.
+    mutable QHash<quint64, QPixmap> m_iconCache;
 };

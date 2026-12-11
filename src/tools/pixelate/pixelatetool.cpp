@@ -134,8 +134,8 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     if (pixelRatio <= 0.0 || pixmap.isNull()) {
         return;
     }
-    const QRect logicalBounds(QPoint(0, 0),
-                              (QSizeF(pixmap.size()) / pixelRatio).toSize());
+    const QRect logicalBounds(
+      QPoint(0, 0), GeometryUtils::logicalSize(pixmap.size(), pixelRatio));
     QRect selection = boundingRect().intersected(logicalBounds);
     if (selection.isEmpty()) {
         return;
@@ -148,9 +148,14 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     }
 
     // The effect is deterministic for these inputs. Reuse the cached image
-    // across paints (and mouse-move driven repaints) until one of them changes.
+    // across paints (and mouse-move driven repaints) until one of them
+    // changes. pixmap.cacheKey() is deliberately NOT part of the key:
+    // composeRange paints tools into the very pixmap passed here, advancing
+    // its cacheKey on every pass, so including it would make the cache miss
+    // exactly where it matters (undo/redo/commit). invalidateCache()
+    // (called on move/resize) drops entries when the screenshot changes.
     const EffectKey key{
-        selection, size(), useInsecurePixelate, fastPreview, pixmap.cacheKey()
+        selection, size(), useInsecurePixelate, fastPreview, 0
     };
     if (!m_effectValid || !(m_effectKey == key)) {
         m_cachedEffect = computeEffect(pixmap,
@@ -188,8 +193,10 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
 
     if (useInsecurePixelate) {
         if (size() <= 1) {
-            const QSize physicalSize =
-              (QSizeF(selection.size()) * pixelRatio).toSize();
+            // Round, don't truncate: selectionScaled (from
+            // logicalToPixmap) already rounds, and an off-by-one here
+            // would shrink the blur image by a device pixel.
+            const QSize physicalSize(selectionScaled.size());
             QImage effect(physicalSize, QImage::Format_ARGB32_Premultiplied);
             effect.setDevicePixelRatio(pixelRatio);
             effect.fill(Qt::transparent);

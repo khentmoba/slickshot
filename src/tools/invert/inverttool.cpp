@@ -3,6 +3,8 @@
 
 #include "inverttool.h"
 
+#include "utils/geometryutils.h"
+
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
@@ -97,14 +99,20 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     Q_UNUSED(pixmap)
     const qreal pixelRatio =
       pixmap.devicePixelRatio() > 0 ? pixmap.devicePixelRatio() : 1.0;
-    const QRect logicalBounds(QPoint(0, 0),
-                              (QSizeF(pixmap.size()) / pixelRatio).toSize());
+    const QRect logicalBounds(
+      QPoint(0, 0), GeometryUtils::logicalSize(pixmap.size(), pixelRatio));
     const QRect selection = boundingRect().intersected(logicalBounds);
     if (selection.isEmpty()) {
         return;
     }
 
-    const EffectKey key{ selection, pixmap.cacheKey(), pixelRatio };
+    // During composeRange the tools paint INTO this pixmap, advancing its
+    // cacheKey on every pass, so a key that includes it never hits there
+    // and the inverted fringe is recomputed on every undo/redo/commit.
+    // The selection + ratio are the stable inputs during a compose;
+    // invalidateCache() (called on move/resize) drops stale entries when
+    // the underlying screenshot itself changes.
+    const EffectKey key{ selection, 0, pixelRatio };
     if (!m_effectValid || !(m_effectKey == key)) {
         const QRect selectionScaled =
           QRect(qRound(selection.x() * pixelRatio),
