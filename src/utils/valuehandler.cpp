@@ -622,29 +622,34 @@ QVariant Region::process(const QVariant& val)
     }
 
     static const QRegularExpression regex(
-      "(-?\\d+)"      // number (any sign)
-      "[x,\\.\\s]"    // separator ('x', ',', '.', or whitespace)
-      "(-?\\d+)"      // number (any sign)
-      "[\\+,\\.\\s]*" // separator ('+',',', '.', or whitespace)
-      "(-?\\d+)"      // number (non-negative)
-      "[\\+,\\.\\s]*" // separator ('+', ',', '.', or whitespace)
-      "(-?\\d+)"      // number (non-negative)
+      "^(-?\\d+)"      // width (any sign; rejected below if negative)
+      "[x,\\.\\s]"     // separator ('x', ',', '.', or whitespace)
+      "(-?\\d+)"       // height (any sign; rejected below if negative)
+      "[\\+,\\.\\s]*"  // separator ('+',',', '.', or whitespace)
+      "(-?\\d+)"       // x (may be negative on multi-monitor desktops)
+      "[\\+,\\.\\s]*"  // separator ('+', ',', '.', or whitespace)
+      "(-?\\d+)$"      // y (may be negative)
     );
 
-    if (!regex.match(str).hasMatch()) {
+    const QRegularExpressionMatch match = regex.match(str);
+    if (!match.hasMatch()) {
         return {};
     }
 
     int w, h, x, y;
     bool w_ok, h_ok, x_ok, y_ok;
-    w = regex.match(str).captured(1).toInt(&w_ok);
-    h = regex.match(str).captured(2).toInt(&h_ok);
-    x = regex.match(str).captured(3).toInt(&x_ok);
-    y = regex.match(str).captured(4).toInt(&y_ok);
+    w = match.captured(1).toInt(&w_ok);
+    h = match.captured(2).toInt(&h_ok);
+    x = match.captured(3).toInt(&x_ok);
+    y = match.captured(4).toInt(&y_ok);
 
     if (!(w_ok && h_ok && x_ok && y_ok)) {
         return {};
     }
+    // Audit F11: negative w/h were silently flipped by normalized().
+    if (w < 0 || h < 0) {
+        return {};
+    }
 
-    return QRect(x, y, w, h).normalized();
+    return QRect(x, y, w, h);
 }

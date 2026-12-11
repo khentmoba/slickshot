@@ -63,6 +63,7 @@
 #include "utils/appupdate.h"
 #include "utils/filenamehandler.h"
 #include "utils/geometryutils.h"
+#include "utils/globalvalues.h"
 #include "utils/history.h"
 #include "utils/launcherutils.h"
 #include "utils/screengrabber.h"
@@ -183,6 +184,14 @@ private slots:
     void testCommandLineEmptyEqualsValueDoesNotConsumeNext();
     void testTextPlacementInstallsLiveConfigWidget();
     void testLayerSwitchFastPathRestoresHandles();
+    void testCommandLineDuplicateOptionLastWins();
+    void testCommandLineSpaceValueDoesNotSwallowFlag();
+    void testRegionRejectsJunkWrappedAndNegativeSize();
+    void testVersionNumberStripsOnlyLeadingV();
+    void testPinWidgetEmptyGeometryFallsBackToPixmapSize();
+    void testGridOriginFloorModForNegativeCoordinates();
+    void testStartupLaunchGetterPureOutsideTestMode();
+    void testMonitorPreviewRegionThumbnailMatchesCrop();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testQtRuntimeDeployedForStandaloneLaunch();
@@ -3119,6 +3128,178 @@ void SlickShotTests::testLayerSwitchFastPathRestoresHandles()
     QVERIFY(borderWhite(reselectedFirst, firstRect) > 0);
 
     capture.close();
+}
+
+void SlickShotTests::testCommandLineDuplicateOptionLastWins()
+{
+    // Audit F4: value() returned the first occurrence, so "--delay 0
+    // --delay 5000" silently used 0. Last occurrence must win.
+    CommandLineParser parser;
+    CommandArgument gui(QStringLiteral("gui"), QStringLiteral("gui"));
+    CommandOption delayOption(
+      QStringList{ QStringLiteral("d"), QStringLiteral("delay") },
+      QStringLiteral("delay"),
+      QStringLiteral("milliseconds"));
+    parser.AddArgument(gui);
+    parser.AddOptions({ delayOption }, gui);
+
+    const QStringList args = { QStringLiteral("flameshot"),
+                               QStringLiteral("gui"),
+                               QStringLiteral("--delay"),
+                               QStringLiteral("0"),
+                               QStringLiteral("--delay"),
+                               QStringLiteral("5000") };
+    QVERIFY(parser.parse(args));
+    QCOMPARE(parser.value(delayOption), QStringLiteral("5000"));
+}
+
+void SlickShotTests::testCommandLineSpaceValueDoesNotSwallowFlag()
+{
+    // Audit F5: without '=', the next token was consumed as the value even
+    // when it was another flag: "gui --path --clipboard" saved to a file
+    // literally named "--clipboard".
+    CommandLineParser parser;
+    CommandArgument gui(QStringLiteral("gui"), QStringLiteral("gui"));
+    CommandOption pathOption(
+      QStringList{ QStringLiteral("p"), QStringLiteral("path") },
+      QStringLiteral("path"),
+      QStringLiteral("path"));
+    CommandOption clipboardOption(
+      QStringList{ QStringLiteral("c"), QStringLiteral("clipboard") },
+      QStringLiteral("clipboard"));
+    parser.AddArgument(gui);
+    parser.AddOptions({ pathOption, clipboardOption }, gui);
+
+    const QStringList args = { QStringLiteral("flameshot"),
+                               QStringLiteral("gui"),
+                               QStringLiteral("--path"),
+                               QStringLiteral("--clipboard") };
+    QVERIFY(!parser.parse(args));
+}
+
+void SlickShotTests::testRegionRejectsJunkWrappedAndNegativeSize()
+{
+    // Audit F11: the WxH+X+Y regex was unanchored, so junk-wrapped values
+    // and negative sizes (silently flipped by normalized()) passed check().
+    Region region;
+    QVERIFY(region.check(QStringLiteral("100x100+5+5")));
+    QVERIFY(!region.check(QStringLiteral("foo100x100+5+5bar")));
+    QVERIFY(!region.check(QStringLiteral("100x100+5+5bar")));
+    QVERIFY(!region.check(QStringLiteral("-100x100+5+5")));
+    QVERIFY(!region.check(QStringLiteral("100x-100+5+5")));
+}
+
+void SlickShotTests::testVersionNumberStripsOnlyLeadingV()
+{
+    // Audit F12: replace("v","") removed every 'v', corrupting "-dev"
+    // suffixes (v1.2.3-dev -> 1.2.3-de). Only a leading 'v' may be stripped.
+    const QString stripped = GlobalValues::versionNumberString(
+      QStringLiteral("v1.2.3-dev"));
+    QCOMPARE(stripped, QStringLiteral("1.2.3-dev"));
+    QCOMPARE(GlobalValues::versionNumberString(QStringLiteral("1.2.3")),
+             QStringLiteral("1.2.3"));
+}
+
+void SlickShotTests::testPinWidgetEmptyGeometryFallsBackToPixmapSize()
+{
+    // Audit F3: putCapture passes an empty selection for full/instant
+    // captures, and PinWidget set a 14x14 geometry at (-7,-7) from it.
+    // The daemon IPC path (readPin) already falls back; the direct-daemon
+    // path must too.
+    QPixmap pixmap(200, 100);
+    pixmap.fill(Qt::red);
+    PinWidget pin(pixmap, QRect());
+    const QSize wanted = pixmap.deviceIndependentSize().toSize();
+    // Outer geometry includes the MARGIN frame on each side.
+    QCOMPARE(qAbs(pin.geometry().width() - (wanted.width() + 14)) <= 2,
+             true);
+    QCOMPARE(qAbs(pin.geometry().height() - (wanted.height() + 14)) <= 2,
+             true);
+}
+
+void SlickShotTests::testGridOriginFloorModForNegativeCoordinates()
+{
+    // Audit F13: C++ % on negative values yields a negative remainder, so
+    // the grid origin snapped up instead of down on left/above monitors.
+    const int grid = 10;
+    const int x = -1915;
+    const int floored = x - ((x % grid) + grid) % grid;
+    QCOMPARE(floored, -1920);
+    const int y = 37;
+    QCOMPARE(y - ((y % grid) + grid) % grid, 30);
+}
+
+void SlickShotTests::testStartupLaunchGetterPureOutsideTestMode()
+{
+#if defined(Q_OS_WIN)
+    if (QStandardPaths::isTestModeEnabled()) {
+        QSKIP("getter purity needs the real registry path");
+    }
+    QSettings bootUpSettings(
+      "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+      QSettings::NativeFormat);
+    const QString key = QStringLiteral("SlickShot");
+    const QString original = bootUpSettings.value(key).toString();
+    const QString sentinel =
+      QCoreApplication::applicationFilePath() + QStringLiteral(".sentinel");
+    bootUpSettings.setValue(key, sentinel);
+    ConfigHandler().startupLaunch();
+    const QString after = bootUpSettings.value(key).toString();
+    if (original.isEmpty()) {
+        bootUpSettings.remove(key);
+    } else {
+        bootUpSettings.setValue(key, original);
+    }
+    QCOMPARE(after, sentinel);
+#elif defined(Q_OS_UNIX)
+    QSKIP("Windows registry path covered on Windows");
+#else
+    QSKIP("not applicable on this platform");
+#endif
+}
+
+void SlickShotTests::testMonitorPreviewRegionThumbnailMatchesCrop()
+{
+    // Audit F15: createMonitorPreviews() deep-copied the full-resolution
+    // crop per monitor before scaling to a thumbnail. The region-based
+    // thumbnail must match cropToMonitor() scaled, without the copy.
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    QVERIFY(!screens.isEmpty());
+    const int index = 0;
+    bool ok = false;
+    // Build a known desktop: each monitor region a distinct solid color.
+    // QPixmap::setDevicePixelRatio is 1 here, so logical == physical.
+    QRect desktop;
+    for (QScreen* s : screens) {
+        desktop = desktop.united(s->geometry());
+    }
+    QPixmap full(desktop.size());
+    full.fill(Qt::black);
+    QPainter painter(&full);
+    for (QScreen* s : screens) {
+        const QRect local = s->geometry().translated(-desktop.topLeft());
+        painter.fillRect(local, Qt::red);
+    }
+    painter.end();
+
+    const QRect region = ScreenGrabber::monitorRegionInDesktop(index);
+    QVERIFY(region.isValid());
+    ScreenGrabber grabber;
+    // Review D2: go through the index helper so the Linux logical->device
+    // scaling is exercised; on Windows/macOS it equals the raw region.
+    const QPixmap viaRegion =
+      grabber.createMonitorThumbnailForIndex(full, index, 400, 250);
+    QVERIFY(!viaRegion.isNull());
+    // cropToMonitor reports failure via ok=false and an empty pixmap; on
+    // success ok is left untouched, so assert on the returned pixmap.
+    const QPixmap viaCrop = grabber.cropToMonitor(full, index, &ok);
+    QVERIFY(!viaCrop.isNull());
+    const QPixmap scaledCrop = viaCrop.scaled(
+      400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
+    const QImage a = viaRegion.toImage().convertToFormat(QImage::Format_ARGB32);
+    const QImage b = scaledCrop.toImage().convertToFormat(QImage::Format_ARGB32);
+    QCOMPARE(a.size(), b.size());
+    QVERIFY(a == b);
 }
 
 #if defined(Q_OS_WIN)

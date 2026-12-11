@@ -159,6 +159,41 @@ bool CommandLineParser::processOptions(const QStringList& args,
         // No '=' was given, so find the value in the next token. With an
         // explicit (empty) '=', never consume the next argument.
         if (actualIt + 1 != args.cend()) {
+            // Audit F5: never swallow a following flag as the value
+            // ("--path --clipboard" saved to a file named "--clipboard").
+            // A value here is a known option name for this subcommand.
+            const QString next = *(actualIt + 1);
+            QString nextName = next;
+            const int nextEquals = nextName.indexOf(QLatin1String("="));
+            if (nextEquals != -1) {
+                nextName = nextName.left(nextEquals);
+            }
+            bool nextIsKnownOption = false;
+            if (nextName.startsWith(QLatin1String("--")) &&
+                nextName.length() > 3) {
+                const QString bare = nextName.mid(2);
+                for (const CommandOption& known : actualNode->options) {
+                    if (known.names().contains(bare)) {
+                        nextIsKnownOption = true;
+                        break;
+                    }
+                }
+            } else if (nextName.startsWith(QLatin1Char('-')) &&
+                       nextName.length() == 2) {
+                const QString bare = nextName.mid(1);
+                for (const CommandOption& known : actualNode->options) {
+                    if (known.names().contains(bare)) {
+                        nextIsKnownOption = true;
+                        break;
+                    }
+                }
+            }
+            if (nextIsKnownOption) {
+                err << QStringLiteral("Expected value after the option '%1'.")
+                         .arg(arg);
+                ok = false;
+                return ok;
+            }
             ++actualIt;
         } else {
             err << QStringLiteral("Expected value after the option '%1'.")
@@ -308,10 +343,10 @@ bool CommandLineParser::isSet(const CommandOption& option) const
 QString CommandLineParser::value(const CommandOption& option) const
 {
     QString value = option.value();
+    // Audit F4: last occurrence wins ("--delay 0 --delay 5000" used 0).
     for (const CommandOption& fOption : m_foundOptions) {
         if (option == fOption) {
             value = fOption.value();
-            break;
         }
     }
     return value;

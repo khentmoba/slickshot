@@ -8,6 +8,7 @@ class QString;
 namespace GlobalValues {
 
 int buttonBaseSize();
+QString versionNumberString(const QString& version);
 QString versionInfo();
 QString iconPath();
 QString iconPathPNG();

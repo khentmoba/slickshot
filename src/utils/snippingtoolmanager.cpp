@@ -422,12 +422,12 @@ bool SnippingToolManager::restoreSnippingTool()
 void SnippingToolManager::autoConfigureOnStartup()
 {
     ConfigHandler config;
+    // Audit F10: reconcile the startup entry unconditionally at startup
+    // (not only when replaceSnippingTool is on), since the getter is pure.
+    config.ensureStartupLaunchFromConfig();
     if (config.replaceSnippingTool()) {
         if (!isSnippingToolReplaced()) {
             replaceSnippingTool();
-        }
-        if (config.startupLaunch()) {
-            config.ensureStartupLaunch(true);
         }
     }
 }

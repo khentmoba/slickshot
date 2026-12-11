@@ -53,9 +53,20 @@ private:
     void selectHighlightedMonitorPreview();
     void selectMonitor(int monitorIndex);
     void setHighlightedMonitorPreview(int previewIndex);
+public:
     QPixmap cropToMonitor(const QPixmap& fullScreenshot,
                           int monitorIndex,
                           bool* ok = nullptr);
+    static QRect monitorRegionInDesktop(int monitorIndex);
+    QPixmap createMonitorThumbnail(const QPixmap& fullScreenshot,
+                                   const QRect& region,
+                                   int maxWidth,
+                                   int maxHeight);
+    QPixmap createMonitorThumbnailForIndex(const QPixmap& fullScreenshot,
+                                           int monitorIndex,
+                                           int maxWidth,
+                                           int maxHeight);
+private:
     QPixmap windowsScreenshot(int wid);
     QPixmap x11LegacyScreenshot();
     QPixmap unixScreenshot(bool& ok);

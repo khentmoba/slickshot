@@ -2349,8 +2349,11 @@ void CaptureWidget::drawGrid(QPainter& painter)
 {
     const auto scale{ m_context.screenshot.devicePixelRatio() };
     auto topLeft = mapToGlobal(m_context.selection.topLeft() / scale);
-    topLeft.rx() -= topLeft.x() % m_gridSize;
-    topLeft.ry() -= topLeft.y() % m_gridSize;
+    // Audit F13: C++ % is negative for negative coords, snapping the grid
+    // origin the wrong way on monitors left of/above the primary.
+    const int gs = m_gridSize;
+    topLeft.rx() -= ((topLeft.x() % gs) + gs) % gs;
+    topLeft.ry() -= ((topLeft.y() % gs) + gs) % gs;
     topLeft = mapFromGlobal(topLeft);
 
     // Dots run from the grid origin up to the selection's far edge. The tile

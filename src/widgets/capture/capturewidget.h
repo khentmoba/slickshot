@@ -203,7 +203,8 @@ private:
 
     // Context information
     CaptureContext m_context;
-    QScreen* m_selectedScreen = nullptr;
+    // QPointer: QScreen objects are deleted when a monitor is removed.
+    QPointer<QScreen> m_selectedScreen;
 
     // Main ui color
     QColor m_uiColor;
@@ -216,8 +217,6 @@ private:
 
     // utility flags
     bool m_mouseIsClicked;
-    bool m_newSelection;
-    bool m_movingSelection;
     bool m_captureDone;
     bool m_previewEnabled;
     bool m_adjustmentButtonPressed;
