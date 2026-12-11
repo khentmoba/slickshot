@@ -608,8 +608,7 @@ int main(int argc, char* argv[])
         bool pin = parser.isSet(pinOption);
         bool acceptOnSelect = parser.isSet(acceptOnSelectOption);
         QString numberStr = parser.value(screenNumberOption);
-        int screenNumber =
-          numberStr.startsWith(QLatin1String("-")) ? -1 : numberStr.toInt();
+        int screenNumber = numberStr.toInt();
         CaptureRequest req(CaptureRequest::GRAPHICAL_MODE, delay, path);
         if (!region.isEmpty()) {
             // Audit: at CLI parse time only a QCoreApplication exists, so
@@ -715,8 +714,7 @@ int main(int argc, char* argv[])
 
         QString numberStr = parser.value(screenNumberOption);
         // Option values
-        int screenNumber =
-          numberStr.startsWith(QLatin1String("-")) ? -1 : numberStr.toInt();
+        int screenNumber = numberStr.toInt();
         QString path = parser.value(pathOption);
         if (!path.isEmpty()) {
             path = QDir(path).absolutePath();

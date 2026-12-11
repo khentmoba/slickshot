@@ -149,10 +149,22 @@ void SelectionWidget::setGeometry(const QRect& r)
     if (m_selectionGeometry == r) {
         return;
     }
-    const QRegion oldBorder = paintRegion();
+    const QRect oldGeometry = m_selectionGeometry;
     m_selectionGeometry = r;
     updateAreas();
-    update(oldBorder | paintRegion());
+    // Repaint the union of the old/new borders with plain rects instead
+    // of building/subtracting a QRegion twice per mouse-move: the border
+    // band is the outer rect minus the inner rect, so the union of the
+    // two outer rects with the paintRegion margin covers both. (The
+    // parent further clips to its own union; over-invalidation is
+    // limited to the margin band around the selection.)
+    if (!oldGeometry.isEmpty() || !r.isEmpty()) {
+        const int margin = MARGIN + 2;
+        const QRect repaint = (oldGeometry.isEmpty() ? r : oldGeometry)
+                                .united(r.isEmpty() ? oldGeometry : r)
+                                .adjusted(-margin, -margin, margin, margin);
+        update(repaint);
+    }
     updateCursor();
     if (isVisible()) {
         emit geometryChanged();

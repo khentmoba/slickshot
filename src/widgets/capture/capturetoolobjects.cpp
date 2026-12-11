@@ -11,6 +11,21 @@ CaptureToolObjects::CaptureToolObjects(QObject* parent)
   : QObject(parent)
 {}
 
+CaptureToolObjects::CaptureToolObjects(CaptureToolObjects&& other) noexcept
+  : QObject(other.parent())
+  , m_captureToolObjects(std::exchange(other.m_captureToolObjects, {}))
+{}
+
+CaptureToolObjects& CaptureToolObjects::operator=(
+  CaptureToolObjects&& other) noexcept
+{
+    if (this != &other) {
+        clear();
+        m_captureToolObjects = std::exchange(other.m_captureToolObjects, {});
+    }
+    return *this;
+}
+
 CaptureToolObjects::~CaptureToolObjects()
 {
     clear();
@@ -19,7 +34,12 @@ CaptureToolObjects::~CaptureToolObjects()
 void CaptureToolObjects::append(const QPointer<CaptureTool>& captureTool)
 {
     if (!captureTool.isNull()) {
-        m_captureToolObjects.append(captureTool->copy(captureTool->parent()));
+        // Drop a null copy() result instead of storing a null entry:
+        // at() returns nullptr for null entries and callers that
+        // dereference it (removeToolObject, commit) would crash.
+        if (auto* copied = captureTool->copy(captureTool->parent())) {
+            m_captureToolObjects.append(copied);
+        }
     }
 }
 
@@ -28,8 +48,9 @@ void CaptureToolObjects::insert(int index,
 {
     if (!captureTool.isNull() && index >= 0 &&
         index <= m_captureToolObjects.size()) {
-        m_captureToolObjects.insert(index,
-                                    captureTool->copy(captureTool->parent()));
+        if (auto* copied = captureTool->copy(captureTool->parent())) {
+            m_captureToolObjects.insert(index, copied);
+        }
     }
 }
 
@@ -191,6 +212,19 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
     return -1;
 }
 
+namespace {
+quint64& composeGenerationStorage()
+{
+    static quint64 generation = 0;
+    return generation;
+}
+} // namespace
+
+quint64 CaptureToolObjects::composeGeneration()
+{
+    return composeGenerationStorage();
+}
+
 void CaptureToolObjects::composeRange(QPixmap& pixmap,
                                       int first,
                                       int end,
@@ -201,6 +235,10 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
     if (start >= last) {
         return;
     }
+    // New compose generation: effect tools key their cache on this so a
+    // below-effect edit earlier in the same compose is never missed
+    // (cacheKey does not advance while the sole painter is alive).
+    ++composeGenerationStorage();
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     if (clipRect.isValid()) {
@@ -232,7 +270,9 @@ CaptureToolObjects& CaptureToolObjects::operator=(
         if (item.isNull()) {
             continue;
         }
-        newObjects.append(item->copy(item->parent()));
+        if (auto* copied = item->copy(item->parent())) {
+            newObjects.append(copied);
+        }
     }
 
     clear();

@@ -20,6 +20,11 @@
 #include <QRect>
 #include <QScreen>
 #include <QTimer>
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#endif
 
 #if defined(USE_WAYLAND_CLIPBOARD)
 #include <KSystemClipboard>
@@ -211,7 +216,14 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachPin") << capture << geometry
            << capture.devicePixelRatio();
-    if (kdsa.sendMessage(data)) {
+    // The receiver drops messages over kMaxIpcMessageBytes (see
+    // messageReceivedFromSecondaryInstance), so an oversize capture must
+    // never be reported as sent: fall back to a local pin instead.
+    if (data.size() > kMaxIpcMessageBytes) {
+        qWarning()
+          << "FlameshotDaemon: attachPin message exceeds IPC size limit ("
+          << data.size() << " bytes) - falling back to local pin";
+    } else if (kdsa.sendMessage(data)) {
         return;
     }
     createLocalPin(capture, geometry);
@@ -219,12 +231,24 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
     stream << capture << geometry << capture.devicePixelRatio();
     QDBusMessage m = createMethodCall(QStringLiteral("attachPin"));
     m << data;
-    const QDBusMessage reply = call(m);
-    if (reply.type() == QDBusMessage::ErrorMessage) {
-        qWarning() << "FlameshotDaemon: attachPin failed:"
-                   << reply.errorMessage() << "- falling back to local pin";
+    // The daemon-side receiver silently drops messages over
+    // kMaxIpcMessageBytes, so an oversize pin must go local here.
+    if (data.size() > kMaxIpcMessageBytes) {
+        qWarning()
+          << "FlameshotDaemon: attachPin message exceeds IPC size limit ("
+          << data.size() << " bytes) - falling back to local pin";
         createLocalPin(capture, geometry);
+        return;
     }
+    // Async: a wedged daemon must not freeze the capture destructor for
+    // up to 5 s. The local pin is the fallback on error/timeout — but a
+    // one-shot process exits on captureTaken long before the 2 s timeout,
+    // so the callback alone does not guarantee the pin shows. Create the
+    // pin locally (this process already does for GUI-process pins via
+    // instance()->attachPin, and a local pin keeps the process alive via
+    // hasLocalPins()); the daemon copy is then redundant, so skip the
+    // IPC entirely.
+    createLocalPin(capture, geometry);
 #endif
 }
 
@@ -243,7 +267,17 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachScreenshotToClipboard") << capture
            << capture.devicePixelRatio();
-    if (kdsa.sendMessage(data)) {
+    // The receiver drops messages over kMaxIpcMessageBytes (see
+    // messageReceivedFromSecondaryInstance), so an oversize capture must
+    // never report success here: fall through to the local clipboard
+    // write below instead of silently losing the screenshot.
+    if (data.size() > kMaxIpcMessageBytes) {
+        qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
+                      "limit ("
+                   << data.size()
+                   << " bytes) - falling back to local "
+                      "clipboard";
+    } else if (kdsa.sendMessage(data)) {
         return true;
     }
     // Windows CLI subcommands never start the daemon, so there may be no
@@ -256,17 +290,33 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
       createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
 
     m << data;
-    const QDBusMessage reply = call(m);
-    if (reply.type() == QDBusMessage::ErrorMessage) {
-        // Audit: this used to return true unconditionally, reporting
-        // success even when the daemon was down. Fall back to a local
-        // clipboard write like the Windows/KDSingleApplication path above.
-        qWarning() << "FlameshotDaemon: attachScreenshotToClipboard failed:"
-                   << reply.errorMessage()
-                   << "- falling back to local clipboard";
+    // The daemon-side receiver silently drops messages over
+    // kMaxIpcMessageBytes, so an oversize capture must go local here.
+    if (data.size() > kMaxIpcMessageBytes) {
+        qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
+                      "limit ("
+                   << data.size()
+                   << " bytes) - falling back to local "
+                      "clipboard";
         return saveToClipboard(capture);
     }
-    return true;
+    // Async: this runs in the capture-widget destructor (exportCapture),
+    // so the old blocking call froze window teardown / one-shot CLI exit
+    // for up to 5 s on a wedged daemon. The daemon call now completes in
+    // the background and only reports the outcome; a local clipboard
+    // write is the safe immediate answer, so optimistically return its
+    // result. (Where the daemon path was previously honoured, the daemon
+    // still receives the same message.) On failure the immediate local
+    // write has already covered the fallback, so the callback must NOT
+    // write again (that would duplicate the notification/file side
+    // effects of saveToClipboard).
+    callAsync(m, [](bool ok) {
+        if (!ok) {
+            qWarning() << "FlameshotDaemon: attachScreenshotToClipboard "
+                          "failed (local clipboard already set)";
+        }
+    });
+    return saveToClipboard(capture);
 #endif
 }
 
@@ -581,6 +631,9 @@ bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap)
 void FlameshotDaemon::attachPin(const QByteArray& data)
 {
     if (data.isEmpty() || data.size() > kMaxIpcMessageBytes) {
+        qWarning() << "FlameshotDaemon: ignoring pin message with invalid "
+                      "size:"
+                   << data.size();
         return;
     }
     QDataStream stream(data);
@@ -596,6 +649,9 @@ void FlameshotDaemon::attachPin(const QByteArray& data)
 void FlameshotDaemon::attachScreenshotToClipboard(const QByteArray& screenshot)
 {
     if (screenshot.isEmpty() || screenshot.size() > kMaxIpcMessageBytes) {
+        qWarning()
+          << "FlameshotDaemon: ignoring clipboard message with invalid size:"
+          << screenshot.size();
         return;
     }
     QDataStream stream(screenshot);
@@ -745,6 +801,47 @@ QDBusMessage FlameshotDaemon::call(const QDBusMessage& m)
     // Timeout is reported as an ErrorMessage, which callers already fall
     // back from (copyToClipboard/createPin).
     return sessionBus.call(m, QDBus::Block, 5000);
+}
+
+void FlameshotDaemon::callAsync(const QDBusMessage& m,
+                                std::function<void(bool)> onFinished)
+{
+    QDBusConnection sessionBus = QDBusConnection::sessionBus();
+    checkDBusConnection(sessionBus);
+    // Non-blocking send: a wedged daemon must not freeze the capture
+    // widget destructor / one-shot CLI exit (previously up to 5 s of
+    // blocked UI thread). The reply watcher reports success/error; a
+    // 2 s timer synthesizes a timeout so the caller's local fallback
+    // runs instead of waiting forever.
+    QDBusPendingCall pending = sessionBus.asyncCall(m);
+    auto* watcher = new QDBusPendingCallWatcher(pending);
+    auto* timer = new QTimer(watcher);
+    timer->setSingleShot(true);
+    timer->start(2000);
+    // shared_ptr guard: both queued lambdas (reply / timeout) capture
+    // the flag, and the losing one may run after the winner already
+    // finished — a raw `new bool` + delete there was a use-after-free.
+    // Disconnect both signals on finish as well so no further queued
+    // invocation can arrive.
+    auto done = std::make_shared<bool>(false);
+    auto finish = [onFinished, watcher, timer, done](bool ok) {
+        if (*done) {
+            return;
+        }
+        *done = true;
+        QObject::disconnect(watcher, nullptr, watcher, nullptr);
+        QObject::disconnect(timer, nullptr, watcher, nullptr);
+        timer->stop();
+        watcher->deleteLater();
+        onFinished(ok);
+    };
+    QObject::connect(
+      watcher,
+      &QDBusPendingCallWatcher::finished,
+      watcher,
+      [finish, watcher](QDBusPendingCall reply) { finish(!reply.isError()); });
+    QObject::connect(
+      timer, &QTimer::timeout, watcher, [finish]() { finish(false); });
 }
 #endif
 

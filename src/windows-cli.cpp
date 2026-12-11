@@ -82,7 +82,16 @@ static void relayPipe(HANDLE readHandle,
             }
             continue; // relay the tail bytes, then re-check
         }
-        Sleep(10);
+        // Idle pipe: back off instead of busy-polling every 10 ms for the
+        // whole (potentially minutes-long) interactive capture. Sleep on
+        // the process handle directly — it wakes the instant the child
+        // exits; the pipe cannot gain data from the child while it is
+        // still running without us noticing at the next wakeup.
+        if (processHandle != NULL) {
+            WaitForSingleObject(processHandle, 50);
+        } else {
+            Sleep(50);
+        }
     }
 }
 

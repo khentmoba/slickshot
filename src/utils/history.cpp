@@ -50,15 +50,27 @@ void History::save(const QPixmap& pixmap, const QString& fileName)
 
     // save preview atomically
     QSaveFile file(path() + fileName);
+    bool saved = false;
     if (file.open(QIODevice::WriteOnly)) {
         if (pixmapScaled.save(&file, "PNG")) {
-            file.commit();
+            saved = file.commit();
+            if (!saved) {
+                qWarning() << "History: failed to commit preview" << fileName
+                           << ":" << file.errorString();
+            }
         } else {
+            qWarning() << "History: failed to write preview" << fileName << ":"
+                       << file.errorString();
             file.cancelWriting();
         }
+    } else {
+        qWarning() << "History: failed to open preview" << fileName << ":"
+                   << file.errorString();
     }
 
-    history();
+    if (saved) {
+        history();
+    }
 }
 
 const QList<QString>& History::history()

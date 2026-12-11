@@ -143,6 +143,14 @@ void TextTool::closeEditor()
 
 QWidget* TextTool::configurationWidget()
 {
+    // Delete any previous config widget first: callers may ask for a fresh
+    // one before the old one was adopted, and overwriting m_confW leaked
+    // the old widget plus its live signal connections into this tool.
+    if (!m_confW.isNull()) {
+        m_confW->hide();
+        delete m_confW;
+        m_confW = nullptr;
+    }
     m_confW = new TextConfig();
     connect(
       m_confW, &TextConfig::fontFamilyChanged, this, &TextTool::updateFamily);

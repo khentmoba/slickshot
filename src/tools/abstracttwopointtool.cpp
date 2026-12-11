@@ -143,12 +143,12 @@ QPoint AbstractTwoPointTool::adjustedVector(QPoint v) const
         } else if (dir == UNIT::VERT_DIR) {
             v.setX(0);
         } else if (dir == UNIT::DIAG1_DIR) {
-            int newX = (v.x() - v.y()) / 2;
+            int newX = qRound((v.x() - v.y()) / 2.0);
             int newY = -newX;
             v.setX(newX);
             v.setY(newY);
         } else {
-            int newX = (v.x() + v.y()) / 2;
+            int newX = qRound((v.x() + v.y()) / 2.0);
             int newY = newX;
             v.setX(newX);
             v.setY(newY);
@@ -160,12 +160,12 @@ QPoint AbstractTwoPointTool::adjustedVector(QPoint v) const
            DIAG_DIRS_NUMBER) %
           DIAG_DIRS_NUMBER;
         if (dir == DIAG_UNIT::DIR1) {
-            int newX = (v.x() - v.y()) / 2;
+            int newX = qRound((v.x() - v.y()) / 2.0);
             int newY = -newX;
             v.setX(newX);
             v.setY(newY);
         } else {
-            int newX = (v.x() + v.y()) / 2;
+            int newX = qRound((v.x() + v.y()) / 2.0);
             int newY = newX;
             v.setX(newX);
             v.setY(newY);

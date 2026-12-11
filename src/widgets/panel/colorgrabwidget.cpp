@@ -190,9 +190,12 @@ QPoint ColorGrabWidget::physicalPixelAt(const QPoint& globalPos) const
     if (QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen()) {
         const qreal dpr = currentScreen->devicePixelRatio();
         if (dpr > 0.0) {
-            point =
-              QPoint((globalPos.x() - currentScreen->geometry().x()) * dpr,
-                     (globalPos.y() - currentScreen->geometry().y()) * dpr);
+            // Round, don't truncate: matches MagnifierWidget::physicalPixelAt
+            // so both samplers agree on the same device pixel at
+            // fractional scales (125%/150%/175%).
+            point = QPoint(
+              qRound((globalPos.x() - currentScreen->geometry().x()) * dpr),
+              qRound((globalPos.y() - currentScreen->geometry().y()) * dpr));
         }
     }
     // QPixmap::copy() takes device pixels; clamp to the screenshot's physical

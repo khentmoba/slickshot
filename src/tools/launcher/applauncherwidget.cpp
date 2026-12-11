@@ -80,10 +80,13 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
     m_keepOpen = ConfigHandler().keepOpenAppLauncher();
 
 #if defined(Q_OS_WIN)
-    QDir userAppsFolder(
-      QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)
-        .at(0));
-    m_parser.processDirectory(userAppsFolder);
+    {
+        const QStringList locations = QStandardPaths::standardLocations(
+          QStandardPaths::ApplicationsLocation);
+        for (const QString& location : locations) {
+            m_parser.processDirectory(QDir(location));
+        }
+    }
 
     QString dir(m_parser.getAllUsersStartMenuPath());
     if (!dir.isEmpty()) {
