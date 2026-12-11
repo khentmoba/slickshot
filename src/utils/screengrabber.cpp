@@ -988,10 +988,11 @@ QPixmap ScreenGrabber::createMonitorThumbnail(const QPixmap& fullScreenshot,
     return thumbnail;
 }
 
-QPixmap ScreenGrabber::createMonitorThumbnailForIndex(const QPixmap& fullScreenshot,
-                                                      int monitorIndex,
-                                                      int maxWidth,
-                                                      int maxHeight)
+QPixmap ScreenGrabber::createMonitorThumbnailForIndex(
+  const QPixmap& fullScreenshot,
+  int monitorIndex,
+  int maxWidth,
+  int maxHeight)
 {
     QRect region = monitorRegionInDesktop(monitorIndex);
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
