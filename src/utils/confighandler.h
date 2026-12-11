@@ -193,6 +193,7 @@ public:
     bool startupLaunch();
     void setStartupLaunch(const bool);
     void ensureStartupLaunch(const bool);
+    void ensureStartupLaunchFromConfig();
     void setAllTheButtons();
     void setToolSize(CaptureTool::Type toolType, int size);
     int toolSize(CaptureTool::Type toolType);

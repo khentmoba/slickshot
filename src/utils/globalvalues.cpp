@@ -14,6 +14,17 @@ int GlobalValues::buttonBaseSize()
     return QFontMetrics(qApp->font()).lineSpacing() * 2.2;
 }
 
+QString GlobalValues::versionNumberString(const QString& version)
+{
+    // Strip a single leading 'v' only: replace("v","") corrupted suffixes
+    // like "-dev" (v1.2.3-dev -> 1.2.3-de).
+    QString result = version;
+    if (result.startsWith(QLatin1Char('v'))) {
+        result.remove(0, 1);
+    }
+    return result;
+}
+
 QString GlobalValues::versionInfo()
 {
     return QStringLiteral("SlickShot " APP_VERSION " (" FLAMESHOT_GIT_HASH ")"

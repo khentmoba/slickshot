@@ -98,9 +98,8 @@ private:
     QPoint m_dragStartPos;
     SideType m_activeSide;
     QCursor m_idleCentralCursor;
-    bool m_ignoreMouse;
-    bool m_mouseStartMove;
-    float m_aspectRatio;
+    bool m_ignoreMouse = false;
+    float m_aspectRatio = 0.0f;
 
     // naming convention for handles
     // T top, B bottom, R Right, L left

@@ -53,6 +53,7 @@ CaptureTool* PixelateTool::copy(QObject* parent)
     auto* tool = new PixelateTool(parent);
     copyParams(this, tool);
     tool->m_insecurePixelate = m_insecurePixelate;
+    tool->m_dragging = m_dragging;
     tool->m_effectKey = m_effectKey;
     tool->m_cachedEffect = m_cachedEffect;
     tool->m_effectValid = m_effectValid;
@@ -63,6 +64,20 @@ void PixelateTool::invalidateCache()
 {
     m_effectValid = false;
     m_cachedEffect = QImage();
+}
+
+void PixelateTool::drawStart(const CaptureContext& context)
+{
+    AbstractTwoPointTool::drawStart(context);
+    m_dragging = true;
+    invalidateCache();
+}
+
+void PixelateTool::drawEnd(const QPoint& p)
+{
+    AbstractTwoPointTool::drawEnd(p);
+    m_dragging = false;
+    invalidateCache();
 }
 
 void PixelateTool::drawMove(const QPoint& p)
@@ -102,6 +117,10 @@ void PixelateTool::onSizeChanged(int size)
 void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
 {
     const bool useInsecurePixelate = m_insecurePixelate;
+    // Audit F9: while the user is dragging this tool the effect is
+    // recomputed per paint; use fast scaling for the live preview and the
+    // smooth path only once committed (drawEnd has run).
+    const bool fastPreview = useInsecurePixelate && size() > 1 && m_dragging;
 
     const qreal pixelRatio = pixmap.devicePixelRatio();
     if (pixelRatio <= 0.0 || pixmap.isNull()) {
@@ -123,11 +142,15 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     // The effect is deterministic for these inputs. Reuse the cached image
     // across paints (and mouse-move driven repaints) until one of them changes.
     const EffectKey key{
-        selection, size(), useInsecurePixelate, pixmap.cacheKey()
+        selection, size(), useInsecurePixelate, fastPreview, pixmap.cacheKey()
     };
     if (!m_effectValid || !(m_effectKey == key)) {
-        m_cachedEffect = computeEffect(
-          pixmap, selection, selectionScaled, pixelRatio, useInsecurePixelate);
+        m_cachedEffect = computeEffect(pixmap,
+                                       selection,
+                                       selectionScaled,
+                                       pixelRatio,
+                                       useInsecurePixelate,
+                                       fastPreview);
         m_effectKey = key;
         m_effectValid = true;
     }
@@ -146,7 +169,8 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
                                    const QRect& selection,
                                    const QRect& selectionScaled,
                                    qreal pixelRatio,
-                                   bool useInsecurePixelate) const
+                                   bool useInsecurePixelate,
+                                   bool fastPreview) const
 {
     const int width = qMax(
       1, static_cast<int>(selection.width() * (0.5 / qMax(1, size() + 1))));
@@ -179,8 +203,13 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
             return effect;
         } else {
             auto pixmapPixelated = pixmap.copy(selectionScaled);
+            // Audit F9: during an active drag this runs per mouse-move paint
+            // on the UI thread; FastTransformation keeps large selections
+            // smooth, and the smooth pass applies on commit.
             pixmapPixelated = pixmapPixelated.scaled(
-              effectSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+              effectSize,
+              Qt::IgnoreAspectRatio,
+              fastPreview ? Qt::FastTransformation : Qt::SmoothTransformation);
             pixmapPixelated =
               pixmapPixelated.scaled(selection.width(), selection.height());
             return pixmapPixelated.toImage();

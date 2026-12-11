@@ -66,11 +66,13 @@ void raiseAboveMenuBar(QWidget* widget)
 #include "utils/abstractlogger.h"
 #include "utils/confighandler.h"
 #include "utils/geometryutils.h"
+#include "utils/globalvalues.h"
 #include "utils/screengrabber.h"
 #include "utils/screenshotsaver.h"
 #include "widgets/capture/capturewidget.h"
 #include "widgets/capturelauncher.h"
 #include "widgets/infowindow.h"
+#include <memory>
 
 #ifdef ENABLE_IMGUR
 #include "tools/imgupload/imguploadermanager.h"
@@ -269,6 +271,9 @@ Flameshot* Flameshot::instance()
 CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1: same deferred emit as requestCapture, so a config
+        // rejection here (e.g. during --delay) cannot hang one-shot CLI.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return nullptr;
     }
 
@@ -305,10 +310,12 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
             return nullptr;
         }
         m_guiOpening = true;
-        // Close any lingering modal widgets without blocking the UI thread
-        QWidget* modalWidget = nullptr;
-        for (int attempt = 0; attempt < 25; ++attempt) {
-            modalWidget = qApp->activeModalWidget();
+        // A modal save/config dialog is the user mid-task: reject at most a
+        // couple of strays, then give up quietly. The old 25x20ms spin
+        // blocked the activation path for ~500ms and could cancel an
+        // in-progress save.
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            QWidget* modalWidget = qApp->activeModalWidget();
             if (nullptr == modalWidget) {
                 break;
             }
@@ -322,8 +329,6 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
         }
         if (qApp->activeModalWidget() != nullptr) {
             m_guiOpening = false;
-            QMessageBox::warning(
-              nullptr, tr("Error"), tr("Unable to close active modal widgets"));
             return nullptr;
         }
 
@@ -372,6 +377,8 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 void Flameshot::screen(CaptureRequest req, const int screenNumber)
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1: deferred emit so one-shot CLI exits instead of hanging.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 
@@ -430,6 +437,8 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
 void Flameshot::full(const CaptureRequest& req)
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1: deferred emit so one-shot CLI exits instead of hanging.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 
@@ -446,6 +455,8 @@ void Flameshot::full(const CaptureRequest& req)
 void Flameshot::instantCapture(const CaptureRequest& req)
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1: deferred emit so one-shot CLI exits instead of hanging.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 
@@ -478,6 +489,8 @@ void Flameshot::instantCapture(const CaptureRequest& req)
 void Flameshot::launcher()
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1 class: never silent-return on config rejection.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 
@@ -493,6 +506,8 @@ void Flameshot::launcher()
 void Flameshot::config()
 {
     if (!resolveAnyConfigErrors()) {
+        // Review N1 class: never silent-return on config rejection.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 
@@ -599,7 +614,7 @@ void Flameshot::openSavePath()
 QVersionNumber Flameshot::getVersion()
 {
     return QVersionNumber::fromString(
-      QStringLiteral(APP_VERSION).replace("v", ""));
+      GlobalValues::versionNumberString(QStringLiteral(APP_VERSION)));
 }
 
 void Flameshot::setOrigin(Origin origin)
@@ -618,34 +633,35 @@ Flameshot::Origin Flameshot::origin()
  */
 bool Flameshot::resolveAnyConfigErrors()
 {
-    bool resolved = true;
+    // shared_ptr<bool>: the lambdas outlive this frame only while exec() runs,
+    // and a late fileChanged -> populate() -> accept() must not write through
+    // a dangling stack reference after we return.
+    auto resolved = std::make_shared<bool>(true);
     if (ConfigHandler::hasUnresolvedConfigErrors()) {
         auto* resolver = new ConfigResolver();
-        QObject::connect(
-          resolver, &ConfigResolver::rejected, this, [resolver, &resolved]() {
-              resolved = false;
-              resolver->deleteLater();
-              if (origin() == CLI) {
-                  exit(1);
-              }
-          });
-        QObject::connect(
-          resolver, &ConfigResolver::accepted, this, [resolver, &resolved]() {
-              resolved = true;
-              resolver->close();
-              resolver->deleteLater();
-              // Ensure that the dialog is closed before starting capture
-              qApp->processEvents();
-          });
+        QObject::connect(resolver,
+                         &ConfigResolver::rejected,
+                         this,
+                         [resolved]() { *resolved = false; });
+        QObject::connect(resolver,
+                         &ConfigResolver::accepted,
+                         this,
+                         [resolved]() { *resolved = true; });
         resolver->exec();
+        delete resolver;
         qApp->processEvents();
     }
-    return resolved;
+    return *resolved;
 }
 
 void Flameshot::requestCapture(const CaptureRequest& request)
 {
     if (!resolveAnyConfigErrors()) {
+        // One-shot CLI connects captureFailed only after requestCapture()
+        // returns (main.cpp), so a synchronous emit here would be lost and
+        // the process would hang in exec(). Defer past the connect; the
+        // zero-timer also stays harmless for daemon/launcher origins.
+        QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
         return;
     }
 

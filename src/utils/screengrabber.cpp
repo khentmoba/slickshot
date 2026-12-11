@@ -587,14 +587,11 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
     for (int i : sortedIndices) {
         QScreen* screen = screens[i];
 
-        QPixmap cropped = cropToMonitor(fullScreenshot, i);
-        // Throwaway thumbnails shown during activation: fast scaling keeps
-        // the hotkey path snappy (tens of ms per 4K monitor otherwise).
-        QPixmap thumbnail;
-        if (!cropped.isNull()) {
-            thumbnail = cropped.scaled(
-              400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
-        }
+        // Audit F15: draw the monitor region straight into the thumbnail
+        // instead of deep-copying the full-res crop first; on multi-4K
+        // setups that copy is hundreds of MB on the activation path.
+        QPixmap thumbnail =
+          createMonitorThumbnailForIndex(fullScreenshot, i, 400, 250);
         thumbnail.setDevicePixelRatio(1.0);
 
         MonitorPreview* preview =
@@ -914,6 +911,120 @@ QPixmap ScreenGrabber::cropToMonitor(const QPixmap& fullScreenshot,
     cropped.setDevicePixelRatio(targetDpr);
 
     return cropped;
+}
+
+QRect ScreenGrabber::monitorRegionInDesktop(int monitorIndex)
+{
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    if (monitorIndex < 0 || monitorIndex >= screens.size()) {
+        return {};
+    }
+    int minX = INT_MAX, minY = INT_MAX;
+    int maxX = INT_MIN, maxY = INT_MIN;
+    for (QScreen* screen : screens) {
+        QRect geo = screen->geometry();
+        minX = qMin(minX, geo.x());
+        minY = qMin(minY, geo.y());
+        maxX = qMax(maxX, geo.x() + geo.width());
+        maxY = qMax(maxY, geo.y() + geo.height());
+    }
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    // Linux portal returns a logical-space desktop scaled to the pixmap;
+    // cropToMonitor re-scales. createMonitorThumbnailForIndex applies the
+    // same scale before drawing (review D2).
+    QScreen* targetScreen = screens.at(monitorIndex);
+    return QRect(targetScreen->geometry().topLeft() - QPoint(minX, minY),
+                 targetScreen->geometry().size());
+#else
+    QList<QRect> logicalGeoms;
+    QList<qreal> dprs;
+    logicalGeoms.reserve(screens.size());
+    dprs.reserve(screens.size());
+    for (QScreen* screen : screens) {
+        logicalGeoms.append(screen->geometry());
+        dprs.append(screen->devicePixelRatio());
+    }
+    const QList<QRect> physRects =
+      computePhysicalScreenRects(logicalGeoms, dprs);
+    const QRect targetPhys = physRects.at(monitorIndex);
+    // computePhysicalScreenRects returns absolute physical coords; the
+    // desktop pixmap starts at the physical min, so translate to relative.
+    int physMinX = INT_MAX, physMinY = INT_MAX;
+    for (const QRect& r : physRects) {
+        if (r.isValid()) {
+            physMinX = qMin(physMinX, r.x());
+            physMinY = qMin(physMinY, r.y());
+        }
+    }
+    if (physMinX == INT_MAX || physMinY == INT_MAX) {
+        return targetPhys;
+    }
+    return targetPhys.translated(-physMinX, -physMinY);
+#endif
+}
+
+QPixmap ScreenGrabber::createMonitorThumbnail(const QPixmap& fullScreenshot,
+                                              const QRect& region,
+                                              int maxWidth,
+                                              int maxHeight)
+{
+    if (fullScreenshot.isNull() || region.isEmpty()) {
+        return QPixmap();
+    }
+    const QRect clipped = region.intersected(fullScreenshot.rect());
+    if (clipped.isEmpty()) {
+        return QPixmap();
+    }
+    const QSize size =
+      clipped.size().scaled(maxWidth, maxHeight, Qt::KeepAspectRatio);
+    if (size.isEmpty()) {
+        return QPixmap();
+    }
+    QPixmap thumbnail(size);
+    QPainter painter(&thumbnail);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawPixmap(QRect(QPoint(0, 0), size), fullScreenshot, clipped);
+    painter.end();
+    return thumbnail;
+}
+
+QPixmap ScreenGrabber::createMonitorThumbnailForIndex(
+  const QPixmap& fullScreenshot,
+  int monitorIndex,
+  int maxWidth,
+  int maxHeight)
+{
+    QRect region = monitorRegionInDesktop(monitorIndex);
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    // Review D2: on Linux monitorRegionInDesktop is logical-space, while the
+    // portal/X11 pixmap is device-pixel; scale like cropToMonitor does.
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    int totalLogicalWidth = 0, totalLogicalHeight = 0;
+    if (!screens.isEmpty() && !region.isEmpty()) {
+        int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+        for (QScreen* screen : screens) {
+            const QRect geo = screen->geometry();
+            minX = qMin(minX, geo.x());
+            minY = qMin(minY, geo.y());
+            maxX = qMax(maxX, geo.x() + geo.width());
+            maxY = qMax(maxY, geo.y() + geo.height());
+        }
+        totalLogicalWidth = maxX - minX;
+        totalLogicalHeight = maxY - minY;
+    }
+    if (totalLogicalWidth > 0 && totalLogicalHeight > 0 &&
+        !fullScreenshot.isNull()) {
+        const qreal scaleX =
+          static_cast<qreal>(fullScreenshot.width()) / totalLogicalWidth;
+        const qreal scaleY =
+          static_cast<qreal>(fullScreenshot.height()) / totalLogicalHeight;
+        region = QRect(qRound(region.x() * scaleX),
+                       qRound(region.y() * scaleY),
+                       qRound(region.width() * scaleX),
+                       qRound(region.height() * scaleY));
+    }
+#endif
+    return createMonitorThumbnail(fullScreenshot, region, maxWidth, maxHeight);
 }
 
 QList<QRect> ScreenGrabber::computePhysicalScreenRects(

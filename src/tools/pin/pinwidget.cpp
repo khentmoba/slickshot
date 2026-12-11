@@ -7,6 +7,7 @@
 #include "utils/confighandler.h"
 #include "utils/globalvalues.h"
 #include "utils/screenshotsaver.h"
+#include <QPointer>
 
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsOpacityEffect>
@@ -76,7 +77,19 @@ PinWidget::PinWidget(const QPixmap& pixmap,
       QKeySequence(closePinnedCaptureShortcut), this, SLOT(close()));
     new QShortcut(Qt::Key_Escape, this, SLOT(close()));
 
-    setGeometry(geometry.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN));
+    // Audit F3: full/instant captures pass an empty selection; the direct
+    // daemon path has no readPin fix-up, so fall back to the pixmap size
+    // (mirroring readPin) instead of a 14x14 window at (-7,-7).
+    QRect pinGeometry = geometry;
+    if (!pinGeometry.isValid() || pinGeometry.width() <= 0 ||
+        pinGeometry.height() <= 0) {
+        const QSize logical = pixmap.deviceIndependentSize().toSize();
+        QScreen* screen = QGuiAppCurrentScreen().currentScreen();
+        const QPoint cursorScreenOrigin =
+          screen ? screen->geometry().topLeft() : QPoint(0, 0);
+        pinGeometry = QRect(cursorScreenOrigin, logical);
+    }
+    setGeometry(pinGeometry.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN));
 
     // Pinch gestures are delivered from touch events; without accepting them
     // the gesture never reaches this widget on touch-enabled devices.

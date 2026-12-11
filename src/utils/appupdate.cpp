@@ -221,6 +221,7 @@ QString AppUpdate::installScript(qint64 pid,
     };
     return QStringLiteral(
              "$ErrorActionPreference = 'Stop'\n"
+             "$script:installFailed = $false\n"
              "$log = Join-Path $env:TEMP 'SlickShot-update.log'\n"
              "$installer = %2\n"
              "$app = %4\n"
@@ -266,12 +267,20 @@ QString AppUpdate::installScript(qint64 pid,
              "  }\n"
              "} catch {\n"
              "  ($_ | Out-String) | Add-Content -LiteralPath $log\n"
+             "  $script:installFailed = $true\n"
              "}\n"
              "Remove-Item -LiteralPath $installer -Force "
              "-ErrorAction SilentlyContinue\n"
              "Remove-Item -LiteralPath (Split-Path -Parent $installer) "
              "-Force -ErrorAction SilentlyContinue\n"
-             "Start-Process -FilePath $app\n")
+             // Audit F7: only relaunch as an update after success; a failed
+             // update must not silently restart the old binary as if updated.
+             "if ($script:installFailed) {\n"
+             "  Add-Content -LiteralPath $log -Value "
+             "'Update failed; not relaunching. See $log.'\n"
+             "} else {\n"
+             "  Start-Process -FilePath $app\n"
+             "}\n")
       .arg(QString::number(pid),
            literal(installerPath),
            literal(expectedSha256),

@@ -349,9 +349,19 @@ ConfigHandler* ConfigHandler::getInstance()
 
 bool ConfigHandler::startupLaunch()
 {
-    bool res = value(QStringLiteral("startupLaunch")).toBool();
+    // Audit F10: this getter used to write the Run key / App Paths entry
+    // whenever config and registry disagreed, so merely opening Settings
+    // (which calls it on every fileChanged refresh) rewrote registry
+    // entries. The getter is now pure; reconcile explicitly via
+    // ensureStartupLaunchFromConfig() at startup and on toggle.
+    return value(QStringLiteral("startupLaunch")).toBool();
+}
+
+void ConfigHandler::ensureStartupLaunchFromConfig()
+{
+    const bool res = value(QStringLiteral("startupLaunch")).toBool();
 #if defined(Q_OS_WIN)
-    if (res != verifyLaunchFile() || hasLegacyRunEntry()) {
+    if (res || hasLegacyRunEntry()) {
         ensureStartupLaunch(res);
     }
 #else
@@ -359,7 +369,6 @@ bool ConfigHandler::startupLaunch()
         setStartupLaunch(res);
     }
 #endif
-    return res;
 }
 
 void ConfigHandler::setStartupLaunch(const bool start)

@@ -29,6 +29,8 @@ protected:
 
 public slots:
     void pressed(CaptureContext& context) override;
+    void drawStart(const CaptureContext& context) override;
+    void drawEnd(const QPoint& p) override;
     void drawMove(const QPoint& p) override;
     void drawMoveWithAdjustment(const QPoint& p) override;
     void move(const QPoint& pos) override;
@@ -42,11 +44,14 @@ private:
         QRect selection;
         int size = 0;
         bool insecure = false;
+        bool fastPreview = false;
         qint64 pixmapKey = 0;
         bool operator==(const EffectKey& other) const
         {
             return selection == other.selection && size == other.size &&
-                   insecure == other.insecure && pixmapKey == other.pixmapKey;
+                   insecure == other.insecure &&
+                   fastPreview == other.fastPreview &&
+                   pixmapKey == other.pixmapKey;
         }
     };
 
@@ -55,9 +60,12 @@ private:
                          const QRect& selection,
                          const QRect& selectionScaled,
                          qreal pixelRatio,
-                         bool useInsecurePixelate) const;
+                         bool useInsecurePixelate,
+                         bool fastPreview = false) const;
 
     bool m_insecurePixelate = false;
+    // True between drawStart and drawEnd: the live-drag preview.
+    bool m_dragging = false;
     EffectKey m_effectKey;
     QImage m_cachedEffect;
     bool m_effectValid = false;
