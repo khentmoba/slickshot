@@ -33,22 +33,29 @@ void LauncherItemDelegate::paint(QPainter* painter,
     // Cache the smoothly-scaled pixmap: paint() runs per item per repaint,
     // and re-scaling the source icon every time is wasted CPU. The icon's
     // cache key changes when the underlying image changes. The pixmap is
-    // rendered at the painter's device pixel ratio so HiDPI stays sharp.
+    // rendered and scaled at the painter's device pixel ratio so HiDPI
+    // stays sharp (scaling to the logical size would throw the extra
+    // resolution away before setDevicePixelRatio).
     const qreal devicePixelRatio = painter->device()->devicePixelRatioF();
-    const quint64 cacheKey =
-      (static_cast<quint64>(icon.cacheKey()) << 32) ^
-      (static_cast<quint64>(qRound(size.width() * devicePixelRatio)) << 16) ^
-      static_cast<quint64>(qRound(size.height() * devicePixelRatio));
-    if (!m_iconCache.contains(cacheKey)) {
-        QPixmap scaled =
-          icon.pixmap(size, devicePixelRatio)
-            .scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const int physSide = qRound(iconSide * devicePixelRatio);
+    const QSize physicalSize(qMax(1, physSide), qMax(1, physSide));
+    // Key on the full icon cacheKey plus the physical size — no bit
+    // packing that truncates either part.
+    const QString cacheKeyString =
+      QString::number(icon.cacheKey()) + QLatin1Char(':') +
+      QString::number(physicalSize.width()) + QLatin1Char('x') +
+      QString::number(physicalSize.height());
+    if (!m_iconCache.contains(cacheKeyString)) {
+        QPixmap scaled = icon.pixmap(size, devicePixelRatio)
+                           .scaled(physicalSize,
+                                   Qt::KeepAspectRatio,
+                                   Qt::SmoothTransformation);
         if (!scaled.isNull()) {
             scaled.setDevicePixelRatio(devicePixelRatio);
         }
-        m_iconCache.insert(cacheKey, scaled);
+        m_iconCache.insert(cacheKeyString, scaled);
     }
-    const QPixmap pixIcon = m_iconCache.value(cacheKey);
+    const QPixmap pixIcon = m_iconCache.value(cacheKeyString);
     painter->drawPixmap(rect.x() + (halfWidth - halfIcon),
                         rect.y() + (halfHeight / 2 - halfIcon),
                         iconSide,

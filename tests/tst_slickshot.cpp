@@ -969,25 +969,25 @@ void SlickShotTests::testPixmapToLogicalRoundTrip()
 // snapToGrid() (M1 audit finding: integer division by zero crash).
 void SlickShotTests::testGridSizeZeroIsClamped()
 {
-    CaptureWidget* cw = nullptr;
-    for (QWidget* w : QApplication::topLevelWidgets()) {
-        if (auto* found = qobject_cast<CaptureWidget*>(w)) {
-            cw = found;
-            break;
-        }
-    }
-    if (!cw) {
-        QSKIP("No CaptureWidget available in this test run");
-    }
+    // Drive a real CaptureWidget (as in
+    // testTextToolAddsSecondTextInOneClick) so the clamp is actually
+    // exercised rather than skipped when no top-level widget exists.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+
     // Must not crash, and must not divide by zero internally. The slot is
     // private, so invoke it through the meta-object (as the side panel
-    // signal would).
+    // signal would). Returning to a sane size afterwards must work.
     QVERIFY(QMetaObject::invokeMethod(
-      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 0)));
+      &capture, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 0)));
     QVERIFY(QMetaObject::invokeMethod(
-      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, -5)));
+      &capture, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, -5)));
     QVERIFY(QMetaObject::invokeMethod(
-      cw, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 10)));
+      &capture, "onGridSizeChanged", Qt::DirectConnection, Q_ARG(int, 10)));
+    capture.close();
 }
 
 // A '-' inside the file portion must survive unpacking (path segment of
@@ -1025,7 +1025,11 @@ void SlickShotTests::testAddTaskSaveIsIgnored()
     req.addTask(CaptureRequest::SAVE);
     QVERIFY(!(req.tasks() & CaptureRequest::SAVE));
 
-    req.addTask(CaptureRequest::COPY);
+    // Combined masks: the SAVE bit is stripped with a warning, the rest
+    // applies — no SAVE-without-path slips through.
+    req.addTask(static_cast<CaptureRequest::ExportTask>(CaptureRequest::SAVE |
+                                                        CaptureRequest::COPY));
+    QVERIFY(!(req.tasks() & CaptureRequest::SAVE));
     QVERIFY(req.tasks() & CaptureRequest::COPY);
 
     req.removeTask(CaptureRequest::COPY);

@@ -50,6 +50,7 @@ void InvertTool::invalidateCache()
 {
     m_effectValid = false;
     m_cachedEffect = QImage();
+    m_hasEntrySourceKey = false;
 }
 
 void InvertTool::drawStart(const CaptureContext& context)
@@ -106,13 +107,21 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
         return;
     }
 
-    // During composeRange the tools paint INTO this pixmap, advancing its
-    // cacheKey on every pass, so a key that includes it never hits there
-    // and the inverted fringe is recomputed on every undo/redo/commit.
-    // The selection + ratio are the stable inputs during a compose;
-    // invalidateCache() (called on move/resize) drops stale entries when
-    // the underlying screenshot itself changes.
-    const EffectKey key{ selection, 0, pixelRatio };
+    // Source identity for the cache key. composeRange paints tools into
+    // this very pixmap, so its cacheKey advances on every paint of every
+    // tool — including this tool's own draw below — and keying on the live
+    // value would miss on every paint. Sample it at compose entry instead:
+    // the first paint of a compose sees the pristine source (the screenshot
+    // plus any below-effect tools already composited), and paints of the
+    // same compose reuse that sample. A below-effect edit changes the
+    // composed pixmap, so the next compose samples a new key and the stale
+    // effect recomputes. invalidateCache() (own move/resize) still drops
+    // entries when this tool itself changes.
+    if (!m_hasEntrySourceKey) {
+        m_entrySourceKey = pixmap.cacheKey();
+        m_hasEntrySourceKey = true;
+    }
+    const EffectKey key{ selection, m_entrySourceKey, pixelRatio };
     if (!m_effectValid || !(m_effectKey == key)) {
         const QRect selectionScaled =
           QRect(qRound(selection.x() * pixelRatio),
@@ -131,6 +140,10 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     }
 
     painter.drawImage(selection, m_cachedEffect);
+    // This paint mutated the shared pixmap (advancing its cacheKey), so the
+    // next paint must re-sample the source identity rather than reuse the
+    // stale entry sample.
+    m_hasEntrySourceKey = false;
 }
 
 void InvertTool::drawSearchArea(QPainter& painter, const QPixmap& pixmap)

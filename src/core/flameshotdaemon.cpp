@@ -162,9 +162,11 @@ FlameshotDaemon::FlameshotDaemon()
     // pay its up-to-500 ms frame wait on the hotkey path (the CaptureWidget
     // ctor grabs synchronously). Doing it once at idle moves that cost off
     // activation; later captures reuse the duplication with a 0 ms timeout.
+    // Warm every screen, not just the primary: the first capture on a
+    // secondary HDR monitor would otherwise still pay the warm-up cost.
     QTimer::singleShot(5000, this, []() {
-        if (QScreen* primary = QGuiApplication::primaryScreen()) {
-            (void)WindowsHdrCapture::grabScreen(primary);
+        for (QScreen* screen : QGuiApplication::screens()) {
+            (void)WindowsHdrCapture::grabScreen(screen);
         }
     });
 #endif

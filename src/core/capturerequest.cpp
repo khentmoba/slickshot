@@ -55,13 +55,16 @@ QRect CaptureRequest::pinWindowGeometry() const
 
 void CaptureRequest::addTask(CaptureRequest::ExportTask task)
 {
-    if (task == SAVE) {
+    if (task & SAVE) {
         // SAVE needs a path (see addSaveTask). Throwing here would abort
-        // the process if it ever bubbled out of a Qt slot, so log and
-        // ignore instead: a misuse becomes a no-op, not a crash.
+        // the process if it ever bubbled out of a Qt slot, so strip the
+        // SAVE bit with a warning instead: a misuse becomes a no-op for
+        // SAVE (other bits in a combined mask still apply), not a crash
+        // and not a SAVE-without-path.
         qWarning() << "CaptureRequest::addTask(SAVE) ignored; "
                       "use addSaveTask(path)";
-        return;
+        task = static_cast<ExportTask>(static_cast<int>(task) &
+                                       ~static_cast<int>(SAVE));
     }
     m_tasks |= task;
 }

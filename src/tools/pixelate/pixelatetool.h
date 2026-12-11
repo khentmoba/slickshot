@@ -37,8 +37,12 @@ public slots:
     void onSizeChanged(int size) override;
 
 private:
-    // The effect is deterministic for a given selection, size, mode and source
-    // pixmap, so it is computed once and reused across paints.
+    // The effect is deterministic for a given selection, size, mode and
+    // source pixmap, so it is computed once and reused across paints. The
+    // key includes the source pixmap's cacheKey (identity of the pixels the
+    // effect was computed from): a below-effect tool edit changes the
+    // composed pixmap, advancing its cacheKey, so the effect recomputes.
+    // See process() for why the key is sampled at compose entry.
     struct EffectKey
     {
         QRect selection;
@@ -69,4 +73,7 @@ private:
     EffectKey m_effectKey;
     QImage m_cachedEffect;
     bool m_effectValid = false;
+    // Source cacheKey sampled at compose entry (see process()).
+    qint64 m_entrySourceKey = 0;
+    bool m_hasEntrySourceKey = false;
 };

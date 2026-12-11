@@ -213,8 +213,14 @@ bool deleteRegValue(HKEY root,
                     const std::wstring& valueName)
 {
     ScopedHKey hKey;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, hKey.get()) !=
-        ERROR_SUCCESS) {
+    const LSTATUS openStatus =
+      RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE, hKey.get());
+    if (openStatus == ERROR_FILE_NOT_FOUND) {
+        // The key (and therefore the value) is already gone: the desired
+        // end state, not a failure.
+        return true;
+    }
+    if (openStatus != ERROR_SUCCESS) {
         return false;
     }
     const LSTATUS status = RegDeleteValueW(hKey, valueName.c_str());
