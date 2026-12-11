@@ -632,7 +632,7 @@ int main(int argc, char* argv[])
                           << QObject::tr(
                                "Invalid region: screen %1 does not exist")
                                .arg(index);
-                        qApp->exit(1);
+                        delete qApp;
                         return 1;
                     }
                 }
@@ -747,7 +747,8 @@ int main(int argc, char* argv[])
                   << "The 'screen' command does not support "
                      "'--region screen<N>'.\n"
                      "See flameshot --help.\n";
-                exit(1);
+                delete qApp;
+                return 1;
             }
             req.setInitialSelection(Region().value(region).toRect());
         }
@@ -785,13 +786,14 @@ int main(int argc, char* argv[])
         bool someFlagSet = (autostart || notification || filename || tray ||
                             showHelp || mainColor || contrastColor || check);
         if (check) {
-            AbstractLogger err = AbstractLogger::error(AbstractLogger::Stderr);
+            AbstractLogger err(AbstractLogger::error(AbstractLogger::Stderr));
             bool ok = ConfigHandler().checkForErrors(&err);
             if (ok) {
                 AbstractLogger::info()
                   << QStringLiteral("No errors detected.\n");
                 goto finish;
             } else {
+                delete qApp;
                 return 1;
             }
         }

@@ -10,6 +10,7 @@
 #endif
 
 #include <QApplication>
+#include <QDebug>
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -266,6 +267,12 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
         s_keyboardHook = SetWindowsHookEx(
           WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
         if (s_keyboardHook == nullptr) {
+            // Without the hook, Win+Shift+S/PrtSc interception is dead;
+            // surface it (mirrors Flameshot::registerGlobalHotkeys) instead
+            // of failing silently.
+            qWarning() << "Flameshot: low-level keyboard hook could not be "
+                          "installed (error "
+                       << GetLastError() << ")";
             s_winShiftSConsumed = false;
             s_prntScrConsumed = false;
         }
@@ -276,12 +283,24 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
     UnregisterHotKey(NULL, 3);
     if (s_replaceSnippingTool) {
         // Fallback hotkeys in case hook is temporarily bypassed
-        RegisterHotKey(NULL, 1, MOD_NOREPEAT, VK_SNAPSHOT) ||
-          RegisterHotKey(NULL, 1, 0, VK_SNAPSHOT);
-        RegisterHotKey(NULL, 2, MOD_SHIFT | MOD_NOREPEAT, VK_SNAPSHOT) ||
-          RegisterHotKey(NULL, 2, MOD_SHIFT, VK_SNAPSHOT);
-        RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'S') ||
-          RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT, 'S');
+        if (!RegisterHotKey(NULL, 1, MOD_NOREPEAT, VK_SNAPSHOT) &&
+            !RegisterHotKey(NULL, 1, 0, VK_SNAPSHOT)) {
+            qWarning() << "Flameshot: PrintScreen hotkey could not be "
+                          "registered (error "
+                       << GetLastError() << ")";
+        }
+        if (!RegisterHotKey(NULL, 2, MOD_SHIFT | MOD_NOREPEAT, VK_SNAPSHOT) &&
+            !RegisterHotKey(NULL, 2, MOD_SHIFT, VK_SNAPSHOT)) {
+            qWarning() << "Flameshot: Shift+PrintScreen hotkey could not be "
+                          "registered (error "
+                       << GetLastError() << ")";
+        }
+        if (!RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'S') &&
+            !RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT, 'S')) {
+            qWarning() << "Flameshot: Win+Shift+S hotkey could not be "
+                          "registered (error "
+                       << GetLastError() << ")";
+        }
     }
 }
 #endif

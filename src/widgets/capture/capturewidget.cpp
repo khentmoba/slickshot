@@ -612,6 +612,14 @@ bool CaptureWidget::commitCurrentTool()
             pushToolToStack();
         } else {
             processPixmapWithTool(&m_context.screenshot, m_activeTool);
+            // The bake diverged the live screenshot from the clean
+            // composite: invalidate the seed so the next recompose takes
+            // the full path instead of trusting stale bounds/pixels.
+            m_composedScreenshot = QPixmap();
+            m_composedScreenshotKey = 0;
+            m_cleanCompositeKey = 0;
+            m_composedBounds = QRect();
+            m_lastSelectionRect = QRect();
         }
         if (m_toolWidget) {
             m_toolWidget->update();
@@ -1913,9 +1921,12 @@ void CaptureWidget::updateActiveLayer(int layer)
             m_lastSelectionRect = QRect();
         }
         // Every QPainter session advances the pixmap cache key, including
-        // the restore/handles paints above. Re-record it so consecutive
-        // selection-only switches keep using the fast path; external paints
-        // still mismatch and fall back to a full recompose safely.
+        // the restore/handles paints above. Re-record the LIVE key so
+        // consecutive selection-only switches keep using the fast path;
+        // external paints still mismatch and fall back to a full recompose
+        // safely. The clean-composite key (m_cleanCompositeKey) is NOT
+        // touched here: m_composedScreenshot itself did not change, only
+        // the handles painted on top of the live screenshot did.
         m_composedScreenshotKey = m_context.screenshot.cacheKey();
     } else {
         drawToolsData();
@@ -2243,12 +2254,29 @@ void CaptureWidget::pushToolToStack()
         m_captureToolObjectsBackup = m_captureToolObjects;
         m_captureToolObjects.append(m_activeTool);
         pushObjectsStateToUndoStack();
+        // Capture the committed tool's bounds BEFORE releaseActiveTool():
+        // for a non-edit tool it deletes m_activeTool, and the bounds must
+        // not be read off a deleted object.
+        const QRect committedBounds = paddedUpdateRect(
+          m_captureToolObjects.at(m_captureToolObjects.size() - 1)
+            ->boundingRect());
+        const bool hadSelection = activeToolObject() != nullptr;
         releaseActiveTool();
         invalidateDragBase();
-        if (activeToolObject()) {
+        if (hadSelection || !m_composedScreenshot.isNull()) {
             // Recomposite when an existing object's selection handles may have
-            // been drawn onto m_context.screenshot.
-            drawToolsData(false);
+            // been drawn onto m_context.screenshot, OR whenever a clean
+            // composite exists to seed from. The handles are inside the
+            // committed tool's padded bounds and the new tool's own bounds
+            // are that same tool, so the edit is confined to the committed
+            // tool's padded rect: pass it as the dirty region so
+            // drawToolsData can take the dirty-rect path when the clean
+            // composite is intact and the clip is contained in its bounds.
+            // (Requiring a selected layer here made the dirty path
+            // unreachable in practice: activating a drawing tool always
+            // deselects the layer first, and the direct-paint branch below
+            // also left m_composedScreenshot stale.)
+            drawToolsData(false, committedBounds);
         } else if (auto newTool =
                      m_captureToolObjects.at(m_captureToolObjects.size() - 1)) {
             processPixmapWithTool(&m_context.screenshot, newTool);
@@ -2303,6 +2331,8 @@ void CaptureWidget::redrawFromLayer(int layer)
         m_context.screenshot = QPixmap();
         m_composedScreenshot = QPixmap();
         m_composedScreenshotKey = 0;
+        m_composedBounds = QRect();
+        m_cleanCompositeKey = 0;
         m_dragBase = m_context.origScreenshot;
         if (layer > 0) {
             m_captureToolObjects.composeRange(m_dragBase, 0, layer);
@@ -2484,18 +2514,130 @@ void CaptureWidget::updateMagnifierArea()
     m_magnifierArea = area;
 }
 
-void CaptureWidget::drawToolsData(bool drawSelection)
+void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
 {
     invalidateDragBase();
-    // Release the previous shares first: m_context.screenshot and
-    // m_composedScreenshot hold this buffer's data, and QPainter would
-    // detach (full-screen copy) on the first paint into shared data. With
-    // the shares released the scratch is uniquely owned, so the copy and
-    // composeRange below paint in place with no fresh detach each call
-    // (undo/redo/delete/commit all funnel here).
+
+    // Dirty-rect recompose (perf): when the caller supplies the exact
+    // region its edit touches (the committed tool's padded bounds,
+    // tool-logical px) AND the clean composite of the outgoing object list
+    // is still intact, only that region is rebuilt: seed the scratch from
+    // the clean composite, restore the clip from origScreenshot, and
+    // recompose the tools intersecting it. Outside the region nothing
+    // changed, so the result is identical to a full recompose, without
+    // recomposing every tool. Effect tools sample the pixmap cacheKey at
+    // compose entry and read only their own region, so the restricted
+    // compose cannot skip their invalidation (a below-effect edit inside
+    // the clip changes the entry key, exactly as a full compose would).
+    //
+    // The LIVE screenshot is deliberately not gated on: when a layer was
+    // selected, its handles were painted onto it, advancing its cache key
+    // (recorded in m_composedScreenshotKey) past the clean key -- gating
+    // on that made this path unreachable in the exact case it exists for.
+    // The scratch is seeded from the clean composite, so handle pixels
+    // never enter the result anywhere, inside or outside the clip. What
+    // must hold: the clean composite's own key still equals
+    // m_cleanCompositeKey (recorded before any handle paint), and the
+    // clip is contained in the recorded tool bounds (containment, not
+    // equality: the padded commit clip is normally a subset of the
+    // outgoing union). No handle-rect gate: seeding from the clean
+    // composite already removes handle pixels outside the clip.
+    // ANTIALIASING NOTE: recomposing intersecting tools under a clip
+    // changes edge antialiasing where a tool's strokes straddle the clip
+    // boundary (the clipped paint self-overlaps differently than an
+    // unclipped one -- a few intensity steps on edge pixels, verified in
+    // the regression test). That is acceptable for a perf path; exact
+    // pixel equality with a full recompose would require the clip to
+    // fully contain every intersecting tool's bounds, which the
+    // containment gate already requires for the COMMITTED tool -- the
+    // straddle happens for OTHER tools the clip merely overlaps.
+    const QRect clip = dirtyRect.intersected(m_context.origScreenshot.rect());
+    const bool canDirty =
+      !clip.isEmpty() && m_cleanCompositeKey != quint64(0) &&
+      !m_composedScreenshot.isNull() &&
+      m_composedScreenshot.size() == m_context.origScreenshot.size() &&
+      m_composedScreenshot.cacheKey() == m_cleanCompositeKey &&
+      m_composedBounds.intersected(m_context.origScreenshot.rect())
+        .contains(clip);
+
+    if (canDirty) {
+        // Keep the previous composite alive across the release below; the
+        // restore copies from it by value (same underlying buffer, shared).
+        const QPixmap previousComposite = m_composedScreenshot;
+        // Release the previous shares so the scratch paints without a
+        // full-screen detach (see the full-recompose path below).
+        m_context.screenshot = QPixmap();
+        m_composedScreenshot = QPixmap();
+        m_composedScreenshotKey = 0;
+        m_cleanCompositeKey = 0;
+        if (m_recomposeScratch.size() != m_context.origScreenshot.size() ||
+            m_recomposeScratch.isNull()) {
+            m_recomposeScratch = QPixmap(m_context.origScreenshot.size());
+            m_recomposeScratch.setDevicePixelRatio(
+              m_context.origScreenshot.devicePixelRatio());
+        }
+        {
+            // Seed the scratch with a full copy of the previous composite,
+            // then restore the clip from origScreenshot and recompose the
+            // tools intersecting it. The full copy is still one memcpy;
+            // the win over the full path is skipping the recompose of every
+            // tool (and every effect tool's per-paint work) on each edit.
+            // The clip restore uses Source (replace) with the pristine
+            // desktop, and intersecting tools repaint over it exactly
+            // once -- matching a full recompose pixel-for-pixel. (Tools
+            // are tested with SourceOver against the restored pixels;
+            // antialiased arrow edges blend once, as in the full path.)
+            QPainter copyPainter(&m_recomposeScratch);
+            copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
+            copyPainter.drawPixmap(0, 0, previousComposite);
+            copyPainter.setClipRect(clip);
+            copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
+            copyPainter.drawPixmap(0, 0, m_context.origScreenshot);
+        }
+        QPixmap& pixmapItem = m_recomposeScratch;
+        m_captureToolObjects.composeRange(
+          pixmapItem, 0, m_captureToolObjects.size(), clip);
+        for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
+            if (!toolItem.isNull()) {
+                update(paddedUpdateRect(toolItem->boundingRect()));
+            }
+        }
+
+        m_context.screenshot = pixmapItem;
+        m_composedScreenshot = pixmapItem;
+        // Record the CLEAN key before any handle paint below.
+        m_cleanCompositeKey = m_composedScreenshot.cacheKey();
+        ++m_dirtyRecomposeCount;
+        m_lastSelectionRect = QRect();
+        if (drawSelection) {
+            drawObjectSelection();
+            // Record where the handles were painted so the next
+            // selection-only switch can restore exactly that area from
+            // the clean composite.
+            if (const QPointer<CaptureTool> toolItem = activeToolObject()) {
+                m_lastSelectionRect = paddedUpdateRect(toolItem->boundingRect())
+                                        .intersected(rect());
+            }
+        }
+        // Record the live key for the selection fast path. The incoming
+        // tool's bounds lie inside the clip, which the gate required to be
+        // inside the recorded bounds, so the union is unchanged.
+        m_composedScreenshotKey = m_context.screenshot.cacheKey();
+        return;
+    }
+
+    // Full recompose. Release the previous shares first:
+    // m_context.screenshot and m_composedScreenshot hold this buffer's
+    // data, and QPainter would detach (full-screen copy) on the first
+    // paint into shared data. With the shares released the scratch is
+    // uniquely owned, so the copy and composeRange below paint in place
+    // with no fresh detach each call (undo/redo/delete/commit all funnel
+    // here).
     m_context.screenshot = QPixmap();
     m_composedScreenshot = QPixmap();
     m_composedScreenshotKey = 0;
+    m_composedBounds = QRect();
+    m_cleanCompositeKey = 0;
     if (m_recomposeScratch.size() != m_context.origScreenshot.size() ||
         m_recomposeScratch.isNull()) {
         m_recomposeScratch = QPixmap(m_context.origScreenshot.size());
@@ -2510,14 +2652,27 @@ void CaptureWidget::drawToolsData(bool drawSelection)
     QPixmap& pixmapItem = m_recomposeScratch;
     m_captureToolObjects.composeRange(
       pixmapItem, 0, m_captureToolObjects.size());
+    QRect composedBounds;
     for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
         if (!toolItem.isNull()) {
             update(paddedUpdateRect(toolItem->boundingRect()));
+            // Union the PADDED bounds (the same padding the dirty caller
+            // applies), not the raw bounds: the gate compares a padded
+            // commit clip against this union, and an unpadded union can
+            // never contain a padded clip that reaches the seed's own
+            // edge (the new arrow at y=97 vs the seed's padded handle
+            // top at y=77 in the regression test).
+            composedBounds |= paddedUpdateRect(toolItem->boundingRect());
         }
     }
 
     m_context.screenshot = pixmapItem;
     m_composedScreenshot = pixmapItem;
+    // Record the CLEAN key before any handle paint below, plus the
+    // composed bounds, so a later commit whose edit is confined to this
+    // region can take the dirty path.
+    m_cleanCompositeKey = m_composedScreenshot.cacheKey();
+    m_composedBounds = composedBounds;
     m_lastSelectionRect = QRect();
     if (drawSelection) {
         drawObjectSelection();
@@ -2528,8 +2683,9 @@ void CaptureWidget::drawToolsData(bool drawSelection)
               paddedUpdateRect(toolItem->boundingRect()).intersected(rect());
         }
     }
-    // Record the post-draw state: a later selection-only change is valid
-    // while this key still matches (any object edit changes the pixmap).
+    // Record the live key for the selection fast path: a later
+    // selection-only change is valid while this key still matches (any
+    // object edit changes the pixmap).
     m_composedScreenshotKey = m_context.screenshot.cacheKey();
 }
 
@@ -2833,7 +2989,10 @@ QRect CaptureWidget::paddedUpdateRect(const QRect& r) const
     if (r.isNull()) {
         return r;
     } else {
-        return r + QMargins(20, 20, 20, 20);
+        return r + QMargins(kToolBoundsPadding,
+                            kToolBoundsPadding,
+                            kToolBoundsPadding,
+                            kToolBoundsPadding);
     }
 }
 

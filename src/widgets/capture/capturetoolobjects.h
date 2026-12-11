@@ -25,7 +25,16 @@ public:
     // paints a patch, so it is safe to run on every mouse-move event.
     bool anyNear(const QPoint& pos) const;
     // Draws objects with index in [first, end) onto pixmap, in layer order.
-    void composeRange(QPixmap& pixmap, int first, int end) const;
+    // When clipRect is valid, only paints clipped to it (objects whose
+    // boundingRect does not intersect it are skipped entirely -- every
+    // tool paints only inside its boundingRect, the effect tools read
+    // only their own region from the pixmap, and the pixelate fringe is
+    // inside its bounds), so a dirty-rect recompose can restrict itself
+    // to the affected area instead of recomposing every tool.
+    void composeRange(QPixmap& pixmap,
+                      int first,
+                      int end,
+                      const QRect& clipRect = QRect()) const;
     QPointer<CaptureTool> at(int index);
     CaptureToolObjects& operator=(const CaptureToolObjects& other);
 
