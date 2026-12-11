@@ -150,6 +150,8 @@ FlameshotDaemon::FlameshotDaemon()
     QTimer::singleShot(5000, this, []() {
         launcherutils::cleanupStaleOpenWithFiles(
           launcherutils::openWithTempDir());
+        // Same for updater temp installers whose script died mid-update.
+        AppUpdateInstaller::cleanupStaleUpdateTempDirs();
     });
 #endif
 
@@ -205,11 +207,10 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
 #endif
 }
 
-void FlameshotDaemon::copyToClipboard(const QPixmap& capture)
+bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
 {
     if (instance()) {
-        instance()->attachScreenshotToClipboard(capture);
-        return;
+        return instance()->attachScreenshotToClipboard(capture);
     }
 
     QByteArray data;
@@ -221,12 +222,12 @@ void FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachScreenshotToClipboard") << capture;
     if (kdsa.sendMessage(data)) {
-        return;
+        return true;
     }
     // Windows CLI subcommands never start the daemon, so there may be no
     // receiver for the message. The Windows clipboard survives this process,
     // so set it here instead of silently dropping the capture.
-    saveToClipboard(capture);
+    return saveToClipboard(capture);
 #else
     stream << capture;
     QDBusMessage m =
@@ -234,6 +235,9 @@ void FlameshotDaemon::copyToClipboard(const QPixmap& capture)
 
     m << data;
     call(m);
+    // The D-Bus call is fire-and-forget; the bytes were handed off, so
+    // report success (the daemon logs any clipboard write failure).
+    return true;
 #endif
 }
 
@@ -525,13 +529,14 @@ void FlameshotDaemon::editPin(PinWidget& existing)
     });
 }
 
-void FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap)
+bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap)
 {
     m_hostingClipboard = true;
     QClipboard* clipboard = QApplication::clipboard();
     clipboard->blockSignals(true);
-    saveToClipboard(pixmap);
+    const bool ok = saveToClipboard(pixmap);
     clipboard->blockSignals(false);
+    return ok;
 }
 
 // D-BUS / KDSingleApplication METHODS

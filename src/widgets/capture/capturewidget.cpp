@@ -113,6 +113,10 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
     connect(&m_xywhTimer, &QTimer::timeout, this, &CaptureWidget::xywhTick);
     // else xywhTick keeps triggering when not needed
     m_xywhTimer.setSingleShot(true);
+    m_persistTimer.setSingleShot(true);
+    m_persistTimer.setInterval(400);
+    connect(
+      &m_persistTimer, &QTimer::timeout, this, &CaptureWidget::flushPersistToolSettings);
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_QuitOnClose, false);
     setFocusPolicy(Qt::StrongFocus);
@@ -146,9 +150,11 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         m_context.screenshot =
           grabber.grabEntireDesktop(ok, preSelectedMonitor);
         if (!ok) {
-            // Error already logged in ScreenGrabber
+            // Error already logged in ScreenGrabber. Do not close() here:
+            // WA_DeleteOnClose destroys the widget inside close(), and the
+            // caller (Flameshot::gui) still reads isCaptureValid() on the
+            // returned pointer. Let the caller own and delete it.
             m_captureFailed = true;
-            this->close();
             return;
         }
         m_context.origScreenshot = m_context.screenshot;
@@ -336,6 +342,9 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
 
 CaptureWidget::~CaptureWidget()
 {
+    // Flush any debounced tool size/color so a capture completed right
+    // after adjusting them still persists the values.
+    flushPersistToolSettings();
 #if defined(Q_OS_MACOS)
     for (QWidget* widget : qApp->topLevelWidgets()) {
         QString className(widget->metaObject()->className());
@@ -1568,7 +1577,32 @@ void CaptureWidget::setState(CaptureToolButton* b)
         // The tool is active during the pressed().
         // This must be done in order to handle tool requests correctly.
         m_activeTool = b->tool();
-        m_activeTool->pressed(m_context);
+        // Exporting action tools (the ones that emit REQ_CAPTURE_DONE_OK)
+        // must be a no-op before any selection exists — reachable by
+        // keyboard shortcuts, they would otherwise export the whole screen
+        // and close the overlay. Exit also closes on press but exports
+        // nothing, so it stays available (Ctrl+W must work with no
+        // selection); drawing tools merely activate. This is the single gate.
+        bool exportsSelection = false;
+        switch (b->tool()->type()) {
+            case CaptureTool::TYPE_ACCEPT:
+            case CaptureTool::TYPE_COPY:
+            case CaptureTool::TYPE_SAVE:
+            case CaptureTool::TYPE_PIN:
+            case CaptureTool::TYPE_OPEN_APP:
+                exportsSelection = true;
+                break;
+#ifdef ENABLE_IMGUR
+            case CaptureTool::TYPE_IMAGEUPLOADER:
+                exportsSelection = true;
+                break;
+#endif
+            default:
+                break;
+        }
+        if (!exportsSelection || !extendedSelection().isEmpty()) {
+            m_activeTool->pressed(m_context);
+        }
         m_activeTool = backup;
     }
 
@@ -1586,6 +1620,10 @@ void CaptureWidget::setState(CaptureToolButton* b)
             m_activeButton->setChecked(false);
             m_activeButton = nullptr;
         }
+        // Persist the previous tool's pending size/color before reloading
+        // this tool's values from config (the snapshot in flush also
+        // protects against loss, this just writes it out immediately).
+        flushPersistToolSettings();
         m_context.toolSize = m_config.toolSize(activeButtonToolType());
         emit toolSizeChanged(m_context.toolSize);
         m_context.color = m_config.toolColor(activeButtonToolType());
@@ -1687,12 +1725,14 @@ void CaptureWidget::onToolSizeChanged(int t)
 
     m_context.toolSize = t;
 
-    // Persist the new size straight away. This was previously deferred until
-    // the NotifierBox finished hiding, which meant a size set from the side
-    // panel was never saved at all, since that path never shows the notifier,
-    // and a size set with the wheel or the keyboard was lost whenever the
-    // capture was completed before the notifier's timeout had elapsed.
-    m_config.setToolSize(activeButtonToolType(), t);
+    // Persist coalesced: wheel/slider ticks arrive at input rate and a
+    // QSettings write per tick stalls the capture UI thread. The flush runs
+    // 400 ms after the last change and again on destruction, so a size set
+    // just before completing the capture is still saved.
+    m_persistSize = true;
+    m_persistSizeTool = activeButtonToolType();
+    m_persistSizeValue = t;
+    schedulePersistToolSettings();
 
     CaptureTool* tool = activeButtonTool();
     if (tool && tool->showMousePreview()) {
@@ -1734,11 +1774,33 @@ void CaptureWidget::onToolSizeChanged(int t)
     }
 }
 
+void CaptureWidget::schedulePersistToolSettings()
+{
+    m_persistTimer.start();
+}
+
+void CaptureWidget::flushPersistToolSettings()
+{
+    m_persistTimer.stop();
+    if (m_persistSize) {
+        m_config.setToolSize(m_persistSizeTool, m_persistSizeValue);
+        m_persistSize = false;
+    }
+    if (m_persistColor) {
+        m_config.setToolColor(m_persistColorTool, m_persistColorValue);
+        m_persistColor = false;
+    }
+}
+
 void CaptureWidget::setDrawColor(const QColor& c)
 {
     m_context.color = c;
     if (m_context.color.isValid()) {
-        m_config.setToolColor(activeButtonToolType(), m_context.color);
+        // Coalesced like the tool size: color-wheel drags emit continuously.
+        m_persistColor = true;
+        m_persistColorTool = activeButtonToolType();
+        m_persistColorValue = c;
+        schedulePersistToolSettings();
         emit colorChanged(c);
         // Update mouse preview
         updateTool(activeButtonTool());

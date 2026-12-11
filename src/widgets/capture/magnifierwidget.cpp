@@ -60,14 +60,28 @@ QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
     }
 
     if (m_screenshotImage.isNull() && !m_screenshot.isNull()) {
-        m_screenshotImage = m_screenshot.toImage();
-        if (m_screenshotImage.format() != QImage::Format_ARGB32 &&
-            m_screenshotImage.format() != QImage::Format_RGB32 &&
-            m_screenshotImage.format() != QImage::Format_ARGB32_Premultiplied) {
-            m_screenshotImage =
-              m_screenshotImage.convertToFormat(QImage::Format_ARGB32);
+        // Convert only the patch window around the cursor, not the whole
+        // desktop: a full toImage() costs tens of MB of conversion on the
+        // first magnifier show. The window follows the sampled pixel, so
+        // the crop is re-taken whenever the cursor moves outside it.
+        const int half = m_pixels / 2 + 2;
+        const QRect window(centerPx.x() - half,
+                           centerPx.y() - half,
+                           2 * half,
+                           2 * half);
+        const QRect clamped = window.intersected(m_screenshot.rect());
+        if (!clamped.isNull()) {
+            m_screenshotImage = m_screenshot.copy(clamped).toImage();
+            if (m_screenshotImage.format() != QImage::Format_ARGB32 &&
+                m_screenshotImage.format() != QImage::Format_RGB32 &&
+                m_screenshotImage.format() !=
+                  QImage::Format_ARGB32_Premultiplied) {
+                m_screenshotImage =
+                  m_screenshotImage.convertToFormat(QImage::Format_ARGB32);
+            }
+            m_screenshotImage.setDevicePixelRatio(1.0);
+            m_screenshotImageOffset = clamped.topLeft();
         }
-        m_screenshotImage.setDevicePixelRatio(1.0);
     }
 
     const QImage::Format patchFormat = !m_screenshotImage.isNull()
@@ -79,11 +93,28 @@ QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
     if (!m_screenshotImage.isNull()) {
         const int topLeftX = centerPx.x() - m_magPixels;
         const int topLeftY = centerPx.y() - m_magPixels;
+        const QRect patchRect =
+          QRect(topLeftX, topLeftY, m_pixels, m_pixels)
+            .intersected(m_screenshot.rect());
+        // If the cursor left the cached window, re-sample from the pixmap.
+        if (patchRect.isEmpty() ||
+            !m_screenshotImage.rect()
+               .translated(m_screenshotImageOffset)
+               .contains(patchRect)) {
+            m_screenshotImage = QImage();
+            return samplePatch(centerPx, centerColor);
+        }
+        // Image-local source rect (m_screenshotImage covers only the cached
+        // window starting at m_screenshotImageOffset); destinations are
+        // patch-local, so both use the same local frame.
         const QRect srcRect = QRect(topLeftX, topLeftY, m_pixels, m_pixels)
-                                .intersected(m_screenshotImage.rect());
+                                .intersected(m_screenshotImage.rect()
+                                               .translated(
+                                                 m_screenshotImageOffset))
+          .translated(-m_screenshotImageOffset);
         if (!srcRect.isEmpty()) {
-            const int dstX = srcRect.x() - topLeftX;
-            const int dstY = srcRect.y() - topLeftY;
+            const int dstX = srcRect.x() + m_screenshotImageOffset.x() - topLeftX;
+            const int dstY = srcRect.y() + m_screenshotImageOffset.y() - topLeftY;
             const size_t rowBytes = static_cast<size_t>(srcRect.width()) * 4;
             for (int row = 0; row < srcRect.height(); ++row) {
                 const uchar* srcRow =

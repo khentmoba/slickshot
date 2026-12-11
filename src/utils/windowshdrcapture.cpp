@@ -360,13 +360,25 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
     return image;
 }
 
-// Grabs one desktop image through the cached duplication. The caller owns
+// One acquired frame copied into CPU memory. The LUT conversion runs after
+// the caller releases g_captureMutex, so it never serialises other grabs.
+struct CapturedFrame
+{
+    std::vector<uchar> fp16;
+    size_t rowBytes = 0;
+    int width = 0;
+    int height = 0;
+    ScRgbToSrgbLut lut;
+};
+
+// Grabs one desktop frame through the cached duplication. The caller owns
 // retry and fallback decisions so a successful retry does not log a fallback.
 struct CaptureAttempt
 {
-    QImage image;
+    CapturedFrame frame;
     const char* failureReason = nullptr;
     HRESULT hr = S_OK;
+    bool failed() const { return failureReason != nullptr; }
 };
 
 CaptureAttempt captureOutput(CaptureCache& cache,
@@ -466,18 +478,30 @@ CaptureAttempt captureOutput(CaptureCache& cache,
     if (FAILED(hr)) {
         return { {}, "Map", hr };
     }
-    ensureScRgbToSrgbLut(cache.lut, sdrWhiteNits);
-    QImage image =
-      convertScRgbToSdrWithLut(static_cast<const uchar*>(mapped.pData),
-                               static_cast<qsizetype>(mapped.RowPitch),
-                               static_cast<int>(width),
-                               static_cast<int>(height),
-                               cache.lut);
-    cache.context->Unmap(cache.staging.Get(), 0);
-    if (image.isNull()) {
-        return { {}, "QImage allocation", S_OK };
+    // Copy the mapped FP16 rows out while the caller holds the lock; the
+    // per-pixel LUT conversion happens after the lock is released.
+    CapturedFrame captured;
+    captured.width = static_cast<int>(width);
+    captured.height = static_cast<int>(height);
+    captured.rowBytes = static_cast<size_t>(width) * 4 * sizeof(quint16);
+    captured.fp16.resize(captured.rowBytes * static_cast<size_t>(height));
+    for (UINT y = 0; y < height; ++y) {
+        const uchar* srcRow =
+          reinterpret_cast<const uchar*>(mapped.pData) +
+          static_cast<size_t>(y) * mapped.RowPitch;
+        std::memcpy(captured.fp16.data() + static_cast<size_t>(y) * captured.rowBytes,
+                    srcRow,
+                    captured.rowBytes);
     }
-    return { image, nullptr, S_OK };
+    cache.context->Unmap(cache.staging.Get(), 0);
+    // Reuse the persistent per-monitor LUT (built once per SDR-white level);
+    // ensureScRgbToSrgbLut only rebuilds when the level changed.
+    ensureScRgbToSrgbLut(cache.lut, sdrWhiteNits);
+    captured.lut = cache.lut;
+    if (captured.fp16.empty()) {
+        return { {}, "frame copy", S_OK };
+    }
+    return { std::move(captured), nullptr, S_OK };
 }
 
 bool prepareOutput(CaptureCache& cache,
@@ -541,54 +565,69 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     }
 
     // A duplication and its immediate context cannot be used concurrently.
-    // Keep the lock through acquisition, GPU readback and conversion.
+    // Keep the lock through acquisition and the FP16 readback copy only;
+    // the LUT conversion below runs after the lock is released.
     ensureCleanupRegistered();
-    std::lock_guard<std::mutex> lock(g_captureMutex);
-    // Drop unplugged outputs so an old HMONITOR cannot retain GPU resources.
-    pruneRemovedOutputs();
-    CaptureCache& cache = g_captureCaches[monitor];
-    DXGI_OUTPUT_DESC1 outputDesc{};
-    if (!prepareOutput(cache, monitor, monitorInfo, outputDesc)) {
-        return {};
-    }
-    const bool reusedDuplication = cache.duplication.Get() != nullptr;
-
-    // Stage 2: DXGI confirms the output is in HDR mode
-    if (!isCapturableHdrOutput(outputDesc) ||
-        (!reusedDuplication && !createDeviceAndDuplication(cache))) {
-        cache = CaptureCache{};
-        return {};
-    }
-
-    CaptureAttempt attempt =
-      captureOutput(cache, outputDesc, sdrWhiteNits, reusedDuplication);
-    if (attempt.image.isNull() && reusedDuplication) {
-        bool ready;
-        if (attempt.hr == DXGI_ERROR_WAIT_TIMEOUT) {
-            // A still desktop has no new frame on a persistent duplication.
-            // Restart just the duplication in that case, retaining the device.
-            cache.duplication.Reset();
-            ready = duplicateOutput(cache);
-        } else {
-            // Access lost, device removed and similar: rebuild everything
-            cache = CaptureCache{};
-            ready = prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
-                    isCapturableHdrOutput(outputDesc) &&
-                    createDeviceAndDuplication(cache);
+    CaptureAttempt attempt;
+    {
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        // Drop unplugged outputs so an old HMONITOR cannot retain GPU resources.
+        pruneRemovedOutputs();
+        CaptureCache& cache = g_captureCaches[monitor];
+        DXGI_OUTPUT_DESC1 outputDesc{};
+        if (!prepareOutput(cache, monitor, monitorInfo, outputDesc)) {
+            return {};
         }
-        if (!ready) {
+        const bool reusedDuplication = cache.duplication.Get() != nullptr;
+
+        // Stage 2: DXGI confirms the output is in HDR mode
+        if (!isCapturableHdrOutput(outputDesc) ||
+            (!reusedDuplication && !createDeviceAndDuplication(cache))) {
             cache = CaptureCache{};
             return {};
         }
-        attempt = captureOutput(cache, outputDesc, sdrWhiteNits, false);
-    }
-    if (attempt.image.isNull()) {
-        logFallback(attempt.failureReason, attempt.hr);
-        cache = CaptureCache{};
-        return {};
+
+        attempt =
+          captureOutput(cache, outputDesc, sdrWhiteNits, reusedDuplication);
+        if (attempt.failed() && reusedDuplication) {
+            bool ready;
+            if (attempt.hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                // A still desktop has no new frame on a persistent duplication.
+                // Restart just the duplication in that case, retaining the device.
+                cache.duplication.Reset();
+                ready = duplicateOutput(cache);
+            } else {
+                // Access lost, device removed and similar: rebuild everything
+                cache = CaptureCache{};
+                ready = prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
+                        isCapturableHdrOutput(outputDesc) &&
+                        createDeviceAndDuplication(cache);
+            }
+            if (!ready) {
+                cache = CaptureCache{};
+                return {};
+            }
+            attempt = captureOutput(cache, outputDesc, sdrWhiteNits, false);
+        }
+        if (attempt.failed()) {
+            logFallback(attempt.failureReason, attempt.hr);
+            cache = CaptureCache{};
+            return {};
+        }
     }
 
-    QPixmap pixmap = QPixmap::fromImage(attempt.image);
+    // Lock released: convert the copied FP16 frame without serialising
+    // concurrent grabs behind g_captureMutex.
+    const QImage image = convertScRgbToSdrWithLut(
+      attempt.frame.fp16.data(),
+      static_cast<qsizetype>(attempt.frame.rowBytes),
+      attempt.frame.width,
+      attempt.frame.height,
+      attempt.frame.lut);
+    if (image.isNull()) {
+        return {};
+    }
+    QPixmap pixmap = QPixmap::fromImage(image);
     // Same device pixel ratio as QScreen::grabWindow() gives a full screen grab
     pixmap.setDevicePixelRatio(screen->devicePixelRatio());
     return pixmap;

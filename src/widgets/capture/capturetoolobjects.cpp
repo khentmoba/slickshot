@@ -164,21 +164,19 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         if (patch.size() != area.size()) {
             patch = QPixmap(area.size());
         }
-        // QPixmap(size) can have no alpha channel. fill(transparent) gives it
-        // one, so the patch starts fully transparent, not black.
-        patch.fill(Qt::transparent);
 
         // Draw only this object, and only inside its own area, so objects
         // above it cannot leak into the result.
-        {
-            QPainter painter(&patch);
+        // Paint straight into a CPU QImage instead of a QPixmap: converting
+        // the pixmap back with toImage() forces a GPU->CPU readback on every
+        // hover move (updateCursor runs per mouse-move event).
+        QImage image(area.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        if (!image.isNull()) {
+            QPainter painter(&image);
             painter.translate(-area.topLeft());
             toolItem->drawSearchArea(painter, patch);
-        }
-        QImage image = patch.toImage();
-        if (image.format() != QImage::Format_ARGB32 &&
-            image.format() != QImage::Format_ARGB32_Premultiplied) {
-            image = image.convertToFormat(QImage::Format_ARGB32);
+            painter.end();
         }
         for (int row = 0; row < image.height(); ++row) {
             const QRgb* scan =

@@ -252,7 +252,7 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
     }
 }
 
-void saveToClipboardMime(const QPixmap& capture, const QString& imageType)
+bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
 {
     QByteArray array;
     QBuffer buffer{ &array };
@@ -263,7 +263,7 @@ void saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     if (!imageWriter.write(capture.toImage())) {
         AbstractLogger::error()
           << QObject::tr("Error while saving to clipboard");
-        return;
+        return false;
     }
 
     auto* mimeData = new QMimeData();
@@ -293,11 +293,12 @@ void saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     mimeData->setData("image/" + imageType, array);
     QApplication::clipboard()->setMimeData(mimeData);
 #endif
+    return true;
 }
 
 // If data is saved to the clipboard before the notification is sent via
 // dbus, the application freezes.
-void saveToClipboard(const QPixmap& capture)
+bool saveToClipboard(const QPixmap& capture)
 {
     // If we are able to properly save the file, save the file and copy to
     // clipboard.
@@ -312,22 +313,26 @@ void saveToClipboard(const QPixmap& capture)
 #if defined(Q_OS_MACOS)
     // On macOS, setPixmap uses lazy clipboard which fails when the
     // process exits ("Cannot keep promise"). Always use serialized bytes.
-    saveToClipboardMime(capture,
-                        ConfigHandler().useJpgForClipboard() ? "jpeg" : "png");
+    return saveToClipboardMime(
+      capture, ConfigHandler().useJpgForClipboard() ? "jpeg" : "png");
 #else
     if (ConfigHandler().useJpgForClipboard()) {
-        saveToClipboardMime(capture, "jpeg");
-    } else {
-#if defined(Q_OS_UNIX)
-        if (DesktopInfo().waylandDetected()) {
-            saveToClipboardMime(capture, "png");
-        } else {
-            QApplication::clipboard()->setPixmap(capture);
-        }
-#else
-        QApplication::clipboard()->setPixmap(capture);
-#endif
+        return saveToClipboardMime(capture, "jpeg");
     }
+#if defined(Q_OS_UNIX)
+    if (DesktopInfo().waylandDetected()) {
+        return saveToClipboardMime(capture, "png");
+    }
+#endif
+    // Qt exposes no failure return for setPixmap; the detectable failure
+    // (null pixmap, which exportCapture could pass) is guarded here, while
+    // a real clipboard rejection is at least visible in the log.
+    if (capture.isNull()) {
+        AbstractLogger::error() << QObject::tr("Error while saving to clipboard");
+        return false;
+    }
+    QApplication::clipboard()->setPixmap(capture);
+    return true;
 #endif
 }
 

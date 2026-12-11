@@ -131,16 +131,12 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
                         s_winShiftSConsumed = true;
                         winShiftConsumedAt.start();
                         if (!isRepeat) {
-                            // Suppress Start Menu without triggering Ctrl+Shift
-                            // keyboard layout switches
-                            INPUT inputs[2] = {};
-                            inputs[0].type = INPUT_KEYBOARD;
-                            inputs[0].ki.wVk = 0xFF;
-                            inputs[1].type = INPUT_KEYBOARD;
-                            inputs[1].ki.wVk = 0xFF;
-                            inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-                            SendInput(2, inputs, sizeof(INPUT));
-
+                            // No SendInput here: a blocking syscall inside
+                            // WH_KEYBOARD_LL can get the hook silently
+                            // removed (timeout), and injected 0xFF keys leak
+                            // into the focused app. Consuming the 'S'
+                            // keydown and keyup (return 1) below already
+                            // suppresses Start Menu / Snipping Tool.
                             // Asynchronously trigger capture so hook returns
                             // immediately (< 1ms)
                             QMetaObject::invokeMethod(

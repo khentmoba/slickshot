@@ -34,7 +34,7 @@ public:
     static void createPin(const QPixmap& capture, QRect geometry);
     static CaptureRequest buildEditPinRequest(const PinWidget& existing);
     static void editPin(PinWidget& pinned);
-    static void copyToClipboard(const QPixmap& capture);
+    static bool copyToClipboard(const QPixmap& capture);
     static void copyToClipboard(const QString& text,
                                 const QString& notification = "");
     static bool isThisInstanceHostingWidgets();
@@ -73,7 +73,7 @@ private:
     void quitIfIdle();
     bool ownsClipboard() const;
     void attachPin(const QPixmap& pixmap, QRect geometry);
-    void attachScreenshotToClipboard(const QPixmap& pixmap);
+    bool attachScreenshotToClipboard(const QPixmap& pixmap);
 
     void attachPin(const QByteArray& data);
     void attachScreenshotToClipboard(const QByteArray& screenshot);
