@@ -48,11 +48,7 @@ CaptureTool* AcceptTool::copy(QObject* parent)
 
 void AcceptTool::pressed(CaptureContext& context)
 {
+    Q_UNUSED(context)
     emit requestAction(REQ_CAPTURE_DONE_OK);
-    if (context.request.tasks() & CaptureRequest::PIN) {
-        QRect geometry = context.selection;
-        geometry.moveTopLeft(geometry.topLeft() + context.widgetOffset);
-        context.request.addTask(CaptureRequest::PIN);
-    }
     emit requestAction(REQ_CLOSE_GUI);
 }

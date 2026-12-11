@@ -5,6 +5,9 @@
 #include "core/flameshot.h"
 #include "utils/confighandler.h"
 #include "utils/shortcututils.h"
+#if defined(Q_OS_WIN)
+#include "utils/windowshdrcapture.h"
+#endif
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -72,6 +75,48 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
             intlBackslashConsumed = false;
         }
 
+        // If a keyup was missed (focus changed between down and up), the key
+        // is physically up at the next event. Clearing the consumed flag
+        // only on OTHER keys' events gives saw-up memory: the key's own
+        // keyup must keep its swallow below, and its own next keydown's
+        // async state already reads down, so the saw-up from an intervening
+        // other-key event is what marks that press fresh. A press after a
+        // fully missed event stream falls back to the 5 s expiry above.
+        // saw-up is cleared once the fresh press consumes it, so held-key
+        // auto-repeat (no intervening observed up) still suppresses.
+        static bool winShiftSSawUp = false;
+        static bool prntScrSawUp = false;
+        static bool intlBackslashSawUp = false;
+        const bool sDownNow = (GetAsyncKeyState('S') & 0x8000) != 0;
+        const bool prntDownNow = (GetAsyncKeyState(VK_SNAPSHOT) & 0x8000) != 0;
+        const bool intlDownNow = (GetAsyncKeyState(VK_OEM_102) & 0x8000) != 0;
+        // vkCode is always uppercase; 's' would be VK_F4.
+        const bool isSKey = (pKey->vkCode == 'S');
+        if (!isSKey && !sDownNow) {
+            winShiftSSawUp = true;
+        }
+        if (pKey->vkCode != VK_SNAPSHOT && !prntDownNow) {
+            prntScrSawUp = true;
+        }
+        if (pKey->vkCode != VK_OEM_102 && !intlDownNow) {
+            intlBackslashSawUp = true;
+        }
+        if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && isSKey &&
+            winShiftSSawUp && sDownNow) {
+            winShiftSSawUp = false;
+            s_winShiftSConsumed = false;
+        }
+        if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+            pKey->vkCode == VK_SNAPSHOT && prntScrSawUp && prntDownNow) {
+            prntScrSawUp = false;
+            s_prntScrConsumed = false;
+        }
+        if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+            pKey->vkCode == VK_OEM_102 && intlBackslashSawUp && intlDownNow) {
+            intlBackslashSawUp = false;
+            intlBackslashConsumed = false;
+        }
+
         // ISO layouts report the key between Left Shift and Z as VK_OEM_102
         // (scan code 0x56), while Qt maps it to Key_Backslash and QHotkey
         // registers VK_OEM_5. When Ctrl+\  is the capture shortcut, honour the
@@ -112,8 +157,7 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
         }
 
         if (s_replaceSnippingTool &&
-            (pKey->vkCode == 'S' || pKey->vkCode == 's' ||
-             pKey->vkCode == VK_SNAPSHOT)) {
+            (pKey->vkCode == 'S' || pKey->vkCode == VK_SNAPSHOT)) {
             bool winDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
                            (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
             bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -122,7 +166,7 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
 
             // Intercept Win + Shift + S (Windows Snipping Tool default
             // shortcut)
-            if (pKey->vkCode == 'S' || pKey->vkCode == 's') {
+            if (pKey->vkCode == 'S') {
                 if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
                     if (winDown && shiftDown && !ctrlDown && !altDown) {
                         const bool isRepeat =
@@ -322,6 +366,11 @@ bool GlobalShortcutFilter::nativeEventFilter(const QByteArray& eventType,
         msg->message == WM_DISPLAYCHANGE) {
         s_winShiftSConsumed = false;
         s_prntScrConsumed = false;
+        if (msg->message == WM_DISPLAYCHANGE) {
+            // HDR verdicts and monitor handles may have changed; re-probe
+            // on the next capture instead of trusting the cache.
+            WindowsHdrCapture::invalidateHdrCache();
+        }
         QMetaObject::invokeMethod(
           this,
           [this]() {

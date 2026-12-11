@@ -22,6 +22,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include <d3d11.h>
@@ -80,15 +81,18 @@ LONG getDeviceInfo(T& info,
 }
 
 // Returns the monitor's SDR white level in nits when Windows reports
-// advanced color as enabled for it, or 0 otherwise (or if the query fails).
+// advanced color as enabled for it, or 0.0 for a successful probe on a
+// non-HDR monitor. Returns std::nullopt when any DisplayConfig query fails
+// (a transient probe failure the caller must not cache as an SDR verdict).
 // Only DisplayConfig is used here, so SDR monitors never touch DXGI.
-double advancedColorSdrWhiteNits(const MONITORINFOEXW& monitorInfo)
+std::optional<double> advancedColorSdrWhiteNits(
+  const MONITORINFOEXW& monitorInfo)
 {
     UINT32 pathCount = 0;
     UINT32 modeCount = 0;
     if (GetDisplayConfigBufferSizes(
           QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) {
-        return 0.0;
+        return std::nullopt;
     }
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
     std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
@@ -98,7 +102,7 @@ double advancedColorSdrWhiteNits(const MONITORINFOEXW& monitorInfo)
                            &modeCount,
                            modes.data(),
                            nullptr) != ERROR_SUCCESS) {
-        return 0.0;
+        return std::nullopt;
     }
     paths.resize(pathCount);
 
@@ -107,8 +111,10 @@ double advancedColorSdrWhiteNits(const MONITORINFOEXW& monitorInfo)
         if (getDeviceInfo(source,
                           DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
                           path.sourceInfo.adapterId,
-                          path.sourceInfo.id) != ERROR_SUCCESS ||
-            std::wcscmp(source.viewGdiDeviceName, monitorInfo.szDevice) != 0) {
+                          path.sourceInfo.id) != ERROR_SUCCESS) {
+            return std::nullopt;
+        }
+        if (std::wcscmp(source.viewGdiDeviceName, monitorInfo.szDevice) != 0) {
             continue;
         }
 
@@ -118,7 +124,10 @@ double advancedColorSdrWhiteNits(const MONITORINFOEXW& monitorInfo)
                         DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
                         path.targetInfo.adapterId,
                         path.targetInfo.id);
-        if (colorResult != ERROR_SUCCESS || !color.advancedColorEnabled) {
+        if (colorResult != ERROR_SUCCESS) {
+            return std::nullopt;
+        }
+        if (!color.advancedColorEnabled) {
             return 0.0;
         }
 
@@ -131,7 +140,7 @@ double advancedColorSdrWhiteNits(const MONITORINFOEXW& monitorInfo)
                           path.targetInfo.adapterId,
                           path.targetInfo.id) != ERROR_SUCCESS ||
             white.SDRWhiteLevel == 0) {
-            return 0.0;
+            return std::nullopt;
         }
         return white.SDRWhiteLevel / 1000.0 * kScRgbWhiteNits;
     }
@@ -194,10 +203,17 @@ std::map<HMONITOR, CaptureCache> g_captureCaches;
 std::mutex g_captureMutex;
 std::once_flag g_cleanupRegistered;
 
+// Cached DisplayConfig verdict per monitor: probing costs two
+// DisplayConfigGetDeviceInfo calls, which SDR monitors would otherwise pay
+// on every capture. Keyed by HMONITOR; dropped on display changes via
+// invalidateHdrCache() and pruned when a monitor disappears.
+std::map<HMONITOR, double> g_hdrWhiteNitsByMonitor;
+
 void cleanupCaptureCaches()
 {
     std::lock_guard<std::mutex> lock(g_captureMutex);
     g_captureCaches.clear();
+    g_hdrWhiteNitsByMonitor.clear();
 }
 
 void ensureCleanupRegistered()
@@ -216,6 +232,16 @@ void pruneRemovedOutputs()
         info.cbSize = static_cast<DWORD>(sizeof(info));
         if (!GetMonitorInfoW(it->first, &info)) {
             it = g_captureCaches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_hdrWhiteNitsByMonitor.begin();
+         it != g_hdrWhiteNitsByMonitor.end();) {
+        MONITORINFO info{};
+        info.cbSize = static_cast<DWORD>(sizeof(info));
+        if (!GetMonitorInfoW(it->first, &info)) {
+            it = g_hdrWhiteNitsByMonitor.erase(it);
         } else {
             ++it;
         }
@@ -552,11 +578,40 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     }
 
     // Stage 1: DisplayConfig. SDR monitors stop here and keep the GDI path.
+    // The verdict is cached per monitor (see g_hdrWhiteNitsByMonitor) so SDR
+    // monitors do not pay two DisplayConfig queries on every capture.
+    double sdrWhiteNits = 0.0;
+    bool haveVerdict = false;
     MONITORINFOEXW monitorInfo{};
     monitorInfo.cbSize = static_cast<DWORD>(sizeof(monitorInfo));
-    const double sdrWhiteNits = GetMonitorInfoW(monitor, &monitorInfo)
-                                  ? advancedColorSdrWhiteNits(monitorInfo)
-                                  : 0.0;
+    {
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        const auto cached = g_hdrWhiteNitsByMonitor.find(monitor);
+        if (cached != g_hdrWhiteNitsByMonitor.end()) {
+            sdrWhiteNits = cached->second;
+            haveVerdict = true;
+        }
+    }
+    if (!haveVerdict) {
+        if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+            // Monitor could not be identified; do not cache a verdict.
+            return {};
+        }
+        const auto probed = advancedColorSdrWhiteNits(monitorInfo);
+        if (!probed.has_value()) {
+            // Transient probe failure: fall back to GDI without caching, so
+            // the next capture re-probes instead of pinning this monitor to
+            // the SDR path until the next display change.
+            return {};
+        }
+        sdrWhiteNits = probed.value();
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
+        pruneRemovedOutputs();
+    } else if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+        return {};
+    }
+
     if (sdrWhiteNits <= 0.0) {
         std::lock_guard<std::mutex> lock(g_captureMutex);
         pruneRemovedOutputs();
@@ -634,6 +689,12 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     // Same device pixel ratio as QScreen::grabWindow() gives a full screen grab
     pixmap.setDevicePixelRatio(screen->devicePixelRatio());
     return pixmap;
+}
+
+void WindowsHdrCapture::invalidateHdrCache()
+{
+    std::lock_guard<std::mutex> lock(g_captureMutex);
+    g_hdrWhiteNitsByMonitor.clear();
 }
 
 QImage WindowsHdrCapture::convertScRgbToSdr(const uchar* bits,

@@ -42,6 +42,14 @@ namespace WindowsHdrCapture {
 QPixmap grabScreen(QScreen* screen);
 
 /**
+ * @brief Drops the cached HDR verdicts (see grabScreen caching).
+ *
+ * Call after display changes (e.g. on WM_DISPLAYCHANGE) so a monitor that
+ * toggled HDR or Advanced Color is re-probed on the next capture.
+ */
+void invalidateHdrCache();
+
+/**
  * @brief Converts an FP16 scRGB desktop buffer to 8-bit sRGB.
  *
  * Normalizes values so that @p sdrWhiteNits becomes sRGB white (255), clamps

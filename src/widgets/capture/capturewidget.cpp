@@ -15,6 +15,7 @@
 #include "core/flameshot.h"
 #include "core/qguiappcurrentscreen.h"
 #include "tools/copy/copytool.h"
+#include "tools/marker/markertool.h"
 #include "utils/abstractlogger.h"
 #include "utils/geometryutils.h"
 #include "utils/screengrabber.h"
@@ -2415,7 +2416,27 @@ void CaptureWidget::updateMagnifierArea()
 void CaptureWidget::drawToolsData(bool drawSelection)
 {
     invalidateDragBase();
-    QPixmap pixmapItem = m_context.origScreenshot;
+    // Release the previous shares first: m_context.screenshot and
+    // m_composedScreenshot hold this buffer's data, and QPainter would
+    // detach (full-screen copy) on the first paint into shared data. With
+    // the shares released the scratch is uniquely owned, so the copy and
+    // composeRange below paint in place with no fresh detach each call
+    // (undo/redo/delete/commit all funnel here).
+    m_context.screenshot = QPixmap();
+    m_composedScreenshot = QPixmap();
+    m_composedScreenshotKey = 0;
+    if (m_recomposeScratch.size() != m_context.origScreenshot.size() ||
+        m_recomposeScratch.isNull()) {
+        m_recomposeScratch = QPixmap(m_context.origScreenshot.size());
+        m_recomposeScratch.setDevicePixelRatio(
+          m_context.origScreenshot.devicePixelRatio());
+    }
+    {
+        QPainter copyPainter(&m_recomposeScratch);
+        copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
+        copyPainter.drawPixmap(0, 0, m_context.origScreenshot);
+    }
+    QPixmap& pixmapItem = m_recomposeScratch;
     m_captureToolObjects.composeRange(
       pixmapItem, 0, m_captureToolObjects.size());
     for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
@@ -2449,7 +2470,14 @@ void CaptureWidget::drawObjectSelection()
         toolItem->drawObjectSelection(painter);
         // TODO move this elsewhere
         if (m_context.toolSize != toolItem->size()) {
-            m_context.toolSize = toolItem->size();
+            int userSize = toolItem->size();
+            // MarkerTool stores its thickness with kThicknessPadding baked
+            // in; never feed that back as the user-facing tool size, or every
+            // select-then-adjust cycle drifts the persisted size up.
+            if (toolItem->type() == CaptureTool::TYPE_MARKER) {
+                userSize = qMax(1, userSize - MarkerTool::kThicknessPadding);
+            }
+            m_context.toolSize = userSize;
         }
         // The Select tool stays checked so several objects can be picked up in
         // a row; every other tool is one-shot and hands control back to the
