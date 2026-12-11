@@ -70,6 +70,10 @@ private slots:
 
 private:
     void closeEditor();
+    // Re-measure m_textArea's size from the current font/text. Called from
+    // every mutator so boundingRect() is correct before the next paint
+    // (process() used to be the only place the size was set).
+    void refreshTextArea();
 
     QFont m_font;
     Qt::AlignmentFlag m_alignment;

@@ -37,10 +37,15 @@ private:
     void updateWidget();
     void finalize();
 
-    const QImage& cachedImage() const;
+    // Windowed CPU copy of the screenshot around the cursor (like the
+    // magnifier), refreshed when the cursor leaves it; never a full-desktop
+    // toImage() conversion on the UI thread.
+    const QImage& cachedImage(const QPoint& physicalCenter) const;
 
     QPixmap m_pixmap;
     mutable QImage m_cachedImage;
+    // Top-left of m_cachedImage inside m_pixmap (device pixels).
+    mutable QPoint m_cachedImageOffset;
     QImage m_previewImage;
     QColor m_color;
     QTimer m_extraZoomTimer;

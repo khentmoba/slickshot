@@ -10,7 +10,11 @@ class MagnifierWidget : public QWidget
 {
     Q_OBJECT
 public:
-    explicit MagnifierWidget(const QPixmap& p,
+    // The constructor takes a POINTER to the live screenshot, not a copy:
+    // after annotations are drawn the loupe must sample the current
+    // composite, and a by-value pixmap would pin the clean plate forever.
+    // A null pointer is tolerated (the loupe simply paints nothing).
+    explicit MagnifierWidget(const QPixmap* p,
                              const QColor& c,
                              bool isSquare,
                              QWidget* parent = nullptr);
@@ -34,7 +38,11 @@ private:
     bool m_square;
     QColor m_color;
     QColor m_borderColor;
-    QPixmap m_screenshot;
+    // Not owned: points at CaptureWidget's m_context.screenshot member.
+    const QPixmap* m_screenshot = nullptr;
+    // cacheKey of the screenshot the cached window/patch were sampled from;
+    // a mismatch invalidates both caches (annotations changed the image).
+    qint64 m_screenshotKey = 0;
     QImage m_screenshotImage;
     // Top-left of m_screenshotImage inside m_screenshot: only the patch
     // window around the cursor is converted, not the whole desktop.

@@ -285,13 +285,19 @@ ConfigHandler::ConfigHandler()
 #ifndef USE_PORTABLE_CONFIG
   : m_settings(QSettings::IniFormat,
                QSettings::UserScope,
-               qApp->organizationName(),
-               qApp->applicationName())
+               qApp != nullptr ? qApp->organizationName() : QStringLiteral(""),
+               qApp != nullptr ? qApp->applicationName() : QStringLiteral(""))
 #else
-  : m_settings(qApp->applicationDirPath() + "/flameshot.ini",
+  : m_settings(qApp != nullptr ? qApp->applicationDirPath()
+                               : QStringLiteral("."),
                QSettings::IniFormat)
 #endif
 {
+    // A null qApp (static init before QCoreApplication exists) must not
+    // dereference: fall back to an unnamed settings object. CODING_STANDARDS
+    // forbids pre-init QCoreApplication calls; construction with an empty
+    // org/app name simply yields no file until a real instance overwrites
+    // it on the next construction.
     static bool firstInitialization = true;
     if (firstInitialization) {
         // check for error every time the file changes
@@ -625,8 +631,17 @@ bool ConfigHandler::setShortcut(const QString& actionName,
 #endif
     };
 
+    // Per-key gate only (see setValue): a broken non-shortcut key must not
+    // make every shortcut edit fail. The shortcut's own value is validated
+    // by the reserved/duplicate checks below.
     if (hasError()) {
-        return false;
+        const QString setting = CONFIG_GROUP_SHORTCUTS "/" + actionName;
+        if (m_settings.contains(setting) &&
+            !KeySequence().check(m_settings.value(setting))) {
+            qWarning() << "ConfigHandler: shortcut" << actionName
+                       << "not written; its current value is invalid";
+            return false;
+        }
     }
 
     bool errorFlag = false;
@@ -687,12 +702,25 @@ void ConfigHandler::setValue(const QString& key, const QVariant& value)
         setErrorState(true);
         return;
     }
-    if (!hasError()) {
-        // don't let the file watcher initiate another error check
-        m_skipNextErrorCheck = true;
-        auto val = handler->representation(value);
-        m_settings.setValue(key, val);
+    // Audit: one bad key must not block every config write. Reads already
+    // degrade per key (value() falls back per key); the old blanket
+    // hasError() gate silently dropped unrelated writes (tool size/color
+    // persistence, shortcut edits) whenever ANY key was broken.
+    //
+    // Per-key gate: refused only when THIS write's own value fails the
+    // key's semantic check (writing garbage must not land), and logged by
+    // name. A valid new value for a currently-broken key is allowed - it
+    // is exactly how the key gets repaired; blocking it would make the
+    // error state unfixable through the API.
+    if (!handler->check(handler->representation(value))) {
+        qWarning() << "ConfigHandler: not writing" << key
+                   << "because the new value is invalid";
+        return;
     }
+    // don't let the file watcher initiate another error check
+    m_skipNextErrorCheck = true;
+    auto val = handler->representation(value);
+    m_settings.setValue(key, val);
 }
 
 QVariant ConfigHandler::value(const QString& key) const

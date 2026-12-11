@@ -117,10 +117,18 @@ void PixelateTool::onSizeChanged(int size)
 void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
 {
     const bool useInsecurePixelate = m_insecurePixelate;
-    // Audit F9: while the user is dragging this tool the effect is
-    // recomputed per paint; use fast scaling for the live preview and the
-    // smooth path only once committed (drawEnd has run).
-    const bool fastPreview = useInsecurePixelate && size() > 1 && m_dragging;
+    // Audit F9 (extended): while the user is dragging, all three effect
+    // paths recompute per mouse-move paint on the UI thread - the secure
+    // noise loop especially. During a drag draw a cheap translucent fill
+    // (like drawSearchArea) and run the full compute once on drawEnd.
+    if (m_dragging) {
+        const QRect bounds = boundingRect();
+        if (!bounds.isEmpty()) {
+            painter.fillRect(bounds, QBrush(QColor(0, 0, 0, 128)));
+        }
+        return;
+    }
+    const bool fastPreview = false;
 
     const qreal pixelRatio = pixmap.devicePixelRatio();
     if (pixelRatio <= 0.0 || pixmap.isNull()) {

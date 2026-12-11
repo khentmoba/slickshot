@@ -84,11 +84,17 @@ public slots:
 private:
     Flameshot();
     bool resolveAnyConfigErrors();
+    bool beginCapture();
+    void endCapture();
 
     // class members
     static Origin m_origin;
     bool m_haveExternalWidget;
     bool m_guiOpening = false;
+    // True while any capture (grab, monitor picker nested loop, or the
+    // capture window) is in progress. A second hotkey during that window
+    // must be ignored, never fail the in-progress capture.
+    bool m_captureInProgress = false;
 
     QPointer<CaptureWidget> m_captureWindow;
     QPointer<InfoWindow> m_infoWindow;
@@ -105,11 +111,13 @@ private:
 #endif
 
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+    void registerGlobalHotkeys();
     QHotkey* m_HotkeyScreenshotCapture;
     QHotkey* m_HotkeyScreenshotCaptureInstant;
     QHotkey* m_HotkeyInstantDirect;
 #endif
 #if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
+    void registerHistoryHotkey();
     QHotkey* m_HotkeyScreenshotHistory;
 #endif
 };

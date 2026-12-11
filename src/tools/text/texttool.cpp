@@ -195,11 +195,9 @@ void TextTool::process(QPainter& painter, const QPixmap& pixmap)
     const int val = 5;
     QFont orig_font = painter.font();
     QPen orig_pen = painter.pen();
-    QFontMetrics fm(m_font);
-    QSize fontsize(fm.boundingRect(QRect(), 0, m_text).size());
-    fontsize.setWidth(fontsize.width() + val * 2);
-    fontsize.setHeight(fontsize.height() + val * 2);
-    m_textArea.setSize(fontsize);
+    // Audit: measure once per text/font change (refreshTextArea), not on
+    // every paint/recompose; process() only reads the cached size.
+    const QSize fontsize = m_textArea.size();
     // draw text
     if (!editMode()) {
         painter.setFont(m_font);
@@ -222,10 +220,9 @@ void TextTool::process(QPainter& painter, const QPixmap& pixmap)
             painter.drawText(baseRect.translated(shadowOffset, shadowOffset),
                              m_alignment,
                              m_text);
-            painter.drawText(
-              baseRect.translated(shadowOffset, 0), m_alignment, m_text);
-            painter.drawText(
-              baseRect.translated(0, shadowOffset), m_alignment, m_text);
+            // Audit: the two axis-aligned halo passes at (shadowOffset, 0)
+            // and (0, shadowOffset) duplicated the diagonal corners;
+            // two passes (light + dark) keep the legibility halo.
         }
         painter.setPen(m_color);
         painter.drawText(baseRect, m_alignment, m_text);
@@ -270,6 +267,7 @@ void TextTool::drawStart(const CaptureContext& context)
 {
     m_color = context.color;
     m_size = context.toolSize;
+    refreshTextArea();
     // Keep the text area anchored where the click happened from the very
     // start. It used to stay at (0, 0) until drawEnd(), so the first paint and
     // the selection box could be placed at the top-left corner of the screen.
@@ -294,19 +292,36 @@ void TextTool::onSizeChanged(int size)
 {
     m_size = size;
     m_font.setPointSize(m_size + BASE_POINT_SIZE);
+    refreshTextArea();
     if (m_widget != nullptr) {
         m_widget->setFont(m_font);
     }
 }
 
+void TextTool::refreshTextArea()
+{
+    if (m_text.isEmpty()) {
+        m_textArea.setSize(QSize());
+        return;
+    }
+    const int val = 5;
+    const QFontMetrics fm(m_font);
+    QSize fontsize(fm.boundingRect(QRect(), 0, m_text).size());
+    fontsize.setWidth(fontsize.width() + val * 2);
+    fontsize.setHeight(fontsize.height() + val * 2);
+    m_textArea.setSize(fontsize);
+}
+
 void TextTool::updateText(const QString& newText)
 {
     m_text = newText;
+    refreshTextArea();
 }
 
 void TextTool::updateFamily(const QString& text)
 {
     m_font.setFamily(text);
+    refreshTextArea();
     if (m_textOld.isEmpty()) {
         ConfigHandler().setFontFamily(m_font.family());
     }
@@ -318,6 +333,7 @@ void TextTool::updateFamily(const QString& text)
 void TextTool::updateFontUnderline(const bool underlined)
 {
     m_font.setUnderline(underlined);
+    refreshTextArea();
     if (m_widget != nullptr) {
         m_widget->setFont(m_font);
     }
@@ -326,6 +342,7 @@ void TextTool::updateFontUnderline(const bool underlined)
 void TextTool::updateFontStrikeOut(const bool strikeout)
 {
     m_font.setStrikeOut(strikeout);
+    refreshTextArea();
     if (m_widget != nullptr) {
         m_widget->setFont(m_font);
     }
@@ -334,6 +351,7 @@ void TextTool::updateFontStrikeOut(const bool strikeout)
 void TextTool::updateFontWeight(const QFont::Weight weight)
 {
     m_font.setWeight(weight);
+    refreshTextArea();
     if (m_widget != nullptr) {
         m_widget->setFont(m_font);
     }
@@ -342,6 +360,7 @@ void TextTool::updateFontWeight(const QFont::Weight weight)
 void TextTool::updateFontItalic(const bool italic)
 {
     m_font.setItalic(italic);
+    refreshTextArea();
     if (m_widget != nullptr) {
         m_widget->setFont(m_font);
     }

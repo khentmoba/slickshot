@@ -125,6 +125,15 @@ bool saveCaptureAtomically(const QPixmap& capture,
     const QString ext = QFileInfo(filePath).suffix().toLower();
     QByteArray fmt = ext.toLatin1();
     if (fmt.isEmpty() || !QImageWriter::supportedImageFormats().contains(fmt)) {
+        // Audit: an explicit unsupported suffix (e.g. "shot.txt") used to
+        // keep its name while receiving PNG bytes from this fallback.
+        // Reject it at the save site instead so the caller can report the
+        // real problem rather than writing a misnamed file.
+        if (!ext.isEmpty()) {
+            errorString =
+              QObject::tr("Unsupported file extension: %1").arg(ext);
+            return false;
+        }
         const QByteArray configuredFmt =
           ConfigHandler().saveAsFileExtension().toLower().toLatin1();
         fmt = !configuredFmt.isEmpty() &&
@@ -167,6 +176,14 @@ bool saveToFilesystem(const QPixmap& capture,
         return false;
     }
 
+    // Audit: reserve the final name exclusively at write time so two
+    // captures in the same pattern-second cannot both claim it - the
+    // existence check in properScreenshotPath() above raced the save,
+    // and the second QSaveFile commit silently replaced the first.
+    completePath = FileNameHandler().reserveScreenshotPath(completePath);
+    if (completePath.isEmpty()) {
+        return false;
+    }
     QString errorString;
     const bool okay = saveCaptureAtomically(
       capture, completePath, config.jpegQuality(), errorString);
@@ -256,11 +273,14 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
 {
     QByteArray array;
     QBuffer buffer{ &array };
-    QImageWriter imageWriter{ &buffer, imageType.toUpper().toUtf8() };
-    if (imageType == "jpeg") {
-        imageWriter.setQuality(ConfigHandler().jpegQuality());
-    }
-    if (!imageWriter.write(capture.toImage())) {
+    // Audit: capture.save() encodes without a separate full-screen
+    // toImage() copy (as exportCapture's raw path already did). Open the
+    // buffer first so QPixmap::save writes into it directly.
+    if (!buffer.open(QIODevice::WriteOnly) ||
+        !capture.save(&buffer,
+                      imageType.toUpper().toLatin1().constData(),
+                      imageType == "jpeg" ? ConfigHandler().jpegQuality()
+                                          : -1)) {
         AbstractLogger::error()
           << QObject::tr("Error while saving to clipboard");
         return false;

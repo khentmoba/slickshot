@@ -465,13 +465,22 @@ int main(int argc, char* argv[])
     const QString delayErr =
       QObject::tr("Invalid delay, it must be a number greater than 0");
     const QString numberErr =
-      QObject::tr("Invalid screen number, it must be non negative");
+      QObject::tr("Invalid screen number, it must be -1 (cursor screen) or "
+                  "a non-negative number");
     const QString regionErr = QObject::tr(
       "Invalid region, use 'WxH+X+Y' or 'all' or 'screen0/screen1/...'.");
     auto numericChecker = [](const QString& delayValue) -> bool {
         bool ok;
         int value = delayValue.toInt(&ok);
         return ok && value >= 0;
+    };
+    // -1 is the documented "screen containing the cursor" sentinel (it is
+    // also the option's default value); accept it explicitly so it works
+    // when typed, not only when the default kicks in.
+    auto screenNumberChecker = [](const QString& numberValue) -> bool {
+        bool ok;
+        int value = numberValue.toInt(&ok);
+        return ok && value >= -1;
     };
     auto regionChecker = [](const QString& region) -> bool {
         Region valueHandler;
@@ -508,7 +517,7 @@ int main(int argc, char* argv[])
     autostartOption.addChecker(booleanChecker, booleanErr);
     notificationOption.addChecker(booleanChecker, booleanErr);
     showHelpOption.addChecker(booleanChecker, booleanErr);
-    screenNumberOption.addChecker(numericChecker, numberErr);
+    screenNumberOption.addChecker(screenNumberChecker, numberErr);
 
     // Relationships
     parser.AddArgument(guiArgument);
@@ -603,6 +612,28 @@ int main(int argc, char* argv[])
           numberStr.startsWith(QLatin1String("-")) ? -1 : numberStr.toInt();
         CaptureRequest req(CaptureRequest::GRAPHICAL_MODE, delay, path);
         if (!region.isEmpty()) {
+            // Audit: at CLI parse time only a QCoreApplication exists, so
+            // Region::check() accepted any screen<N>. Re-validate now that
+            // the screen list exists; an out-of-range index yields an empty
+            // rect whose centre (0,0) spuriously matches the primary screen
+            // and installs an empty initial selection. Fail fast instead.
+            {
+                const bool isScreenRegion =
+                  region.startsWith(QStringLiteral("screen"));
+                if (isScreenRegion) {
+                    bool ok = false;
+                    const int index =
+                      region.mid(QStringLiteral("screen").size()).toInt(&ok);
+                    if (ok && index >= QGuiApplication::screens().size()) {
+                        AbstractLogger::error()
+                          << QObject::tr(
+                               "Invalid region: screen %1 does not exist")
+                               .arg(index);
+                        qApp->exit(1);
+                        return 1;
+                    }
+                }
+            }
             auto selectionRegion = Region().value(region).toRect();
             if (screenNumber < 0) {
                 const auto screens = QGuiApplication::screens();

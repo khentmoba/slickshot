@@ -2,8 +2,10 @@
 #include "config/configerrordetails.h"
 #include "utils/confighandler.h"
 
+#include <QApplication>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QVBoxLayout>
 
@@ -13,11 +15,23 @@ ConfigResolver::ConfigResolver(QWidget* parent)
     setWindowTitle(tr("Resolve configuration errors"));
     setMinimumSize({ 250, 200 });
     setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
-    populate();
+    // populate() is deferred to showEvent(): it can accept() the dialog when
+    // no errors remain, and Flameshot connects accepted/rejected AFTER
+    // construction - accepting in the constructor would lose the signal.
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::fileChanged,
             this,
-            [this]() { populate(); });
+            [this]() {
+                if (!m_populating) {
+                    populate();
+                }
+            });
+}
+
+void ConfigResolver::showEvent(QShowEvent* event)
+{
+    QDialog::showEvent(event);
+    populate();
 }
 
 QGridLayout* ConfigResolver::layout()
@@ -27,6 +41,16 @@ QGridLayout* ConfigResolver::layout()
 
 void ConfigResolver::populate()
 {
+    if (m_populating) {
+        return;
+    }
+    m_populating = true;
+    struct PopulatingGuard
+    {
+        bool& flag;
+        ~PopulatingGuard() { flag = false; }
+    } guard{ m_populating };
+
     ConfigHandler config;
     QList<QString> unrecognized;
     QList<QString> semanticallyWrong;
@@ -124,7 +148,12 @@ void ConfigResolver::populate()
     auto* details = new QPushButton(tr("Details"));
     buttons->addButton(details, BBox::HelpRole);
     connect(details, &QPushButton::clicked, this, [this]() {
-        (new ConfigErrorDetails(this))->exec();
+        // Parent to qApp, not to this resolver: a fileChanged during the
+        // nested exec() must not delete this dialog (or the details dialog
+        // underneath it) while its event loop is running.
+        (new ConfigErrorDetails(
+           qApp->activeWindow() != this ? qApp->activeWindow() : nullptr))
+          ->exec();
     });
 
     buttons->addButton(BBox::Cancel);
@@ -134,7 +163,14 @@ void ConfigResolver::populate()
 
 void ConfigResolver::resetLayout()
 {
+    // Never delete a modal child (e.g. the Details dialog) mid-exec(): its
+    // nested event loop may be running right now. Skip any active modal
+    // window and let it die with its own parent.
+    QWidget* modal = qApp != nullptr ? qApp->activeModalWidget() : nullptr;
     for (auto* child : children()) {
+        if (child == modal) {
+            continue;
+        }
         child->deleteLater();
     }
     delete layout();

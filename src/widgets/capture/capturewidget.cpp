@@ -269,8 +269,10 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
     initShortcuts(); // must be called after initSelection
     // init magnify
     if (m_config.showMagnifier()) {
+        // Live pointer: the loupe must sample the current composite (with
+        // annotations drawn), not the clean plate from construction time.
         m_magnifier = new MagnifierWidget(
-          m_context.screenshot, m_uiColor, m_config.squareMagnifier(), this);
+          &m_context.screenshot, m_uiColor, m_config.squareMagnifier(), this);
     }
 
     // Init color picker
@@ -521,7 +523,9 @@ void CaptureWidget::onDisplayGridChanged(bool display)
 
 void CaptureWidget::onGridSizeChanged(int size)
 {
-    m_gridSize = size;
+    // drawGrid() mods and snapToGrid() divides by this value; never let a
+    // programmatic zero reach them (the spinbox range alone is not a guard).
+    m_gridSize = qMax(1, size);
     update();
 }
 
@@ -1520,10 +1524,21 @@ void CaptureWidget::initSelection()
     m_selection = new SelectionWidget(m_uiColor, this);
     QRect initialSelection = m_context.request.initialSelection();
     connect(m_selection, &SelectionWidget::geometryChanged, this, [this]() {
+        // The selection border is painted by SelectionWidget, but the dimmed
+        // strips belong to this widget's paintEvent. The child only repaints
+        // its own border region, so repaint the union of the previous and
+        // new selection here or the old dim shape ghosts during a drag.
+        const QRect previousSelection = m_context.selection;
         QRect constrainedToCaptureArea =
           m_selection->geometry().intersected(rect());
         m_context.selection = extendedRect(constrainedToCaptureArea);
 
+        // Generous margin around the union: covers selection handles and
+        // their antialiased edges without repainting the whole desktop.
+        const int margin = 32;
+        update((previousSelection | m_context.selection)
+                 .adjusted(-margin, -margin, margin, margin)
+                 .intersected(rect()));
         m_buttonHandler->hide();
         updateCursor();
         updateSizeIndicator();
@@ -1544,8 +1559,13 @@ void CaptureWidget::initSelection()
         }
     });
     connect(m_selection, &SelectionWidget::visibilityChanged, this, [this]() {
-        if (!m_selection->isVisible() && !m_helpMessage.isEmpty()) {
-            OverlayMessage::push(m_helpMessage);
+        if (!m_selection->isVisible()) {
+            // The border child vanished; repaint the parent so the dimmed
+            // strips it painted are refreshed instead of left behind.
+            update();
+            if (!m_helpMessage.isEmpty()) {
+                OverlayMessage::push(m_helpMessage);
+            }
         }
     });
     if (!initialSelection.isNull()) {
@@ -1693,6 +1713,11 @@ void CaptureWidget::handleToolSignal(CaptureTool::Request r)
                 w->activateWindow();
                 w->show();
                 Flameshot::instance()->setExternalWidget(true);
+                // Clear the flag when the widget dies so a later capture in
+                // the same process does not stay "external" forever.
+                connect(w, &QObject::destroyed, Flameshot::instance(), []() {
+                    Flameshot::instance()->setExternalWidget(false);
+                });
             }
             break;
         case CaptureTool::REQ_INCREASE_TOOL_SIZE:
@@ -2241,12 +2266,20 @@ void CaptureWidget::redrawFromLayer(int layer)
 
     if (m_dragBase.isNull() || m_dragBaseLayer != layer) {
         // Objects below the dragged layer stay put while it moves, so compose
-        // them once and detach m_context.screenshot once to avoid a full-screen
-        // copy on every mouse move.
+        // them once into the drag base. Release the old screenshot shares
+        // first (same trick as drawToolsData) so origScreenshot is uniquely
+        // owned and composes in place; m_context.screenshot then shares the
+        // base buffer and detaches exactly once when the dragged range is
+        // painted below, instead of an explicit .copy() plus a detach.
+        m_context.screenshot = QPixmap();
+        m_composedScreenshot = QPixmap();
+        m_composedScreenshotKey = 0;
         m_dragBase = m_context.origScreenshot;
-        m_captureToolObjects.composeRange(m_dragBase, 0, layer);
+        if (layer > 0) {
+            m_captureToolObjects.composeRange(m_dragBase, 0, layer);
+        }
         m_dragBaseLayer = layer;
-        m_context.screenshot = m_dragBase.copy();
+        m_context.screenshot = m_dragBase;
         m_dragDirtyRect = QRect();
     } else {
         const QRect restoreRect =
@@ -2520,8 +2553,9 @@ QPoint CaptureWidget::snapToGrid(const QPoint& point) const
 {
     QPoint snapPoint = mapToGlobal(point);
 
-    snapPoint.setX((qRound(snapPoint.x() / double(m_gridSize)) * m_gridSize));
-    snapPoint.setY((qRound(snapPoint.y() / double(m_gridSize)) * m_gridSize));
+    const int gridSize = qMax(1, m_gridSize);
+    snapPoint.setX(qRound(snapPoint.x() / double(gridSize)) * gridSize);
+    snapPoint.setY(qRound(snapPoint.y() / double(gridSize)) * gridSize);
 
     return mapFromGlobal(snapPoint);
 }

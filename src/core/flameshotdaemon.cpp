@@ -236,9 +236,16 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
       createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
 
     m << data;
-    call(m);
-    // The D-Bus call is fire-and-forget; the bytes were handed off, so
-    // report success (the daemon logs any clipboard write failure).
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        // Audit: this used to return true unconditionally, reporting
+        // success even when the daemon was down. Fall back to a local
+        // clipboard write like the Windows/KDSingleApplication path above.
+        qWarning() << "FlameshotDaemon: attachScreenshotToClipboard failed:"
+                   << reply.errorMessage()
+                   << "- falling back to local clipboard";
+        return saveToClipboard(capture);
+    }
     return true;
 #endif
 }

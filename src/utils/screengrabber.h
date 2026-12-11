@@ -31,8 +31,6 @@ public:
     QRect screenGeometry(QScreen* screen);
     QPixmap grabScreen(QScreen* screenNumber, bool& ok);
     PortalStatus freeDesktopPortal(QPixmap& res, QString& errorDetail);
-    QRect desktopGeometry();
-    QRect logicalDesktopGeometry();
     int getSelectedMonitor() const { return m_selectedMonitor; }
     QScreen* getSelectedScreen() const;
     QPixmap selectMonitorAndCrop(const QPixmap& fullScreenshot, bool& ok);

@@ -163,6 +163,7 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
 
         if (patch.size() != area.size()) {
             patch = QPixmap(area.size());
+            patch.fill(Qt::transparent);
         }
 
         // Draw only this object, and only inside its own area, so objects
