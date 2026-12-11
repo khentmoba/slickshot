@@ -20,6 +20,7 @@
 #include <QRect>
 #include <QScreen>
 #include <QTimer>
+#include <thread>
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
@@ -63,6 +64,19 @@
 namespace {
 constexpr QDataStream::Version kIpcStreamVersion = QDataStream::Qt_6_0;
 constexpr int kMaxIpcMessageBytes = 128 * 1024 * 1024;
+
+#if defined(Q_OS_WIN)
+// qAddPostRoutine takes a plain function pointer, so the HDR warm-up thread
+// to join at teardown is reached through these statics (see the ctor).
+std::thread* s_hdrWarmThreadToJoin = nullptr;
+
+void joinHdrWarmThread()
+{
+    if (s_hdrWarmThreadToJoin != nullptr && s_hdrWarmThreadToJoin->joinable()) {
+        s_hdrWarmThreadToJoin->join();
+    }
+}
+#endif
 
 /**
  * @brief Read a pin message written by FlameshotDaemon::createPin.
@@ -165,14 +179,35 @@ FlameshotDaemon::FlameshotDaemon()
     });
     // Pre-warm the HDR desktop duplication so the first capture doesn't
     // pay its up-to-500 ms frame wait on the hotkey path (the CaptureWidget
-    // ctor grabs synchronously). Doing it once at idle moves that cost off
-    // activation; later captures reuse the duplication with a 0 ms timeout.
-    // Warm every screen, not just the primary: the first capture on a
-    // secondary HDR monitor would otherwise still pay the warm-up cost.
-    QTimer::singleShot(5000, this, []() {
+    // ctor grabs synchronously). Warm every screen, not just the primary:
+    // the first capture on a secondary HDR monitor would otherwise still
+    // pay the warm-up cost. Runs on a worker thread so the first-touch wait
+    // (up to 500 ms per HDR monitor) never freezes the tray/UI. The screens
+    // are copied into QPointer guards so an unplug during warm-up cannot
+    // leave the worker dereferencing a freed QScreen. The daemon is leaked
+    // (start() never deletes it) and quit paths use qApp->quit()/exit(), so
+    // the destructor never runs on quit: join the worker from a
+    // qAddPostRoutine instead, which runs during app teardown on both paths.
+    // qAddPostRoutine takes a plain function, so the thread to join is kept
+    // in statics; the daemon outlives the event loop, so the pointer stays
+    // valid. The destructor still joins as a backstop if it ever runs.
+    s_hdrWarmThreadToJoin = &m_hdrWarmThread;
+    qAddPostRoutine(joinHdrWarmThread);
+    QTimer::singleShot(5000, this, [this]() {
+        QList<QPointer<QScreen>> guarded;
         for (QScreen* screen : QGuiApplication::screens()) {
-            (void)WindowsHdrCapture::grabScreen(screen);
+            guarded.append(QPointer<QScreen>(screen));
         }
+        if (m_hdrWarmThread.joinable()) {
+            m_hdrWarmThread.join();
+        }
+        m_hdrWarmThread = std::thread([guarded]() {
+            for (const QPointer<QScreen>& screen : guarded) {
+                if (screen) {
+                    WindowsHdrCapture::warmUpScreen(screen.data());
+                }
+            }
+        });
     });
 #endif
 
@@ -185,6 +220,18 @@ FlameshotDaemon::FlameshotDaemon()
                 getLatestAvailableVersion();
             }
         });
+    }
+#endif
+}
+
+FlameshotDaemon::~FlameshotDaemon()
+{
+#if defined(Q_OS_WIN)
+    // Backstop join for the HDR warm-up worker: the normal quit path never
+    // destroys this leaked singleton, so the ctor's qAddPostRoutine is the
+    // one that runs. Joining an already-joined thread is a no-op here.
+    if (m_hdrWarmThread.joinable()) {
+        m_hdrWarmThread.join();
     }
 #endif
 }

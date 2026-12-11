@@ -760,6 +760,98 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     return pixmap;
 }
 
+void WindowsHdrCapture::warmUpScreen(QScreen* screen)
+{
+    if (!screen) {
+        return;
+    }
+    const HMONITOR monitor = monitorFor(screen);
+    if (!monitor) {
+        return;
+    }
+
+    // Same DisplayConfig probe as grabScreen(): SDR monitors stop here and
+    // never warm a duplication. The verdict cache is shared with grabScreen.
+    double sdrWhiteNits = 0.0;
+    bool haveVerdict = false;
+    MONITORINFOEXW monitorInfo{};
+    monitorInfo.cbSize = static_cast<DWORD>(sizeof(monitorInfo));
+    {
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        const auto cached = g_hdrWhiteNitsByMonitor.find(monitor);
+        if (cached != g_hdrWhiteNitsByMonitor.end()) {
+            sdrWhiteNits = cached->second;
+            haveVerdict = true;
+        }
+    }
+    if (!haveVerdict) {
+        if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+            return;
+        }
+        const auto probed = advancedColorSdrWhiteNits(monitorInfo);
+        if (!probed.has_value()) {
+            return;
+        }
+        sdrWhiteNits = probed.value();
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
+        pruneRemovedOutputs();
+    } else if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+        return;
+    }
+    if (sdrWhiteNits <= 0.0) {
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        pruneRemovedOutputs();
+        g_captureCaches.erase(monitor);
+        return;
+    }
+
+    ensureCleanupRegistered();
+    {
+        std::lock_guard<std::mutex> lock(g_captureMutex);
+        pruneRemovedOutputs();
+        CaptureCache& cache = g_captureCaches[monitor];
+        DXGI_OUTPUT_DESC1 outputDesc{};
+        if (!prepareOutput(cache, monitor, monitorInfo, outputDesc)) {
+            return;
+        }
+        const bool reusedDuplication = cache.duplication.Get() != nullptr;
+        if (!isCapturableHdrOutput(outputDesc) ||
+            (!reusedDuplication && !createDeviceAndDuplication(cache))) {
+            cache = CaptureCache{};
+            return;
+        }
+        CaptureAttempt attempt =
+          captureOutput(cache, outputDesc, sdrWhiteNits, reusedDuplication);
+        if (attempt.failed() && reusedDuplication) {
+            bool ready;
+            if (attempt.hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                cache.duplication.Reset();
+                ready = duplicateOutput(cache);
+            } else {
+                cache = CaptureCache{};
+                ready =
+                  prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
+                  isCapturableHdrOutput(outputDesc) &&
+                  createDeviceAndDuplication(cache);
+            }
+            if (!ready) {
+                cache = CaptureCache{};
+                return;
+            }
+            attempt = captureOutput(cache, outputDesc, sdrWhiteNits, false);
+        }
+        if (attempt.failed()) {
+            logFallback(attempt.failureReason, attempt.hr);
+            cache = CaptureCache{};
+            return;
+        }
+        // No conversion here: captureOutput already primed the LUT and the
+        // staging texture, and the real capture path converts on the GUI
+        // thread. Converting under g_captureMutex would only serialise grabs.
+    }
+}
+
 void WindowsHdrCapture::invalidateHdrCache()
 {
     std::lock_guard<std::mutex> lock(g_captureMutex);

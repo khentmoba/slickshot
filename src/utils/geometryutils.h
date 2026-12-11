@@ -26,6 +26,17 @@ qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
 QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
                                const QList<QRect>& logicalScreens,
                                const QList<QRect>& physicalScreens);
+// One physical rect per monitor the region touches, in screen order. Unlike
+// the bounding-box union above, fragments keep gaps between offset/stacked
+// monitors out of the result.
+QList<QRect> logicalToPhysicalDesktopParts(const QRect& logicalRegion,
+                                           const QList<QRect>& logicalScreens,
+                                           const QList<QRect>& physicalScreens);
+// Composites the region's per-monitor fragments from @p desktop onto a canvas
+// sized by the fragments' extents (local 0-based offsets, gaps left black).
+// Returns a null pixmap when no fragment intersects a valid desktop rect.
+QPixmap extractRegionFromDesktopPixmap(const QPixmap& desktop,
+                                       const QList<QRect>& parts);
 RegionMapping mapRegionToScreen(const QRect& requested,
                                 const QRect& screenLogical,
                                 const QPixmap& pixmap);

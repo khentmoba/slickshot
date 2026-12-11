@@ -148,6 +148,9 @@ private slots:
     void testOpenWithCommandArguments();
     void testEffectiveDesktopPixelRatio();
     void testLogicalToPhysicalDesktopMixedDpi();
+    void testLogicalToPhysicalDesktopPartsOffsetMonitors();
+    void testExtractRegionFromOffsetDesktop();
+    void testPixelateInvertInvalidBoundingRectEmpty();
     void testCaptureToolObjectsFindTopmost();
     void testSaveToClipboardMimeRoundTrip();
     void testComposeRangeSplitMatchesFull();
@@ -1421,6 +1424,109 @@ void SlickShotTests::testLogicalToPhysicalDesktopMixedDpi()
     const QRect mapped = GeometryUtils::logicalToPhysicalDesktop(
       QRect(1900, 100, 100, 100), logical, physical);
     QCOMPARE(mapped, QRect(1900, 100, 180, 300));
+}
+
+void SlickShotTests::testLogicalToPhysicalDesktopPartsOffsetMonitors()
+{
+    // Stacked monitors with different tops: the bounding-box union of the
+    // parts covers a gap column owned by no monitor, so callers must use
+    // the per-monitor fragments instead.
+    const QList<QRect> logical{ QRect(0, 0, 1920, 1080),
+                                QRect(1920, 200, 1280, 720) };
+    const QList<QRect> physical{ QRect(0, 0, 1920, 1080),
+                                 QRect(1920, 400, 2560, 1440) };
+    const QList<QRect> parts = GeometryUtils::logicalToPhysicalDesktopParts(
+      QRect(1900, 100, 100, 400), logical, physical);
+    QCOMPARE(parts.size(), 2);
+    QCOMPARE(parts.at(0), QRect(1900, 100, 20, 400));
+    QCOMPARE(parts.at(1), QRect(1920, 400, 160, 600));
+    // The union (used by the legacy helper) is strictly taller than both.
+    const QRect united = GeometryUtils::logicalToPhysicalDesktop(
+      QRect(1900, 100, 100, 400), logical, physical);
+    QVERIFY(united.height() > parts.at(0).height());
+    QVERIFY(united.height() > parts.at(1).height());
+}
+
+void SlickShotTests::testExtractRegionFromOffsetDesktop()
+{
+    // Two side-by-side monitors; the second starts 100 px lower. A region
+    // crossing the seam must composite both fragments, leaving the
+    // no-monitor gap black instead of copying neighbouring pixels.
+    QPixmap desktop(400, 300);
+    desktop.fill(Qt::black);
+    {
+        QPainter painter(&desktop);
+        painter.fillRect(QRect(0, 0, 200, 300), Qt::red);
+        painter.fillRect(QRect(200, 100, 200, 200), Qt::green);
+    }
+    const QList<QRect> parts{ QRect(190, 0, 10, 300),
+                              QRect(200, 100, 10, 200) };
+    const QPixmap crop =
+      GeometryUtils::extractRegionFromDesktopPixmap(desktop, parts);
+    QVERIFY(!crop.isNull());
+    QCOMPARE(crop.width(), 20);
+    QCOMPARE(crop.height(), 300);
+    QCOMPARE(crop.devicePixelRatio(), desktop.devicePixelRatio());
+    const QImage img = crop.toImage();
+    // Left fragment: red. Right fragment above the second monitor: the gap
+    // (black). Right fragment overlapping the second monitor: green.
+    QCOMPARE(img.pixel(5, 5), qRgb(0xff, 0x00, 0x00));
+    QCOMPARE(img.pixel(15, 5), qRgb(0x00, 0x00, 0x00));
+    QCOMPARE(img.pixel(15, 150), QColor(Qt::green).rgb());
+    // Empty input stays empty.
+    QVERIFY(
+      GeometryUtils::extractRegionFromDesktopPixmap(QPixmap(), parts).isNull());
+    QVERIFY(
+      GeometryUtils::extractRegionFromDesktopPixmap(desktop, {}).isNull());
+
+    // Scaled desktop (single-monitor retag with the real DPR): fragments are
+    // device pixels, so painting must happen before the DPR tag is applied.
+    // A 2x desktop with the right half green must land green at x=10, not
+    // scaled/clipped as it would if the tag were set before painting.
+    QPixmap scaled(40, 20);
+    scaled.fill(Qt::black);
+    {
+        QPainter painter(&scaled);
+        painter.fillRect(QRect(0, 0, 20, 20), Qt::red);
+        painter.fillRect(QRect(20, 0, 20, 20), Qt::green);
+    }
+    scaled.setDevicePixelRatio(2.0);
+    const QPixmap scaledCrop = GeometryUtils::extractRegionFromDesktopPixmap(
+      scaled, { QRect(10, 0, 20, 20) });
+    QVERIFY(!scaledCrop.isNull());
+    QCOMPARE(scaledCrop.size(), QSize(20, 20));
+    QCOMPARE(scaledCrop.devicePixelRatio(), qreal(2.0));
+    const QImage scaledImg = scaledCrop.toImage();
+    // Device x=10..29: left 10 px red (source 10..19), right 10 px green.
+    QCOMPARE(scaledImg.pixel(5, 5), QColor(Qt::red).rgb());
+    QCOMPARE(scaledImg.pixel(15, 5), QColor(Qt::green).rgb());
+}
+
+void SlickShotTests::testPixelateInvertInvalidBoundingRectEmpty()
+{
+    // The base class reports an empty rect for a tool that has not been
+    // dragged; the pixelate/invert overrides must match instead of
+    // returning a phantom 1x1 rect at the click point.
+    PixelateTool pixelate;
+    QVERIFY(pixelate.boundingRect().isEmpty());
+    InvertTool invert;
+    QVERIFY(invert.boundingRect().isEmpty());
+
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    ctx.mousePos = QPoint(50, 50);
+    pixelate.drawStart(ctx);
+    QVERIFY(pixelate.boundingRect().isEmpty());
+    pixelate.drawMove(QPoint(80, 90));
+    QVERIFY(!pixelate.boundingRect().isEmpty());
+    pixelate.drawEnd(QPoint(80, 90));
+
+    invert.drawStart(ctx);
+    QVERIFY(invert.boundingRect().isEmpty());
+    invert.drawMove(QPoint(80, 90));
+    QVERIFY(!invert.boundingRect().isEmpty());
+    invert.drawEnd(QPoint(80, 90));
 }
 
 namespace {

@@ -1327,41 +1327,115 @@ QPixmap ScreenGrabber::x11LegacyScreenshot()
     if (screens.size() == 1) {
         QScreen* screen = screens.first();
         QPixmap p = screen->grabWindow(0);
-        p.setDevicePixelRatio(screen->devicePixelRatio());
+        if (!p.isNull()) {
+            p.setDevicePixelRatio(screen->devicePixelRatio());
+        }
         return p;
     }
 
-    // Composite all screens using logical geometry.
-    // On i3 (tested) DPR is uniform so we don't need the per-screen
-    // physical pixel math that the Windows backend does. Not sure if this is
-    // true for other DE's like xmonad.
-    QRect totalGeom;
-    for (QScreen* s : screens) {
-        totalGeom = totalGeom.united(s->geometry());
+    // Composite with per-screen physical rects so mixed-DPI desktops place
+    // each monitor at its physical size (the first monitor's DPR alone sized
+    // and offset every monitor, misplacing/scaling scaled secondaries). The
+    // canvas spans the physical union and is tagged DPR 1.0, matching the
+    // Windows path; because the Linux crop helpers still assume one uniform
+    // scale, the result is resampled onto the uniform canvas they expect in
+    // logicalTopLeft-relative space.
+    QList<QRect> logicalGeoms;
+    QList<qreal> dprs;
+    logicalGeoms.reserve(screens.size());
+    dprs.reserve(screens.size());
+    for (QScreen* screen : screens) {
+        logicalGeoms.append(screen->geometry());
+        dprs.append(screen->devicePixelRatio());
+    }
+    const QList<QRect> physRects =
+      computePhysicalScreenRects(logicalGeoms, dprs);
+
+    QPixmap physicalDesktop =
+      compositeDesktop(physRects, [&screens](int index) {
+          QPixmap p = screens[index]->grabWindow(0);
+          if (p.isNull()) {
+              AbstractLogger::error() << tr("Unable to capture monitor %1")
+                                           .arg(screens[index]->name());
+              return QPixmap();
+          }
+          p.setDevicePixelRatio(1.0);
+          return p;
+      });
+    if (physicalDesktop.isNull()) {
+        return QPixmap();
     }
 
-    qreal dpr = screens.first()->devicePixelRatio();
-    QPixmap desktop(qRound(totalGeom.width() * dpr),
-                    qRound(totalGeom.height() * dpr));
-    desktop.setDevicePixelRatio(dpr);
+    // Uniform canvas: size from the total logical rect at the desktop's
+    // effective ratio, contents placed by the physical rects' relative
+    // offsets so scaled monitors land at their logical position.
+    QRect totalGeom;
+    for (const QRect& geometry : logicalGeoms) {
+        totalGeom = totalGeom.united(geometry);
+    }
+    qreal scaleX = 1.0;
+    qreal scaleY = 1.0;
+    if (!physRects.isEmpty() && !totalGeom.isEmpty()) {
+        int minPhysX = INT_MAX, minPhysY = INT_MAX;
+        int maxPhysX = INT_MIN, maxPhysY = INT_MIN;
+        for (const QRect& rect : physRects) {
+            minPhysX = qMin(minPhysX, rect.x());
+            minPhysY = qMin(minPhysY, rect.y());
+            maxPhysX = qMax(maxPhysX, rect.right());
+            maxPhysY = qMax(maxPhysY, rect.bottom());
+        }
+        if (minPhysX != INT_MAX && minPhysY != INT_MAX) {
+            scaleX = qreal(maxPhysX - minPhysX + 1) / qreal(totalGeom.width());
+            scaleY = qreal(maxPhysY - minPhysY + 1) / qreal(totalGeom.height());
+        }
+    }
+    const qreal canvasDpr = qMax(scaleX, scaleY);
+    // Paint on an untagged pixmap and tag afterwards: QPainter works in
+    // logical coordinates (device px / DPR), so tagging first would draw
+    // every monitor canvasDpr times too far right/down and clip it.
+    QPixmap desktop(qRound(totalGeom.width() * canvasDpr),
+                    qRound(totalGeom.height() * canvasDpr));
     desktop.fill(Qt::black);
+    // compositeDesktop() lays monitors out from the physical origin; the
+    // physical rects may start below/left of it, so offset sources by the
+    // physical minimum to sample the right pixels.
+    QPoint physMin;
+    bool havePhysMin = false;
+    for (const QRect& rect : physRects) {
+        if (!rect.isValid()) {
+            continue;
+        }
+        if (!havePhysMin) {
+            physMin = rect.topLeft();
+            havePhysMin = true;
+        } else {
+            physMin.setX(qMin(physMin.x(), rect.x()));
+            physMin.setY(qMin(physMin.y(), rect.y()));
+        }
+    }
 
     QPainter painter(&desktop);
-    for (QScreen* s : screens) {
-        QPixmap p = s->grabWindow(0);
-        if (p.isNull()) {
-            // Same failure contract as windowsScreenshot(): a null grab
-            // must not leave a black rectangle behind as a "successful"
-            // capture. Callers treat a null pixmap as failure.
-            AbstractLogger::error()
-              << tr("Unable to capture monitor %1").arg(s->name());
-            painter.end();
-            return QPixmap();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    for (int i = 0; i < physRects.size(); ++i) {
+        const QRect& phys = physRects.at(i);
+        if (phys.isEmpty()) {
+            continue;
         }
-        QPoint offset = s->geometry().topLeft() - totalGeom.topLeft();
-        painter.drawPixmap(offset, p);
+        const QRect logicalLocal =
+          logicalGeoms.at(i).translated(-totalGeom.topLeft());
+        const QRect target(qRound(logicalLocal.x() * canvasDpr),
+                           qRound(logicalLocal.y() * canvasDpr),
+                           qRound(logicalLocal.width() * canvasDpr),
+                           qRound(logicalLocal.height() * canvasDpr));
+        // compositeDesktop() sized its canvas to cover every physical rect,
+        // so this intersection is the whole monitor (no clipping needed).
+        const QRect source =
+          phys.translated(-physMin).intersected(physicalDesktop.rect());
+        if (!source.isEmpty()) {
+            painter.drawPixmap(target, physicalDesktop.copy(source));
+        }
     }
     painter.end();
-
+    desktop.setDevicePixelRatio(canvasDpr);
     return desktop;
 }

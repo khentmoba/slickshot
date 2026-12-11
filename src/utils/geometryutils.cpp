@@ -2,6 +2,7 @@
 
 #include "geometryutils.h"
 
+#include <QPainter>
 #include <QPixmap>
 
 #include <cmath>
@@ -69,14 +70,14 @@ qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
     return qMax(1.0, qMax(ratioX, ratioY));
 }
 
-QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
-                               const QList<QRect>& logicalScreens,
-                               const QList<QRect>& physicalScreens)
+QList<QRect> logicalToPhysicalDesktopParts(const QRect& logicalRegion,
+                                           const QList<QRect>& logicalScreens,
+                                           const QList<QRect>& physicalScreens)
 {
-    QRect result;
+    QList<QRect> parts;
     if (logicalRegion.isEmpty() ||
         logicalScreens.size() != physicalScreens.size()) {
-        return result;
+        return parts;
     }
 
     for (int i = 0; i < logicalScreens.size(); ++i) {
@@ -96,8 +97,59 @@ QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
           physical.y() + qRound((part.y() - logical.y()) * scaleY),
           qRound(part.width() * scaleX),
           qRound(part.height() * scaleY));
-        result = result.isEmpty() ? mapped : result.united(mapped);
+        if (!mapped.isEmpty()) {
+            parts.append(mapped);
+        }
     }
+    return parts;
+}
+
+QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
+                               const QList<QRect>& logicalScreens,
+                               const QList<QRect>& physicalScreens)
+{
+    QRect result;
+    for (const QRect& part : logicalToPhysicalDesktopParts(
+           logicalRegion, logicalScreens, physicalScreens)) {
+        result = result.isEmpty() ? part : result.united(part);
+    }
+    return result;
+}
+
+QPixmap extractRegionFromDesktopPixmap(const QPixmap& desktop,
+                                       const QList<QRect>& parts)
+{
+    if (desktop.isNull()) {
+        return {};
+    }
+    QRect bounds;
+    for (const QRect& part : parts) {
+        const QRect clipped = part.intersected(desktop.rect());
+        if (clipped.isEmpty()) {
+            continue;
+        }
+        bounds = bounds.isEmpty() ? clipped : bounds.united(clipped);
+    }
+    if (bounds.isEmpty()) {
+        return {};
+    }
+    // Paint on an untagged pixmap and tag afterwards: QPainter works in
+    // logical coordinates (device px / DPR), so tagging first would scale
+    // every draw by the desktop DPR and garble the crop at scaled DPI.
+    QPixmap result(bounds.size());
+    result.fill(Qt::black);
+    QPainter painter(&result);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    for (const QRect& part : parts) {
+        const QRect clipped = part.intersected(desktop.rect());
+        if (clipped.isEmpty()) {
+            continue;
+        }
+        const QRect local(clipped.topLeft() - bounds.topLeft(), clipped.size());
+        painter.drawPixmap(local, desktop, clipped);
+    }
+    painter.end();
+    result.setDevicePixelRatio(desktop.devicePixelRatio());
     return result;
 }
 
