@@ -574,20 +574,17 @@ void CaptureWidget::showxywh()
     QRect area = m_xywhPaintedRect.united(selection);
     {
         const qreal scale = m_context.screenshot.devicePixelRatio();
-        const QString xy = QString("%1x%2+%3+%4")
-                             .arg(QString::number(
-                                    qRound(selection.width() * scale)),
-                                  QString::number(
-                                    qRound(selection.height() * scale)),
-                                  QString::number(
-                                    qRound(selection.left() * scale)),
-                                  QString::number(
-                                    qRound(selection.top() * scale)));
+        const QString xy =
+          QString("%1x%2+%3+%4")
+            .arg(QString::number(qRound(selection.width() * scale)),
+                 QString::number(qRound(selection.height() * scale)),
+                 QString::number(qRound(selection.left() * scale)),
+                 QString::number(qRound(selection.top() * scale)));
         QRect xybox = QFontMetrics(font()).boundingRect(xy);
         xybox.adjust(0, 0, 10, 12);
         int x0 = 0, y0 = 0;
-        switch (static_cast<GeneralConf::xywh_position>(
-                  m_showSelectionGeometry)) {
+        switch (
+          static_cast<GeneralConf::xywh_position>(m_showSelectionGeometry)) {
             case GeneralConf::xywh_top_left:
                 x0 = selection.left();
                 y0 = selection.top();
@@ -607,8 +604,8 @@ void CaptureWidget::showxywh()
             case GeneralConf::xywh_center:
             default:
                 x0 = selection.left() + (selection.width() - xybox.width()) / 2;
-                y0 = selection.top() +
-                     (selection.height() - xybox.height()) / 2;
+                y0 =
+                  selection.top() + (selection.height() - xybox.height()) / 2;
                 break;
         }
         area |= QRect(x0, y0, xybox.width(), xybox.height());
@@ -2124,8 +2121,7 @@ void CaptureWidget::removeToolObject(int index)
         update(removedBounds);
         if (currentToolType == CaptureTool::TYPE_CIRCLECOUNT) {
             int removedCircleCount = removedTool->count();
-            m_context.circleCount =
-              qBound(1, m_context.circleCount - 1, 999);
+            m_context.circleCount = qBound(1, m_context.circleCount - 1, 999);
             // Decrement circle counter numbers starting from deleted circle.
             // setCount() clamps to [1, 999], so a count-1 bubble can never
             // underflow to UINT_MAX here.

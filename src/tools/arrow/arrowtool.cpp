@@ -162,8 +162,8 @@ QPainterPath ArrowTool::arrowHeadPath() const
     const QPoint head = m_reverseArrow ? pts.second : pts.first;
     const QPoint tail = m_reverseArrow ? pts.first : pts.second;
     if (m_cachedHeadValid && m_cachedHeadPoint == head &&
-        m_cachedTailPoint == tail &&
-        m_cachedHeadThickness == size() && m_cachedHeadStyle == m_arrowStyle &&
+        m_cachedTailPoint == tail && m_cachedHeadThickness == size() &&
+        m_cachedHeadStyle == m_arrowStyle &&
         m_cachedHeadReversed == m_reverseArrow) {
         return m_cachedHead;
     }

@@ -251,8 +251,7 @@ void CircleCountTool::drawStart(const CaptureContext& context)
     // Clamp before assigning (and before advancing the context): the context
     // value is user-adjustable via the wheel and must never display as 0/-1
     // or 1000. setCount() clamps again as a backstop.
-    const int requested =
-      qBound(MIN_COUNTER, context.circleCount, MAX_COUNTER);
+    const int requested = qBound(MIN_COUNTER, context.circleCount, MAX_COUNTER);
     setCount(requested);
     // ------------------------------------------------------------------
     // Temporary solution until the circle count variable removed from

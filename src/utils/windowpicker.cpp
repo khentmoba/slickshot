@@ -330,16 +330,15 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
         const qreal fallbackDpr =
           fallbackScreen ? fallbackScreen->devicePixelRatio() : dpr;
         const QPoint fallbackOrigin =
-          fallbackScreen ? fallbackScreen->geometry().topLeft()
-                         : (screen ? screen->geometry().topLeft()
-                                   : QPoint(0, 0));
-        return QRect(fallbackOrigin +
-                       QPoint(qRound((rect.left - fallbackRc.left) /
-                                     fallbackDpr),
-                              qRound((rect.top - fallbackRc.top) /
-                                     fallbackDpr)),
-                     QSize(qRound((rect.right - rect.left) / fallbackDpr),
-                           qRound((rect.bottom - rect.top) / fallbackDpr)));
+          fallbackScreen
+            ? fallbackScreen->geometry().topLeft()
+            : (screen ? screen->geometry().topLeft() : QPoint(0, 0));
+        return QRect(
+          fallbackOrigin +
+            QPoint(qRound((rect.left - fallbackRc.left) / fallbackDpr),
+                   qRound((rect.top - fallbackRc.top) / fallbackDpr)),
+          QSize(qRound((rect.right - rect.left) / fallbackDpr),
+                qRound((rect.bottom - rect.top) / fallbackDpr)));
     }
     // Both monitor lookups failed: rect is in global physical coordinates,
     // so the logical global rect is rect/dpr directly — no origin to add

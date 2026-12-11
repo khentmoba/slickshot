@@ -118,10 +118,9 @@ bool readPin(QDataStream& stream, QPixmap& pixmap, QRect& geometry)
     if (!desktop.isEmpty()) {
         geometry = geometry.intersected(desktop);
         if (geometry.isEmpty()) {
-            geometry = QRect(
-              desktop.topLeft(),
-              GeometryUtils::logicalSize(pixmap.size(),
-                                         pixmap.devicePixelRatio()));
+            geometry = QRect(desktop.topLeft(),
+                             GeometryUtils::logicalSize(
+                               pixmap.size(), pixmap.devicePixelRatio()));
         }
     }
     return true;
@@ -271,8 +270,7 @@ void FlameshotDaemon::start()
 void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
 {
     if (capture.isNull()) {
-        qWarning()
-          << "FlameshotDaemon: refusing to pin a null capture";
+        qWarning() << "FlameshotDaemon: refusing to pin a null capture";
         return;
     }
     if (instance()) {
@@ -471,8 +469,8 @@ bool FlameshotDaemon::hasLocalPins()
 void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
 {
     if (capture.isNull()) {
-        qWarning()
-          << "FlameshotDaemon: refusing to create a local pin from a null capture";
+        qWarning() << "FlameshotDaemon: refusing to create a local pin from a "
+                      "null capture";
         return;
     }
     auto* pin = new PinWidget(capture, geometry);

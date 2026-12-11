@@ -144,9 +144,11 @@ int CaptureToolObjects::find(const QPoint& pos, QSize captureSize)
     // Candidates the near pass never reached are tested over the full far
     // square, exactly as before.
     QSet<int> nearTested;
-    int index = findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR, &nearTested);
+    int index =
+      findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR, &nearTested);
     if (-1 == index) {
-        index = findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR, &nearTested);
+        index =
+          findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR, &nearTested);
     }
     return index;
 }
@@ -222,14 +224,13 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         // old far pass found it. Painting the far square but scanning only
         // the ring preserves the old semantics without double-testing the
         // near square. Candidates not in `tested` scan the whole square.
-        const bool alreadyNearTested =
-          tested && tested->contains(index);
+        const bool alreadyNearTested = tested && tested->contains(index);
         const QRect nearSquare(
           pos - QPoint(SEARCH_RADIUS_NEAR, SEARCH_RADIUS_NEAR),
           QSize(2 * SEARCH_RADIUS_NEAR + 1, 2 * SEARCH_RADIUS_NEAR + 1));
-        const bool ringOnly =
-          alreadyNearTested && radius > SEARCH_RADIUS_NEAR &&
-          toolItem->type() != CaptureTool::TYPE_TEXT;
+        const bool ringOnly = alreadyNearTested &&
+                              radius > SEARCH_RADIUS_NEAR &&
+                              toolItem->type() != CaptureTool::TYPE_TEXT;
         if (tested) {
             tested->insert(index);
         }
