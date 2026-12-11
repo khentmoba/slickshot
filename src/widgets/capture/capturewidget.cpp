@@ -2330,9 +2330,9 @@ QImage CaptureWidget::renderGridTile(const QPointF& limit,
 
     // Round the physical tile size so it covers the whole logical tile at
     // fractional DPR instead of truncating a device pixel off the edge.
-    QImage tile(QSize(qRound(tileSize.width() * dpr),
-                      qRound(tileSize.height() * dpr)),
-                QImage::Format_ARGB32_Premultiplied);
+    QImage tile(
+      QSize(qRound(tileSize.width() * dpr), qRound(tileSize.height() * dpr)),
+      QImage::Format_ARGB32_Premultiplied);
     tile.setDevicePixelRatio(dpr);
     tile.fill(Qt::transparent);
 

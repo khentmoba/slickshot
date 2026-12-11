@@ -285,12 +285,11 @@ ConfigHandler::ConfigHandler()
 #ifndef USE_PORTABLE_CONFIG
   // qApp may be null before QApplication exists; fall back to the literal
   // names set in main() instead of dereferencing it.
-  : m_settings(QSettings::IniFormat,
-               QSettings::UserScope,
-               qApp != nullptr ? qApp->organizationName()
-                               : QStringLiteral("flameshot"),
-               qApp != nullptr ? qApp->applicationName()
-                               : QStringLiteral("flameshot"))
+  : m_settings(
+      QSettings::IniFormat,
+      QSettings::UserScope,
+      qApp != nullptr ? qApp->organizationName() : QStringLiteral("flameshot"),
+      qApp != nullptr ? qApp->applicationName() : QStringLiteral("flameshot"))
 #else
   // qApp may be null pre-init; applicationDirPath needs it, so fall back to
   // the current directory's flameshot.ini in that (latent) case.

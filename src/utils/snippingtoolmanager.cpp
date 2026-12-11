@@ -340,14 +340,13 @@ bool SnippingToolManager::registerMsScreenclip(bool reg)
         return ok;
     } else {
         bool ok = true;
-        ok &= deleteRegTree(HKEY_CURRENT_USER,
-                            L"Software\\Classes\\ms-screenclip");
+        ok &=
+          deleteRegTree(HKEY_CURRENT_USER, L"Software\\Classes\\ms-screenclip");
         ok &= deleteRegTree(HKEY_CURRENT_USER,
                             L"Software\\Classes\\SlickShot.ms-screenclip");
         ok &= deleteRegTree(HKEY_CURRENT_USER, L"Software\\SlickShot");
-        ok &= deleteRegValue(HKEY_CURRENT_USER,
-                             L"Software\\RegisteredApplications",
-                             L"SlickShot");
+        ok &= deleteRegValue(
+          HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"SlickShot");
         return ok;
     }
 }
@@ -414,9 +413,10 @@ bool SnippingToolManager::registerAppPaths(bool reg)
         return ok;
     } else {
         bool ok = true;
-        ok &= deleteRegTree(HKEY_CURRENT_USER,
-                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                            L"Paths\\SnippingTool.exe");
+        ok &=
+          deleteRegTree(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\SnippingTool.exe");
         ok &=
           deleteRegTree(HKEY_CURRENT_USER,
                         L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
