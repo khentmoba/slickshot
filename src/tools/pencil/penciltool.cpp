@@ -53,9 +53,9 @@ void PencilTool::drawStart(const CaptureContext& context)
 {
     m_color = context.color;
     onSizeChanged(context.toolSize);
-    m_points.append(context.mousePos);
-    m_pathArea.setTopLeft(context.mousePos);
-    m_pathArea.setBottomRight(context.mousePos);
+    m_points.clear();
+    m_pathArea = QRect();
+    addPoint(context.mousePos);
 }
 
 void PencilTool::pressed(CaptureContext& context)

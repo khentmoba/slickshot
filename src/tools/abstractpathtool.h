@@ -30,6 +30,7 @@ public slots:
 protected:
     void copyParams(const AbstractPathTool* from, AbstractPathTool* to);
     void addPoint(const QPoint& point);
+    [[nodiscard]] QRect computePointArea() const;
 
     // class members
     QRect m_pathArea;

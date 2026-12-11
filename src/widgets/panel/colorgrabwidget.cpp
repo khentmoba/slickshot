@@ -206,10 +206,31 @@ QPoint ColorGrabWidget::physicalPixelAt(const QPoint& globalPos) const
     return point;
 }
 
-const QImage& ColorGrabWidget::cachedImage() const
+const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
 {
-    if (m_cachedImage.isNull() && !m_pixmap.isNull()) {
-        m_cachedImage = m_pixmap.toImage();
+    // Convert only a window around the cursor, not the whole desktop: the
+    // old code called m_pixmap.toImage() on the first mouse move, a full
+    // GPU->CPU conversion of a multi-4K/DPR-2 desktop on the UI thread.
+    // The magnifier already solved this with a windowed copy; mirror it.
+    const QRect window = QRect(physicalCenter, QSize(1, 1))
+                           .adjusted(-256, -256, 256, 256)
+                           .intersected(m_pixmap.rect());
+    // Audit D5: recenter only when the requested window leaves the cached
+    // one (like the magnifier). The old offset-equality clause forced a
+    // fresh copy on EVERY mouse move, defeating the cache.
+    if (m_cachedImage.isNull() ||
+        !QRect(m_cachedImageOffset, m_cachedImage.size()).contains(window)) {
+        m_cachedImage = m_pixmap.copy(window).toImage();
+        if (m_cachedImage.format() != QImage::Format_ARGB32 &&
+            m_cachedImage.format() != QImage::Format_RGB32 &&
+            m_cachedImage.format() != QImage::Format_ARGB32_Premultiplied) {
+            m_cachedImage =
+              m_cachedImage.convertToFormat(QImage::Format_ARGB32);
+        }
+        if (!m_cachedImage.isNull()) {
+            m_cachedImage.setDevicePixelRatio(1.0);
+        }
+        m_cachedImageOffset = window.topLeft();
     }
     return m_cachedImage;
 }
@@ -226,15 +247,16 @@ QColor ColorGrabWidget::getColorAtPoint(const QPoint& p) const
             return m_previewImage.pixel(samplePt);
         }
     }
-    const QImage& img = cachedImage();
+    const QPoint point = physicalPixelAt(p);
+    const QImage& img = cachedImage(point);
     if (img.isNull()) {
         return QColor();
     }
-    const QPoint point = physicalPixelAt(p);
-    if (!img.rect().contains(point)) {
+    const QPoint local = point - m_cachedImageOffset;
+    if (!img.rect().contains(local)) {
         return QColor();
     }
-    return img.pixel(point);
+    return img.pixel(local);
 }
 
 void ColorGrabWidget::setExtraZoomActive(bool active)
@@ -268,11 +290,14 @@ void ColorGrabWidget::updateWidget()
 
     rect.moveCenter(cursorPos());
     setGeometry(rect);
-    // Store a zoomed-in section around the cursor from the cached CPU image.
+    // Store a zoomed-in section around the cursor from the cached CPU image
+    // (windowed copy in screenshot coordinates, translated to image-local).
     QRect sourceRect(0, 0, width / zoom, width / zoom);
     sourceRect.moveCenter(adjustedCursorPos);
-    const QImage& img = cachedImage();
-    m_previewImage = img.isNull() ? QImage() : img.copy(sourceRect);
+    const QImage& img = cachedImage(adjustedCursorPos);
+    const QRect localRect = sourceRect.translated(-m_cachedImageOffset);
+    m_previewImage =
+      img.isNull() ? QImage() : img.copy(localRect.intersected(img.rect()));
     // Repaint
     update();
 }

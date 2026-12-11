@@ -204,7 +204,12 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
     stream << capture << geometry << capture.devicePixelRatio();
     QDBusMessage m = createMethodCall(QStringLiteral("attachPin"));
     m << data;
-    call(m);
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        qWarning() << "FlameshotDaemon: attachPin failed:"
+                   << reply.errorMessage() << "- falling back to local pin";
+        createLocalPin(capture, geometry);
+    }
 #endif
 }
 
@@ -236,9 +241,16 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
       createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
 
     m << data;
-    call(m);
-    // The D-Bus call is fire-and-forget; the bytes were handed off, so
-    // report success (the daemon logs any clipboard write failure).
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        // Audit: this used to return true unconditionally, reporting
+        // success even when the daemon was down. Fall back to a local
+        // clipboard write like the Windows/KDSingleApplication path above.
+        qWarning() << "FlameshotDaemon: attachScreenshotToClipboard failed:"
+                   << reply.errorMessage()
+                   << "- falling back to local clipboard";
+        return saveToClipboard(capture);
+    }
     return true;
 #endif
 }
@@ -269,7 +281,15 @@ void FlameshotDaemon::copyToClipboard(const QString& text,
 #else
     auto m = createMethodCall(QStringLiteral("attachTextToClipboard"));
     m << text << notification;
-    call(m);
+    const QDBusMessage reply = call(m);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        qWarning() << "FlameshotDaemon: attachTextToClipboard failed:"
+                   << reply.errorMessage() << "- setting clipboard locally";
+        if (!notification.isEmpty()) {
+            AbstractLogger::info() << notification;
+        }
+        QApplication::clipboard()->setText(text);
+    }
 #endif
 }
 
@@ -702,11 +722,11 @@ void FlameshotDaemon::checkDBusConnection(const QDBusConnection& connection)
     }
 }
 
-void FlameshotDaemon::call(const QDBusMessage& m)
+QDBusMessage FlameshotDaemon::call(const QDBusMessage& m)
 {
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
     checkDBusConnection(sessionBus);
-    sessionBus.call(m);
+    return sessionBus.call(m);
 }
 #endif
 

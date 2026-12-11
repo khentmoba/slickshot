@@ -7,7 +7,7 @@ Read during code review. Mechanical style and bug checks live in `.clang-format`
 - **No `WA_DeleteOnClose` on stack dialogs:** Never set `Qt::WA_DeleteOnClose` on a stack-allocated `QDialog` run with `exec()` — closing it causes a double-free.
 - **No pre-init `QCoreApplication` calls:** Do not call `QCoreApplication` / `QGuiApplication` APIs (including `QSettings` paths that depend on `qApp`) before the application object is initialized.
 - **Light and dark mode QSS:** Avoid dark-only hardcoded colors in stylesheets; verify contrast works in both light and dark themes.
-- **Capture toolbar reality:** `CaptureToolButton` floats directly over the dimmed capture scrim (there is no painted toolbar background) and is not checkable. Do not rely on `:checked` stylesheet states or a solid toolbar backdrop.
+- **Capture toolbar reality:** the capture toolbar is a shadowed backdrop frame (`slickshotToolbar`, see `ButtonHandler::setButtons`) floating over the dimmed capture scrim, and buttons are checkable (active-tool state). Do not rely on pointer coordinates that ignore the backdrop's padding: it is mouse-transparent so selection drags still start there. Any change that removes the backdrop must update this line in the same commit.
 
 ## Windows & HiDPI
 

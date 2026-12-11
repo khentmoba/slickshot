@@ -213,9 +213,12 @@ QString AppUpdate::installScript(qint64 pid,
                                  const QString& expectedSha256,
                                  const QString& appPath)
 {
-    // Single-quoted PowerShell literals only need ' doubled.
+    // Single-quoted PowerShell literals only need ' doubled. "%%" escaping
+    // for %.arg(): a path containing %2/%3/%4 would otherwise be treated
+    // as another substitution marker inside the replacement text.
     const auto literal = [](const QString& value) {
         QString escaped = value;
+        escaped.replace(QLatin1Char('%'), QStringLiteral("%%"));
         escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
         return QStringLiteral("'") + escaped + QStringLiteral("'");
     };

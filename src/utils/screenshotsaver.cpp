@@ -114,17 +114,71 @@ bool createParentDirectories(const QString& filePath)
 bool saveCaptureAtomically(const QPixmap& capture,
                            const QString& filePath,
                            int jpegQuality,
-                           QString& errorString)
+                           QString& errorString,
+                           QString* resolvedPath = nullptr,
+                           bool allowRenumber = true)
 {
-    QSaveFile file(filePath);
+    // Audit (D2/D11): claim the final name with an exclusive create
+    // immediately before writing, so two automatic captures in the same
+    // pattern-second cannot both target it. On Exists, auto-numerate
+    // (via a fresh exclusive probe) instead of overwriting. A real probe
+    // failure (missing parent, permission) is reported as itself, never
+    // as a name collision. The dialog branch passes allowRenumber=false:
+    // the user explicitly confirmed that path (including overwrite), so
+    // write it as confirmed instead of silently renumbering.
+    QString targetPath = filePath;
+    if (allowRenumber) {
+        // Audit D12: loop probe->renumber a bounded number of times. ANY
+        // non-Claimed second probe must fail the save - falling through to
+        // QSaveFile on Exists would silently overwrite the competitor's
+        // file, which is exactly the race this probe exists to close.
+        QString probeError;
+        bool claimed = false;
+        for (int attempt = 0; attempt < 4 && !claimed; ++attempt) {
+            const auto reserved =
+              FileNameHandler::tryReservePath(targetPath, &probeError);
+            if (reserved == FileNameHandler::ReserveResult::Claimed) {
+                claimed = true;
+                break;
+            }
+            if (reserved == FileNameHandler::ReserveResult::Failed) {
+                errorString = probeError;
+                return false;
+            }
+            // Exists: renumber and retry.
+            targetPath = FileNameHandler().properScreenshotPath(targetPath);
+            if (targetPath.isEmpty()) {
+                errorString =
+                  QObject::tr("Unable to reserve a unique filename");
+                return false;
+            }
+        }
+        if (!claimed) {
+            errorString = QObject::tr("Unable to reserve a unique filename");
+            return false;
+        }
+    }
+    if (resolvedPath != nullptr) {
+        *resolvedPath = targetPath;
+    }
+    QSaveFile file(targetPath);
     if (!file.open(QIODevice::WriteOnly)) {
         errorString = file.errorString();
         return false;
     }
 
-    const QString ext = QFileInfo(filePath).suffix().toLower();
+    const QString ext = QFileInfo(targetPath).suffix().toLower();
     QByteArray fmt = ext.toLatin1();
     if (fmt.isEmpty() || !QImageWriter::supportedImageFormats().contains(fmt)) {
+        // Audit: an explicit unsupported suffix (e.g. "shot.txt") used to
+        // keep its name while receiving PNG bytes from this fallback.
+        // Reject it at the save site instead so the caller can report the
+        // real problem rather than writing a misnamed file.
+        if (!ext.isEmpty()) {
+            errorString =
+              QObject::tr("Unsupported file extension: %1").arg(ext);
+            return false;
+        }
         const QByteArray configuredFmt =
           ConfigHandler().saveAsFileExtension().toLower().toLatin1();
         fmt = !configuredFmt.isEmpty() &&
@@ -167,9 +221,19 @@ bool saveToFilesystem(const QPixmap& capture,
         return false;
     }
 
+    // Audit (D2): the existence check in properScreenshotPath() above
+    // raced the actual save - two captures in the same pattern-second
+    // computed the same name and the second QSaveFile commit silently
+    // replaced the first. saveCaptureAtomically() now re-probes the
+    // final path with an exclusive create immediately before commit and
+    // auto-numerates on EEXIST, shrinking the window to probe->commit.
     QString errorString;
+    QString resolvedPath;
     const bool okay = saveCaptureAtomically(
-      capture, completePath, config.jpegQuality(), errorString);
+      capture, completePath, config.jpegQuality(), errorString, &resolvedPath);
+    if (okay && !resolvedPath.isEmpty()) {
+        completePath = resolvedPath;
+    }
 
     QString saveMessage = messagePrefix;
     if (!saveMessage.isEmpty()) {
@@ -256,11 +320,14 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
 {
     QByteArray array;
     QBuffer buffer{ &array };
-    QImageWriter imageWriter{ &buffer, imageType.toUpper().toUtf8() };
-    if (imageType == "jpeg") {
-        imageWriter.setQuality(ConfigHandler().jpegQuality());
-    }
-    if (!imageWriter.write(capture.toImage())) {
+    // Audit: capture.save() encodes without a separate full-screen
+    // toImage() copy (as exportCapture's raw path already did). Open the
+    // buffer first so QPixmap::save writes into it directly.
+    if (!buffer.open(QIODevice::WriteOnly) ||
+        !capture.save(&buffer,
+                      imageType.toUpper().toLatin1().constData(),
+                      imageType == "jpeg" ? ConfigHandler().jpegQuality()
+                                          : -1)) {
         AbstractLogger::error()
           << QObject::tr("Error while saving to clipboard");
         return false;
@@ -465,8 +532,21 @@ bool saveToFilesystemGUI(
     }
 
     QString errorString;
-    okay = saveCaptureAtomically(
-      capture, savePath, config.jpegQuality(), errorString);
+    QString resolvedPath;
+    // Audit D11/D13: the dialog-confirmed path is written as confirmed
+    // (overwrite included) - no renumbering, and the resolved path is
+    // adopted so report/remember/clipboard name the file actually written.
+    // The fixed-path branch never prompts, so it keeps renumber-on-
+    // collision (its path is pattern-generated, not user-confirmed).
+    okay = saveCaptureAtomically(capture,
+                                 savePath,
+                                 config.jpegQuality(),
+                                 errorString,
+                                 &resolvedPath,
+                                 /*allowRenumber=*/config.savePathFixed());
+    if (okay && !resolvedPath.isEmpty()) {
+        savePath = resolvedPath;
+    }
 
     if (okay) {
         // Don't use QDir::separator() here, as Qt internally always uses '/'

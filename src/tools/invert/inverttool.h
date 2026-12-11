@@ -29,6 +29,8 @@ protected:
 
 public slots:
     void pressed(CaptureContext& context) override;
+    void drawStart(const CaptureContext& context) override;
+    void drawEnd(const QPoint& p) override;
     void drawMove(const QPoint& p) override;
     void drawMoveWithAdjustment(const QPoint& p) override;
     void move(const QPoint& pos) override;
@@ -53,4 +55,6 @@ private:
     EffectKey m_effectKey;
     QImage m_cachedEffect;
     bool m_effectValid = false;
+    // True between drawStart and drawEnd: the live-drag preview.
+    bool m_dragging = false;
 };

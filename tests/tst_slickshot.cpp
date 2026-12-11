@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
@@ -52,6 +53,7 @@
 #include "tools/invert/inverttool.h"
 #include "tools/launcher/applauncherwidget.h"
 #include "tools/marker/markertool.h"
+#include "tools/pencil/penciltool.h"
 #include "tools/pin/pinwidget.h"
 #include "tools/pixelate/pixelatetool.h"
 #include "tools/rectangle/rectangletool.h"
@@ -192,6 +194,11 @@ private slots:
     void testGridOriginFloorModForNegativeCoordinates();
     void testStartupLaunchGetterPureOutsideTestMode();
     void testMonitorPreviewRegionThumbnailMatchesCrop();
+    void testConfigBadKeyDoesNotBlockUnrelatedWrites();
+    void testReserveScreenshotPathExclusiveCreate();
+    void testSaveToFilesystemOverwriteExistingFile();
+    void testPathToolThinsDensePointsAndKeepsBounds();
+    void testPinRotatePreservesDevicePixelRatio();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testQtRuntimeDeployedForStandaloneLaunch();
@@ -667,6 +674,24 @@ void SlickShotTests::testSaveToFilesystemGUIKeepsBaseSavePath()
     QCOMPARE(QDir(config.savePath()).absolutePath(),
              QDir(baseDir).absolutePath());
 
+    // 4. Audit D14/D11: dialog returning an EXISTING path writes it as
+    //    confirmed (overwrite in place) - no renumbered _1 sibling, and
+    //    the reported path is the confirmed file, not a renumber.
+    config.setSavePathFixed(false);
+    const QString existingPath = baseDir + QStringLiteral("/existing.png");
+    {
+        QFile existing(existingPath);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        existing.write("old-contents");
+        existing.close();
+    }
+    const qint64 oldSize = QFileInfo(existingPath).size();
+    QVERIFY(saveToFilesystemGUI(
+      pixmap, [&](const QString&, const QString&) { return existingPath; }));
+    QVERIFY(QFileInfo::exists(existingPath));
+    QVERIFY(QFileInfo(existingPath).size() != oldSize);
+    QVERIFY(!QFileInfo::exists(baseDir + QStringLiteral("/existing_1.png")));
+
     QFile::remove(config.configFilePath());
     QDir(baseDir).removeRecursively();
 }
@@ -1077,8 +1102,8 @@ void SlickShotTests::testMagnifierWidgetHiDpiAndRender()
     QWidget parent;
     parent.resize(50, 50);
 
-    MagnifierWidget circle(hidpi, QColor(2, 132, 199), false, &parent);
-    MagnifierWidget square(hidpi, QColor(2, 132, 199), true, &parent);
+    MagnifierWidget circle(&hidpi, QColor(2, 132, 199), false, &parent);
+    MagnifierWidget square(&hidpi, QColor(2, 132, 199), true, &parent);
 
     QPixmap outCircle(50, 50);
     circle.render(&outCircle);
@@ -1483,7 +1508,7 @@ void SlickShotTests::testMagnifierSamplePatchWindow()
     }
     QWidget parent;
     parent.resize(800, 600);
-    MagnifierWidget magnifier(shot, QColor(2, 132, 199), true, &parent);
+    MagnifierWidget magnifier(&shot, QColor(2, 132, 199), true, &parent);
     magnifier.resize(800, 600);
     parent.show();
 
@@ -1536,7 +1561,7 @@ void SlickShotTests::testMagnifierDrawsWithinReach()
     shot.fill(Qt::darkGray);
     QWidget parent;
     parent.resize(1280, 720);
-    MagnifierWidget magnifier(shot, QColor(2, 132, 199), true, &parent);
+    MagnifierWidget magnifier(&shot, QColor(2, 132, 199), true, &parent);
     magnifier.resize(1280, 720);
 
     const QPoint cursor(600, 360);
@@ -1949,6 +1974,7 @@ void SlickShotTests::testInvertToolHiDpiAndCache()
     ctx.mousePos = QPoint(2, 2);
     tool.drawStart(ctx);
     tool.drawMove(QPoint(11, 11)); // logical rect (2,2) size 10x10
+    tool.drawEnd(QPoint(11, 11));  // commit: real invert, not the drag preview
 
     QPainter painter(&canvas);
     tool.process(painter, canvas);
@@ -2180,6 +2206,7 @@ void SlickShotTests::testPixelateToolThinSelectionNoDivideByZero()
     PixelateTool tool;
     tool.drawStart(ctx);
     tool.drawMove(QPoint(25, 13)); // 4 px tall: 4 * 0.5 / 8 truncates to 0
+    tool.drawEnd(QPoint(25, 13));  // full compute runs on commit
 
     QImage first(pixmap.size(), QImage::Format_ARGB32);
     first.fill(Qt::black);
@@ -2345,12 +2372,19 @@ void SlickShotTests::testSaveToFilesystemWithoutExtensionFallsBackToPng()
     QPixmap pixmap(16, 16);
     pixmap.fill(Qt::blue);
 
+    // Audit: an explicit unsupported extension must be rejected, not
+    // silently written with PNG bytes under the wrong name.
     const QString unknownExtPath =
       tempDir.filePath(QStringLiteral("shot.unknownext"));
-    QVERIFY(saveToFilesystem(pixmap, unknownExtPath, QStringLiteral("")));
-    const QString actualPath = QFileInfo::exists(unknownExtPath)
-                                 ? unknownExtPath
-                                 : unknownExtPath + QStringLiteral(".png");
+    QVERIFY(!saveToFilesystem(pixmap, unknownExtPath, QStringLiteral("")));
+    QVERIFY(!QFileInfo::exists(unknownExtPath));
+
+    // A path with NO extension still falls back to PNG (suffix added).
+    const QString noExtPath = tempDir.filePath(QStringLiteral("shot_noext"));
+    QVERIFY(saveToFilesystem(pixmap, noExtPath, QStringLiteral("")));
+    const QString actualPath = QFileInfo::exists(noExtPath)
+                                 ? noExtPath
+                                 : noExtPath + QStringLiteral(".png");
     QVERIFY(QFileInfo::exists(actualPath));
     QImage loaded(actualPath);
     QCOMPARE(loaded.size(), QSize(16, 16));
@@ -3298,6 +3332,147 @@ void SlickShotTests::testMonitorPreviewRegionThumbnailMatchesCrop()
       scaledCrop.toImage().convertToFormat(QImage::Format_ARGB32);
     QCOMPARE(a.size(), b.size());
     QVERIFY(a == b);
+}
+
+void SlickShotTests::testConfigBadKeyDoesNotBlockUnrelatedWrites()
+{
+    // Audit: setValue()/setShortcut() were gated by a blanket hasError()
+    // check, so one bad key silently blocked every config write (tool
+    // size/color persistence, shortcut edits). Writes to unrelated keys
+    // must proceed; only the offending key is rejected.
+    ConfigHandler config;
+    const QString configPath = config.configFilePath();
+    QVERIFY(QFile::exists(configPath));
+
+    // Seed a bad savePath through a separate QSettings object, then force
+    // THIS handler to re-read by syncing its own settings object (QSettings
+    // caches; a fresh handler would see the file, this one needs sync()).
+    {
+        QSettings probe(configPath, QSettings::IniFormat);
+        probe.setValue(QStringLiteral("savePath"),
+                       QStringLiteral("Z:/nonexistent/slickshot_test_dir"));
+        probe.sync();
+    }
+    // A fresh handler reads the file directly: the bad value fails
+    // ExistingDir::check, so the read falls back and sets error state.
+    ConfigHandler broken;
+    const QString fallback = broken.savePath();
+    QVERIFY(!fallback.isEmpty());
+    QVERIFY(fallback != QStringLiteral("Z:/nonexistent/slickshot_test_dir"));
+
+    // An unrelated write must still land while the bad key is present
+    // (the whole point of the per-key gate): use a fresh handler whose
+    // value() came from the file, flip an unrelated Bool, and read it
+    // back through the same fresh handler.
+    const bool wasShowHelp = broken.showHelp();
+    broken.setShowHelp(!wasShowHelp);
+    QCOMPARE(broken.showHelp(), !wasShowHelp);
+    broken.setShowHelp(wasShowHelp);
+
+    // Restore a valid savePath so later tests see a clean config.
+    config.setSavePath(QDir::tempPath());
+    QCOMPARE(config.savePath(), QDir::tempPath());
+}
+
+void SlickShotTests::testReserveScreenshotPathExclusiveCreate()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString first = tempDir.filePath(QStringLiteral("shot.png"));
+    // Exclusive probe claims a free name and cleans up after itself...
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Claimed);
+    QVERIFY(!QFileInfo::exists(first));
+
+    // ...refuses a name a competing same-second capture already took
+    // (Exists, the old check-then-write race overwrote the first capture)...
+    {
+        QFile anchor(first);
+        QVERIFY(anchor.open(QIODevice::WriteOnly));
+        anchor.write("taken");
+        anchor.close();
+    }
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Exists);
+
+    // ...and distinguishes a real failure (missing parent dir) from a
+    // collision, with the OS error surfaced (D11).
+    QString probeError;
+    QCOMPARE(
+      FileNameHandler::tryReservePath(
+        tempDir.filePath(QStringLiteral("no_such_dir/shot.png")), &probeError),
+      FileNameHandler::ReserveResult::Failed);
+    QVERIFY(!probeError.isEmpty());
+
+    QFile::remove(first);
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Claimed);
+}
+
+void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()
+{
+    // Audit D11: saveToFilesystem (the automatic path) must renumber a
+    // colliding name instead of overwriting, while an explicit existing
+    // path passed through the GUI-dialog branch (allowRenumber=false) is
+    // written as confirmed. saveToFilesystem always renumbers on
+    // collision via properScreenshotPath + probe, so saving twice to the
+    // same explicit png path yields shot.png then shot_1.png, never a
+    // silent overwrite.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::blue);
+
+    const QString path = tempDir.filePath(QStringLiteral("shot.png"));
+    QVERIFY(saveToFilesystem(pixmap, path, QStringLiteral("")));
+    QVERIFY(QFileInfo::exists(path));
+
+    // Second save to the same explicit path: renumbered, original intact.
+    QVERIFY(saveToFilesystem(pixmap, path, QStringLiteral("")));
+    const QString sibling = tempDir.filePath(QStringLiteral("shot_1.png"));
+    QVERIFY(QFileInfo::exists(sibling));
+    QVERIFY(QFileInfo(path).size() > 0);
+}
+
+void SlickShotTests::testPathToolThinsDensePointsAndKeepsBounds()
+{
+    PencilTool pencil;
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(10, 10);
+    ctx.toolSize = 2;
+    pencil.drawStart(ctx);
+
+    // Dense 1000 Hz digitizer moves: sub-pixel steps must be thinned.
+    for (int i = 1; i <= 200; ++i) {
+        pencil.drawMove(QPoint(10 + i / 2, 10));
+    }
+    QVERIFY(pencil.boundingRect().width() > 0);
+    const int widthBefore = pencil.boundingRect().width();
+
+    // Moving the tool must keep bounds in sync (old code never updated
+    // m_pathArea, so hit-testing a moved stroke used stale bounds).
+    pencil.move(QPoint(500, 10));
+    QCOMPARE(pencil.boundingRect().width(), widthBefore);
+    // move() offsets from pos() (first point x=10): left edge lands at
+    // 500 - 2px margin (thickness 2 -> round(2*0.7+0.5)=2) = 498.
+    QCOMPARE(pencil.boundingRect().left(), 498);
+}
+
+void SlickShotTests::testPinRotatePreservesDevicePixelRatio()
+{
+    QPixmap pixmap(100, 100);
+    pixmap.fill(Qt::blue);
+    pixmap.setDevicePixelRatio(2.0);
+    PinWidget pin(pixmap, QRect(0, 0, 100, 100));
+    const int widthBefore = pin.geometry().width();
+    // rotateRight() is private and only reachable via the context menu;
+    // invoke it through the meta-object (same slot the menu connects to).
+    QVERIFY(
+      QMetaObject::invokeMethod(&pin, "rotateRight", Qt::DirectConnection));
+    // transformed() resets DPR to 1; without restoring it updatePixmap()
+    // divides by DPR=1 and the pin doubles in size at 200%.
+    QCOMPARE(pin.geometry().width(), widthBefore);
 }
 
 #if defined(Q_OS_WIN)

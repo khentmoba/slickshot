@@ -234,6 +234,9 @@ void PinWidget::rotateLeft()
     m_rotateFactor = (m_rotateFactor + 3) % 4;
     m_pixmap =
       m_originalPixmap.transformed(QTransform().rotate(90 * m_rotateFactor));
+    // Audit: transformed() resets the DPR; without restoring it the
+    // rotated pin jumps size at 150-200% (updatePixmap divides by DPR).
+    m_pixmap.setDevicePixelRatio(m_originalPixmap.devicePixelRatio());
     m_qualityTimer.stop();
     m_updateTimer.start();
 }
@@ -243,6 +246,7 @@ void PinWidget::rotateRight()
     m_rotateFactor = (m_rotateFactor + 1) % 4;
     m_pixmap =
       m_originalPixmap.transformed(QTransform().rotate(90 * m_rotateFactor));
+    m_pixmap.setDevicePixelRatio(m_originalPixmap.devicePixelRatio());
     m_qualityTimer.stop();
     m_updateTimer.start();
 }
@@ -301,6 +305,17 @@ void PinWidget::updatePixmap()
       qBound(MIN_SIZE, ih * m_currentStepScaleFactor * m_scaleFactor, maxH);
 
     const QSize scaledSize = m_pixmap.size().scaled(nw, nh, aspectRatio);
+    // Audit: on Windows/Unix discrete wheels report NoScrollPhase, which
+    // takes the accumulate branch in scrollEvent(), so the commit branch
+    // there never folds the step into m_scaleFactor. The accumulated step
+    // then vanished when a pinch reset it to 1.0 and the pin visibly
+    // jumped back. Fold it here instead: the size above already used
+    // step*scaleFactor, so folding afterwards keeps the same product,
+    // and a later pinch sees step == 1.0 with the zoom in scaleFactor.
+    // (On macOS ScrollEnd folds first; this is then a multiply by 1.0.)
+    m_scaleFactor *= m_currentStepScaleFactor;
+    m_currentStepScaleFactor = 1.0;
+    m_expanding = false;
     const QSize logicalSize =
       (QSizeF(scaledSize) / m_pixmap.devicePixelRatio()).toSize();
     m_displaySize =

@@ -48,9 +48,9 @@ void RectangleTool::process(QPainter& painter, const QPixmap& pixmap)
     painter.setPen(
       QPen(color(), size(), Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin));
     painter.setBrush(QBrush(color()));
-    if (size() == 0) {
-        painter.drawRect(QRect(points().first, points().second));
-    } else {
+    // Audit: the size()==0 branch was dead (setToolSize bounds to >= 1);
+    // draw the rounded path for every reachable size.
+    {
         QPainterPath path;
         int offset =
           size() <= 1 ? 1 : static_cast<int>(round(size() / 2 + 0.5));

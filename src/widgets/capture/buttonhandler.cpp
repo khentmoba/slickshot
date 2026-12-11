@@ -382,6 +382,10 @@ void ButtonHandler::setButtons(const QVector<CaptureToolButton*>& v)
             m_toolbarBackdrop->setObjectName(
               QStringLiteral("slickshotToolbar"));
             m_toolbarBackdrop->setAttribute(Qt::WA_NoMousePropagation);
+            // Audit: padding clicks on the backdrop must fall through to
+            // CaptureWidget so a selection drag can start there; only the
+            // buttons themselves should consume mouse events.
+            m_toolbarBackdrop->setAttribute(Qt::WA_TransparentForMouseEvents);
             auto* shadow = new QGraphicsDropShadowEffect(m_toolbarBackdrop);
             shadow->setBlurRadius(16);
             shadow->setOffset(0, 4);

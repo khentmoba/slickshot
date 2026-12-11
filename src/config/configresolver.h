@@ -11,7 +11,13 @@ public:
 
     QGridLayout* layout();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private:
     void populate();
     void resetLayout();
+
+    // Guards populate() against re-entry while its Details dialog is open.
+    bool m_populating = false;
 };

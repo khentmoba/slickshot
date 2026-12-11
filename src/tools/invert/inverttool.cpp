@@ -50,6 +50,20 @@ void InvertTool::invalidateCache()
     m_cachedEffect = QImage();
 }
 
+void InvertTool::drawStart(const CaptureContext& context)
+{
+    AbstractTwoPointTool::drawStart(context);
+    m_dragging = true;
+    invalidateCache();
+}
+
+void InvertTool::drawEnd(const QPoint& p)
+{
+    AbstractTwoPointTool::drawEnd(p);
+    m_dragging = false;
+    invalidateCache();
+}
+
 void InvertTool::drawMove(const QPoint& p)
 {
     AbstractTwoPointTool::drawMove(p);
@@ -70,6 +84,17 @@ void InvertTool::move(const QPoint& pos)
 
 void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
 {
+    // Audit: during a drag the full-region invert recomputed on every
+    // mouse-move paint. Draw a cheap translucent placeholder while
+    // dragging; the real invert runs once on drawEnd/commit.
+    if (m_dragging) {
+        const QRect bounds = boundingRect();
+        if (!bounds.isEmpty()) {
+            painter.fillRect(bounds, QBrush(QColor(0, 0, 0, 64)));
+        }
+        return;
+    }
+    Q_UNUSED(pixmap)
     const qreal pixelRatio =
       pixmap.devicePixelRatio() > 0 ? pixmap.devicePixelRatio() : 1.0;
     const QRect logicalBounds(QPoint(0, 0),

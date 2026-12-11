@@ -29,6 +29,12 @@ protected:
 
     bool event(QEvent* event) override;
 
+private slots:
+    // Slots (not plain privates) so the context-menu connections and
+    // QMetaObject lookups share one invokable path.
+    void rotateLeft();
+    void rotateRight();
+
 private:
     bool gestureEvent(QGestureEvent* event);
     bool scrollEvent(QWheelEvent* e);
@@ -37,9 +43,6 @@ private:
     void updatePixmap();
     void renderPixmap(Qt::TransformationMode mode);
     void finishZoom();
-
-    void rotateLeft();
-    void rotateRight();
 
     void increaseOpacity();
     void decreaseOpacity();

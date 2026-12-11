@@ -10,7 +10,7 @@
 #include <QPen>
 #include <cstring>
 
-MagnifierWidget::MagnifierWidget(const QPixmap& p,
+MagnifierWidget::MagnifierWidget(const QPixmap* p,
                                  const QColor& c,
                                  bool isSquare,
                                  QWidget* parent)
@@ -19,6 +19,7 @@ MagnifierWidget::MagnifierWidget(const QPixmap& p,
   , m_color(c)
   , m_borderColor(c)
   , m_screenshot(p)
+  , m_screenshotKey(p != nullptr ? p->cacheKey() : 0)
   , m_readoutFont([] {
       QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
       f.setPointSize(9);
@@ -51,15 +52,28 @@ QPoint MagnifierWidget::physicalPixelAt(const QPoint& logicalPos,
 
 QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
 {
-    // The screenshot is fixed for the lifetime of this widget. Reuse the last
-    // patch (and its center color) while the physical center pixel is
-    // unchanged.
+    // The screenshot is live (annotations are recomposited into it while the
+    // user draws). If its cache key changed since we sampled, every cached
+    // view - window image, patch and readout color - is stale.
+    const qint64 key = m_screenshot != nullptr ? m_screenshot->cacheKey() : 0;
+    if (key != m_screenshotKey) {
+        m_screenshotKey = key;
+        m_screenshotImage = QImage();
+        m_cachedPatch = QImage();
+        m_cachedLabel.clear();
+        m_cachedLabelColor = QColor();
+        m_patchValid = false;
+    }
+
+    // Reuse the last patch (and its center color) while the physical center
+    // pixel is unchanged.
     if (m_patchValid && m_lastCenterPx == centerPx) {
         centerColor = m_cachedCenterColor;
         return m_cachedPatch;
     }
 
-    if (m_screenshotImage.isNull() && !m_screenshot.isNull()) {
+    if (m_screenshotImage.isNull() && m_screenshot != nullptr &&
+        !m_screenshot->isNull()) {
         // Convert only the patch window around the cursor, not the whole
         // desktop: a full toImage() costs tens of MB of conversion on the
         // first magnifier show. The window follows the sampled pixel, so
@@ -67,9 +81,9 @@ QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
         const int half = m_pixels / 2 + 2;
         const QRect window(
           centerPx.x() - half, centerPx.y() - half, 2 * half, 2 * half);
-        const QRect clamped = window.intersected(m_screenshot.rect());
+        const QRect clamped = window.intersected(m_screenshot->rect());
         if (!clamped.isNull()) {
-            m_screenshotImage = m_screenshot.copy(clamped).toImage();
+            m_screenshotImage = m_screenshot->copy(clamped).toImage();
             if (m_screenshotImage.format() != QImage::Format_ARGB32 &&
                 m_screenshotImage.format() != QImage::Format_RGB32 &&
                 m_screenshotImage.format() !=
@@ -92,7 +106,7 @@ QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
         const int topLeftX = centerPx.x() - m_magPixels;
         const int topLeftY = centerPx.y() - m_magPixels;
         const QRect patchRect = QRect(topLeftX, topLeftY, m_pixels, m_pixels)
-                                  .intersected(m_screenshot.rect());
+                                  .intersected(m_screenshot->rect());
         // If the cursor left the cached window, re-sample from the pixmap.
         if (patchRect.isEmpty() || !m_screenshotImage.rect()
                                       .translated(m_screenshotImageOffset)
@@ -190,7 +204,7 @@ void MagnifierWidget::drawColorReadout(QPainter& painter,
 
 void MagnifierWidget::paintEvent(QPaintEvent*)
 {
-    if (m_screenshot.isNull()) {
+    if (m_screenshot == nullptr || m_screenshot->isNull()) {
         return;
     }
     QPainter p(this);
@@ -217,9 +231,9 @@ void MagnifierWidget::drawMagnifier(QPainter& painter)
 void MagnifierWidget::drawLoupe(QPainter& painter, bool circle)
 {
     const QPoint translated = mapFromGlobal(QCursor::pos());
-    const qreal dpr = m_screenshot.devicePixelRatio();
+    const qreal dpr = m_screenshot->devicePixelRatio();
     const QPoint centerPx =
-      physicalPixelAt(translated, dpr, m_screenshot.size());
+      physicalPixelAt(translated, dpr, m_screenshot->size());
     QColor centerColor;
     const QImage patch = samplePatch(centerPx, centerColor);
 

@@ -213,13 +213,51 @@ Flameshot::Flameshot()
     }
 #endif
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
-    // Set global shortcuts for MacOS or Windows
+    registerGlobalHotkeys();
+    // Audit: the QHotkeys were created once in this constructor, so editing
+    // the global screenshot hotkey in Settings saved the value but left the
+    // old chord registered (and the new one dead) until restart. Re-register
+    // whenever the config file changes.
+    QObject::connect(ConfigHandler::getInstance(),
+                     &ConfigHandler::fileChanged,
+                     this,
+                     [this]() { registerGlobalHotkeys(); });
+#endif
+#if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
+    registerHistoryHotkey();
+    QObject::connect(ConfigHandler::getInstance(),
+                     &ConfigHandler::fileChanged,
+                     this,
+                     [this]() { registerHistoryHotkey(); });
+#endif
+}
+
+#if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+void Flameshot::registerGlobalHotkeys()
+{
+    delete m_HotkeyScreenshotCapture;
+    m_HotkeyScreenshotCapture = nullptr;
+    delete m_HotkeyScreenshotCaptureInstant;
+    m_HotkeyScreenshotCaptureInstant = nullptr;
+    delete m_HotkeyInstantDirect;
+    m_HotkeyInstantDirect = nullptr;
+
+    auto warnIfUnregistered = [](QHotkey* hotkey, const QString& name) {
+        if (hotkey != nullptr && !hotkey->isRegistered()) {
+            qWarning() << "Flameshot: global hotkey" << name
+                       << "could not be registered (another app may own it)";
+        }
+    };
+
     m_HotkeyScreenshotCapture = new QHotkey(
       QKeySequence(ConfigHandler().shortcut("TAKE_SCREENSHOT")), true, this);
     QObject::connect(m_HotkeyScreenshotCapture,
                      &QHotkey::activated,
                      qApp,
                      [this]() { gui(); });
+    warnIfUnregistered(m_HotkeyScreenshotCapture,
+                       QStringLiteral("TAKE_SCREENSHOT"));
+
     const QKeySequence instantSeq(
       ConfigHandler().shortcut("TAKE_SCREENSHOT_INSTANT"));
     if (!instantSeq.isEmpty()) {
@@ -233,6 +271,8 @@ Flameshot::Flameshot()
                              req.addTask(CaptureRequest::ACCEPT_ON_SELECT);
                              gui(req);
                          });
+        warnIfUnregistered(m_HotkeyScreenshotCaptureInstant,
+                           QStringLiteral("TAKE_SCREENSHOT_INSTANT"));
     }
 
     // No-overlay capture: grab the full desktop (or the last region) directly
@@ -250,17 +290,29 @@ Flameshot::Flameshot()
               }
               instantCapture(req);
           });
+        warnIfUnregistered(m_HotkeyInstantDirect,
+                           QStringLiteral("TAKE_SCREENSHOT_NO_OVERLAY"));
     }
+}
 #endif
+
 #if (defined(Q_OS_MACOS) && ENABLE_IMGUR)
+void Flameshot::registerHistoryHotkey()
+{
+    delete m_HotkeyScreenshotHistory;
+    m_HotkeyScreenshotHistory = nullptr;
     m_HotkeyScreenshotHistory = new QHotkey(
       QKeySequence(ConfigHandler().shortcut("SCREENSHOT_HISTORY")), true, this);
     QObject::connect(m_HotkeyScreenshotHistory,
                      &QHotkey::activated,
                      qApp,
                      [this]() { history(); });
-#endif
+    if (!m_HotkeyScreenshotHistory->isRegistered()) {
+        qWarning() << "Flameshot: global hotkey SCREENSHOT_HISTORY could not "
+                      "be registered (another app may own it)";
+    }
 }
+#endif
 
 Flameshot* Flameshot::instance()
 {
@@ -268,8 +320,46 @@ Flameshot* Flameshot::instance()
     return &c;
 }
 
+bool Flameshot::beginCapture()
+{
+    if (m_captureInProgress) {
+        return false;
+    }
+    m_captureInProgress = true;
+    return true;
+}
+
+void Flameshot::endCapture()
+{
+    m_captureInProgress = false;
+}
+
 CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 {
+    // Audit: a second hotkey while a capture (or the monitor-picker nested
+    // loop) is already running must be ignored, never failed. Emitting
+    // captureFailed here exits one-shot CLI underneath the picker the user
+    // is looking at. m_guiOpening only covered the synchronous constructor
+    // window; the pending flag covers the whole capture lifetime.
+    if (!beginCapture()) {
+        return m_captureWindow;
+    }
+    // The macro below guarantees endCapture() on every exit path. Once the
+    // window is open the flag is released again by the window's own
+    // finished/destroyed connections (see below), because the capture
+    // stays "in progress" while the user interacts with it.
+    struct CaptureGuard
+    {
+        Flameshot* self = nullptr;
+        bool released = false;
+        ~CaptureGuard()
+        {
+            if (self != nullptr && !released) {
+                self->endCapture();
+            }
+        }
+    } guard{ this, false };
+
     if (!resolveAnyConfigErrors()) {
         // Review N1: same deferred emit as requestCapture, so a config
         // rejection here (e.g. during --delay) cannot hang one-shot CLI.
@@ -365,6 +455,13 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
               m_captureWindow);
         }
 #endif
+        // The capture stays in progress while the window is open; release
+        // the flag when the window is destroyed (WA_DeleteOnClose makes
+        // destruction follow every close) so the next hotkey starts fresh.
+        guard.released = true;
+        connect(m_captureWindow, &QObject::destroyed, this, [this]() {
+            endCapture();
+        });
         return m_captureWindow;
     } else {
         // A capture window is already open (duplicate hotkey/request). Hand
@@ -376,6 +473,18 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
 
 void Flameshot::screen(CaptureRequest req, const int screenNumber)
 {
+    // Same re-entrancy guard as gui(): a duplicate request while a capture
+    // (or the nested monitor-picker loop) is running is ignored instead of
+    // racing the in-progress grab and failing it.
+    if (!beginCapture()) {
+        return;
+    }
+    struct CaptureGuard
+    {
+        Flameshot* self = nullptr;
+        ~CaptureGuard() { self->endCapture(); }
+    } guard{ this };
+
     if (!resolveAnyConfigErrors()) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
@@ -436,6 +545,15 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
 
 void Flameshot::full(const CaptureRequest& req)
 {
+    if (!beginCapture()) {
+        return;
+    }
+    struct CaptureGuard
+    {
+        Flameshot* self = nullptr;
+        ~CaptureGuard() { self->endCapture(); }
+    } guard{ this };
+
     if (!resolveAnyConfigErrors()) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
@@ -454,6 +572,15 @@ void Flameshot::full(const CaptureRequest& req)
 
 void Flameshot::instantCapture(const CaptureRequest& req)
 {
+    if (!beginCapture()) {
+        return;
+    }
+    struct CaptureGuard
+    {
+        Flameshot* self = nullptr;
+        ~CaptureGuard() { self->endCapture(); }
+    } guard{ this };
+
     if (!resolveAnyConfigErrors()) {
         // Review N1: deferred emit so one-shot CLI exits instead of hanging.
         QTimer::singleShot(0, this, [this]() { emit captureFailed(); });
@@ -656,6 +783,16 @@ bool Flameshot::resolveAnyConfigErrors()
 
 void Flameshot::requestCapture(const CaptureRequest& request)
 {
+    // Audit D3: gate at the dispatch point too. A duplicate queued
+    // request must not open the modal config resolver (or dispatch a
+    // second grab) over an in-progress capture / monitor picker; the
+    // per-mode guards in gui/screen/full/instantCapture remain as the
+    // second line. Return quietly without captureFailed, exactly like
+    // the gui() duplicate path, so one-shot CLI cannot exit underneath
+    // the capture the user is looking at.
+    if (m_captureInProgress) {
+        return;
+    }
     if (!resolveAnyConfigErrors()) {
         // One-shot CLI connects captureFailed only after requestCapture()
         // returns (main.cpp), so a synchronous emit here would be lost and

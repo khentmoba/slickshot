@@ -305,11 +305,19 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
     m_userCancelled = false;
     QWidget* container = createMonitorPreviews(fullScreenshot);
 
-    // Wait for user to select a monitor
+    // Wait for user to select a monitor. A safety timeout (60s) guarantees
+    // the loop cannot hang forever if the picker never gains focus (the
+    // Win32 foreground hack is best-effort); on timeout the user is treated
+    // as having cancelled and the caller exits with an error instead of
+    // spinning a nested loop indefinitely.
     QEventLoop loop;
     m_monitorSelectionLoop = &loop;
+    QTimer::singleShot(60'000, &loop, &QEventLoop::quit);
     loop.exec();
     m_monitorSelectionLoop = nullptr;
+    if (m_selectedMonitor < 0 && !m_userCancelled && container->isVisible()) {
+        m_userCancelled = true;
+    }
 
     delete container;
     m_monitorPreviews.clear();
@@ -357,10 +365,14 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
         ok = false;
         return QPixmap();
     }
-    const QRect geom = currentScreen->geometry();
-    screenshot = currentScreen->grabWindow(
-      wid, geom.x(), geom.y(), geom.width(), geom.height());
-    screenshot.setDevicePixelRatio(currentScreen->devicePixelRatio());
+    // QScreen::grabWindow() offsets are relative to this screen. Passing the
+    // global (possibly negative) geometry captured the wrong area on
+    // secondary monitors - same bug grabScreen() already documents.
+    screenshot = currentScreen->grabWindow(wid);
+    ok = !screenshot.isNull();
+    if (ok) {
+        screenshot.setDevicePixelRatio(currentScreen->devicePixelRatio());
+    }
     return screenshot;
 
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
@@ -457,6 +469,7 @@ QPixmap ScreenGrabber::grabFullDesktop(bool& ok)
         painter.drawPixmap(geom.topLeft() - totalGeom.topLeft(), p);
     }
     painter.end();
+    ok = !screenshot.isNull();
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     screenshot = unixScreenshot(ok);
 #elif defined(Q_OS_WIN)
@@ -513,22 +526,6 @@ QPixmap ScreenGrabber::grabScreen(QScreen* screen, bool& ok)
     }
 #endif
     return p;
-}
-
-QRect ScreenGrabber::desktopGeometry()
-{
-    QRect geometry;
-
-    for (QScreen* const screen : QGuiApplication::screens()) {
-        QRect scrRect = screen->geometry();
-#if !defined(Q_OS_WIN)
-        // https://doc.qt.io/qt-6/highdpi.html#device-independent-screen-geometry
-        qreal dpr = screen->devicePixelRatio();
-        scrRect.moveTo(QPointF(scrRect.x() / dpr, scrRect.y() / dpr).toPoint());
-#endif
-        geometry = geometry.united(scrRect);
-    }
-    return geometry;
 }
 
 QScreen* ScreenGrabber::getSelectedScreen() const
