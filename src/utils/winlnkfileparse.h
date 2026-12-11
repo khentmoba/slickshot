@@ -78,7 +78,8 @@ signals:
     void scanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
 
 private slots:
-    void handleScanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
+    void handleScanFinished(
+      const QVector<slickshot::openwith::ScannedApp>& apps);
 
 private:
     void getImageFileExtAssociates(const QStringList& sListImgExt);

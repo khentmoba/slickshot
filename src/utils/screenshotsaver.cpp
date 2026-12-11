@@ -257,8 +257,7 @@ bool saveCaptureAtomically(const QPixmap& capture,
         if (!claimed.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             if (claimed.error() == QFileDevice::OpenError &&
                 QFileInfo::exists(targetPath)) {
-                targetPath =
-                  FileNameHandler().properScreenshotPath(targetPath);
+                targetPath = FileNameHandler().properScreenshotPath(targetPath);
                 if (targetPath.isEmpty()) {
                     errorString =
                       QObject::tr("Unable to reserve a unique filename");

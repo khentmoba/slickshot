@@ -1056,8 +1056,7 @@ bool ConfigHandler::isValidConfigFile(const QString& filePath)
     if (candidate.m_settings.status() != QSettings::NoError) {
         return false;
     }
-    return candidate.checkUnrecognizedSettings() &&
-           candidate.checkSemantics();
+    return candidate.checkUnrecognizedSettings() && candidate.checkSemantics();
 }
 
 /// Error message that can be used by other classes as well

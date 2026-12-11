@@ -927,9 +927,8 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
         bool gnomeOwnsClose = false;
         if (copyRequested && !m_clipboardWorkaroundDone) {
             DesktopInfo desktopInfo;
-            gnomeOwnsClose =
-              desktopInfo.waylandDetected() &&
-              desktopInfo.windowManager() == DesktopInfo::GNOME;
+            gnomeOwnsClose = desktopInfo.waylandDetected() &&
+                             desktopInfo.windowManager() == DesktopInfo::GNOME;
         }
         if (!gnomeOwnsClose) {
             m_captureExported = true;

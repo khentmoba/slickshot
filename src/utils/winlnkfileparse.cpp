@@ -56,12 +56,18 @@ void WinLnkFileParser::startScanAsync()
     // quits its thread; the parser keeps ownership (no self-delete --
     // audit D12) and nulls the members in onScanThreadFinished so a
     // later startScanAsync() can run a fresh scan.
-    connect(m_scanThread, &QThread::started, m_scanWorker, &WinLnkScanWorker::runScan);
+    connect(m_scanThread,
+            &QThread::started,
+            m_scanWorker,
+            &WinLnkScanWorker::runScan);
     connect(m_scanWorker,
             &WinLnkScanWorker::scanFinished,
             this,
             &WinLnkFileParser::handleScanFinished);
-    connect(m_scanWorker, &WinLnkScanWorker::scanFinished, m_scanThread, &QThread::quit);
+    connect(m_scanWorker,
+            &WinLnkScanWorker::scanFinished,
+            m_scanThread,
+            &QThread::quit);
     connect(m_scanThread, &QThread::finished, this, [this]() {
         delete m_scanWorker;
         delete m_scanThread;
@@ -142,7 +148,8 @@ void WinLnkScanWorker::runScan()
                 continue;
             }
             const QFileInfo fiSymlink(fiLnk.symLinkTarget());
-            if (!fiSymlink.exists() || !fiSymlink.fileName().endsWith(QLatin1String(".exe")) ||
+            if (!fiSymlink.exists() ||
+                !fiSymlink.fileName().endsWith(QLatin1String(".exe")) ||
                 fiSymlink.baseName().contains(QLatin1String("unins"))) {
                 continue;
             }
@@ -170,8 +177,8 @@ void WinLnkScanWorker::runScan()
         }
     };
 
-    const QStringList locations = QStandardPaths::standardLocations(
-      QStandardPaths::ApplicationsLocation);
+    const QStringList locations =
+      QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
     for (const QString& location : locations) {
         processDir(QDir(location));
     }

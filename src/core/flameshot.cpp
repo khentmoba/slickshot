@@ -964,11 +964,10 @@ void Flameshot::requestCapture(const CaptureRequest& request)
                 // so a second delayed request cannot schedule a twin grab;
                 // the delayed entry point clears it.
                 m_delayedCapturePending = true;
-                QTimer::singleShot(
-                  request.delay(), this, [this, request]() {
-                      m_delayedCapturePending = false;
-                      full(request);
-                  });
+                QTimer::singleShot(request.delay(), this, [this, request]() {
+                    m_delayedCapturePending = false;
+                    full(request);
+                });
             }
             break;
         case CaptureRequest::SCREEN_MODE: {
@@ -996,11 +995,10 @@ void Flameshot::requestCapture(const CaptureRequest& request)
                   Qt::QueuedConnection);
             } else {
                 m_delayedCapturePending = true;
-                QTimer::singleShot(
-                  request.delay(), this, [this, request]() {
-                      m_delayedCapturePending = false;
-                      gui(request);
-                  });
+                QTimer::singleShot(request.delay(), this, [this, request]() {
+                    m_delayedCapturePending = false;
+                    gui(request);
+                });
             }
             break;
         }

@@ -487,12 +487,12 @@ bool SnippingToolManager::restoreSnippingTool()
         return getRegString(HKEY_CURRENT_USER, subKey, L"", cmd) &&
                commandMatchesAppPath(QString::fromStdWString(cmd), expected);
     };
-    const bool snippingOurs = appPathPointsAtUs(
-      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-      L"Paths\\SnippingTool.exe");
-    const bool hostOurs = appPathPointsAtUs(
-      L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-      L"Paths\\ScreenClippingHost.exe");
+    const bool snippingOurs =
+      appPathPointsAtUs(L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\SnippingTool.exe");
+    const bool hostOurs =
+      appPathPointsAtUs(L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\ScreenClippingHost.exe");
     const bool screenclipOurs = isMsScreenclipRegistered();
 
     if (snippingOurs || hostOurs || screenclipOurs) {
@@ -508,14 +508,16 @@ bool SnippingToolManager::restoreSnippingTool()
     // tool's registration (the registerAppPaths(false) else-branch deletes
     // both trees unconditionally, so gate per entry here).
     if (snippingOurs) {
-        ok &= deleteRegTree(HKEY_CURRENT_USER,
-                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                            L"Paths\\SnippingTool.exe");
+        ok &=
+          deleteRegTree(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\SnippingTool.exe");
     }
     if (hostOurs) {
-        ok &= deleteRegTree(HKEY_CURRENT_USER,
-                            L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                            L"Paths\\ScreenClippingHost.exe");
+        ok &=
+          deleteRegTree(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+                        L"Paths\\ScreenClippingHost.exe");
     }
     return ok;
 }

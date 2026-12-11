@@ -121,26 +121,26 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
         }
         initListWidget();
     } else {
-        connect(
-          &m_parser,
-          &WinLnkFileParser::scanFinished,
-          this,
-          [this](const QVector<slickshot::openwith::ScannedApp>&) {
-            initAppMap();
-            cachedAppMap().map = m_appsMap;
-            cachedAppMap().valid = true;
-            // Rebuild tabs if the populated map changes them (empty on
-            // first scan); simplest correct behaviour: clear and re-init.
-            while (m_tabWidget->count() > 0) {
-                QWidget* w = m_tabWidget->widget(0);
-                m_tabWidget->removeTab(0);
-                delete w;
-            }
-            initListWidget();
-            if (m_lineEdit != nullptr) {
-                searchChanged(m_lineEdit->text());
-            }
-        });
+        connect(&m_parser,
+                &WinLnkFileParser::scanFinished,
+                this,
+                [this](const QVector<slickshot::openwith::ScannedApp>&) {
+                    initAppMap();
+                    cachedAppMap().map = m_appsMap;
+                    cachedAppMap().valid = true;
+                    // Rebuild tabs if the populated map changes them (empty on
+                    // first scan); simplest correct behaviour: clear and
+                    // re-init.
+                    while (m_tabWidget->count() > 0) {
+                        QWidget* w = m_tabWidget->widget(0);
+                        m_tabWidget->removeTab(0);
+                        delete w;
+                    }
+                    initListWidget();
+                    if (m_lineEdit != nullptr) {
+                        searchChanged(m_lineEdit->text());
+                    }
+                });
         m_parser.startScanAsync();
     }
 #else
