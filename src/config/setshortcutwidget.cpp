@@ -90,8 +90,22 @@ void SetShortcutDialog::keyPressEvent(QKeyEvent* ke)
 
 void SetShortcutDialog::keyReleaseEvent(QKeyEvent* event)
 {
+    Q_UNUSED(event)
     if (m_ks == QKeySequence(Qt::Key_Escape)) {
         reject();
+        return;
+    }
+    // A lone modifier press/release (e.g. just Ctrl) is not a shortcut:
+    // accepting it would store a modifier-only sequence verbatim.
+    switch (m_ks.count() == 1 ? m_ks[0].key() : Qt::Key_unknown) {
+        case Qt::Key_Shift:
+        case Qt::Key_Control:
+        case Qt::Key_Alt:
+        case Qt::Key_Meta:
+        case Qt::Key_AltGr:
+            return;
+        default:
+            break;
     }
     accept();
 }

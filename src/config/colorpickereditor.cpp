@@ -41,15 +41,14 @@ ColorPickerEditor::ColorPickerEditor(QWidget* parent)
     m_vLocalLayout1->addWidget(m_colorEditLabel);
 
     m_colorEdit = new QLineEdit(this);
-    m_colorEdit->setText(m_colorList[m_selectedIndex].name(QColor::HexRgb));
+    m_colorEdit->setText(selectedPresetText());
     m_colorEdit->setToolTip(tr("Enter color to update preset"));
     connect(m_colorpicker,
             &ColorPickerEditMode::colorSelected,
             this,
             [this](int index) {
                 m_selectedIndex = index;
-                m_colorEdit->setText(
-                  m_colorList[m_selectedIndex].name(QColor::HexRgb));
+                showSelectedPreset();
             });
     connect(m_colorpicker,
             &ColorPickerEditMode::presetsSwapped,
@@ -57,8 +56,7 @@ ColorPickerEditor::ColorPickerEditor(QWidget* parent)
             [this](int index) {
                 m_selectedIndex = index;
                 m_colorList = m_config.userColors();
-                m_colorEdit->setText(
-                  m_colorList[m_selectedIndex].name(QColor::HexRgb));
+                showSelectedPreset();
             });
     m_vLocalLayout1->addWidget(m_colorEdit);
 
@@ -116,6 +114,19 @@ ColorPickerEditor::ColorPickerEditor(QWidget* parent)
     m_gLayout->addLayout(m_vLocalLayout2, 1, 1);
 }
 
+QString ColorPickerEditor::selectedPresetText() const
+{
+    if (m_selectedIndex < 0 || m_selectedIndex >= m_colorList.size()) {
+        return QString();
+    }
+    return m_colorList.at(m_selectedIndex).name(QColor::HexRgb);
+}
+
+void ColorPickerEditor::showSelectedPreset()
+{
+    m_colorEdit->setText(selectedPresetText());
+}
+
 void ColorPickerEditor::addPreset()
 {
     if (m_colorList.contains(m_color)) {
@@ -149,17 +160,22 @@ void ColorPickerEditor::deletePreset()
         return;
     }
 
-    m_colorList.remove(m_selectedIndex);
+    if (m_selectedIndex >= 0 && m_selectedIndex < m_colorList.size()) {
+        m_colorList.remove(m_selectedIndex);
+    }
 
     m_config.setUserColors(m_colorList);
 }
 
 void ColorPickerEditor::updatePreset()
 {
+    if (m_selectedIndex < 0 || m_selectedIndex >= m_colorList.size()) {
+        return;
+    }
     QColor c = QColor(m_colorEdit->text());
 
     if (m_colorList.contains(c)) {
-        m_colorEdit->setText(m_colorList[m_selectedIndex].name(QColor::HexRgb));
+        showSelectedPreset();
         return;
     }
 
@@ -186,7 +202,7 @@ void ColorPickerEditor::onAddPreset()
     m_colorpicker->updateWidget();
     m_selectedIndex = 1;
     m_colorpicker->updateSelection(m_selectedIndex);
-    m_colorEdit->setText(m_colorList[m_selectedIndex].name(QColor::HexRgb));
+    showSelectedPreset();
 }
 
 void ColorPickerEditor::onDeletePreset()
@@ -195,7 +211,7 @@ void ColorPickerEditor::onDeletePreset()
     m_colorpicker->updateWidget();
     m_selectedIndex = 1;
     m_colorpicker->updateSelection(m_selectedIndex);
-    m_colorEdit->setText(m_colorList[m_selectedIndex].name(QColor::HexRgb));
+    showSelectedPreset();
 }
 
 void ColorPickerEditor::onUpdatePreset()
@@ -208,7 +224,7 @@ void ColorPickerEditor::onUpdatePreset()
         QColor c = QColor(m_colorEdit->text());
         m_colorEdit->setText(c.name(QColor::HexRgb));
     } else {
-        m_colorEdit->setText(m_colorList[m_selectedIndex].name(QColor::HexRgb));
+        showSelectedPreset();
         return;
     }
 

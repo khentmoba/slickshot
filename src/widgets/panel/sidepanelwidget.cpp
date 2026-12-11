@@ -168,7 +168,7 @@ void SidePanelWidget::onColorChanged(const QColor& color)
 
 void SidePanelWidget::onToolSizeChanged(int t)
 {
-    m_toolSize = qBound(0, t, maxToolSize);
+    m_toolSize = qBound(1, t, maxToolSize);
     m_toolSizeSlider->setValue(m_toolSize);
     m_toolSizeSpin->setValue(m_toolSize);
 }

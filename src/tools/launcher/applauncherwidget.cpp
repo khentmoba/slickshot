@@ -126,7 +126,14 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
     initAppMap();
     initListWidget();
 
+#if !defined(Q_OS_WIN)
+    // The terminal candidates are Unix terminal names resolved through PATH;
+    // on Windows none exist, so the checkbox only ever failed to launch.
     m_terminalCheckbox = new QCheckBox(tr("Launch in terminal"), this);
+#else
+    m_terminalCheckbox = new QCheckBox(tr("Launch in terminal"), this);
+    m_terminalCheckbox->hide();
+#endif
     m_keepOpenCheckbox = new QCheckBox(tr("Keep open after selection"), this);
     m_keepOpenCheckbox->setChecked(ConfigHandler().keepOpenAppLauncher());
     connect(m_keepOpenCheckbox,

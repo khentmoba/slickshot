@@ -923,17 +923,23 @@ void GeneralConf::initUploadWithoutConfirmation()
       });
 }
 
+QString GeneralConf::folderPickerStartDir(const QString& pathDefault)
+{
+    // Start at the configured path when there is one; only fall back to
+    // Pictures when the caller has no configured directory to offer.
+    return pathDefault.isEmpty()
+             ? QStandardPaths::writableLocation(
+                 QStandardPaths::PicturesLocation)
+             : pathDefault;
+}
+
 const QString GeneralConf::chooseFolder(const QString& pathDefault)
 {
-    QString path;
-    if (pathDefault.isEmpty()) {
-        path =
-          QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-    }
-    path = QFileDialog::getExistingDirectory(
+    const QString startDir = folderPickerStartDir(pathDefault);
+    const QString path = QFileDialog::getExistingDirectory(
       this,
       tr("Choose a Folder"),
-      path,
+      startDir,
       QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
     if (path.isEmpty()) {
         return path;
