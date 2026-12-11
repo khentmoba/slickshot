@@ -29,7 +29,9 @@
 ShortcutsWidget::ShortcutsWidget(QWidget* parent)
   : QWidget(parent)
 {
-    setAttribute(Qt::WA_DeleteOnClose);
+    // No WA_DeleteOnClose: this widget is embedded in the ConfigWindow tab
+    // and owned by it; a close() must not self-delete it out from under the
+    // parent's raw m_shortcuts pointer.
     setWindowIcon(QIcon(GlobalValues::iconPath()));
     setWindowTitle(tr("Hot Keys"));
 

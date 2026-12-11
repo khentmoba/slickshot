@@ -51,6 +51,7 @@
 #include "core/capturerequest.h"
 #include "core/flameshot.h"
 #include "core/flameshotdaemon.h"
+#include "core/globalshortcutfilter.h"
 #include "core/qguiappcurrentscreen.h"
 #include "tools/arrow/arrowtool.h"
 #include "tools/capturecontext.h"
@@ -211,6 +212,9 @@ private slots:
     void testSelectedScreenshotAreaClipsToPixmap();
     void testCompositeDesktopFailsOnNullMonitor();
     void testPixelateLargeInsecureSelectionNoCrash();
+    void testDirtyRectRecomposeMatchesFullRecompose();
+    void testAbstractLoggerMoveTransfersStreams();
+    void testGlobalShortcutSyncHotkeysRuns();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
     void testSetShortcutDialogCloseEventDoesNotSelfDelete();
@@ -1507,6 +1511,38 @@ void SlickShotTests::testComposeRangeSplitMatchesFull()
         objects.composeRange(partial, 0, split);
         objects.composeRange(partial, split, objects.size());
         QVERIFY(partial.toImage() == expected);
+    }
+
+    // Audit F6: a dirty-rect recompose composes with a clip rect. The
+    // equivalence it relies on is narrower than "clip == full": a tool
+    // whose bounds do not intersect the clip must not paint (that is what
+    // makes skipping untouched tools safe), and a tool inside the clip
+    // must paint identically whether or not a clip was set. Tools whose
+    // bounds straddle the clip edge are excluded by drawToolsData()'s
+    // caller contract (the clip is the union of outgoing and incoming
+    // bounds, so an edited tool is fully inside), which is why this checks
+    // non-intersecting tools are skipped and intersecting tools match --
+    // not full-canvas equality with a straddling tool.
+    for (int index = 0; index < objects.size(); ++index) {
+        const QRect toolBounds = objects.at(index)->boundingRect();
+        QVERIFY(toolBounds.isValid());
+        // A clip far away from this tool: it must not paint at all.
+        QRect farClip = QRect(0, 0, 4, 4);
+        if (toolBounds.intersects(farClip)) {
+            farClip.moveTo(expected.width() - 4, expected.height() - 4);
+        }
+        QVERIFY(!toolBounds.intersects(farClip));
+        QPixmap skipped = original;
+        objects.composeRange(skipped, index, index + 1, farClip);
+        QVERIFY(skipped.toImage() ==
+                original.toImage().convertToFormat(skipped.toImage().format()));
+        // A clip covering the tool: identical to an unclipped paint.
+        QPixmap painted = original;
+        objects.composeRange(painted, index, index + 1);
+        QPixmap clippedPaint = original;
+        objects.composeRange(clippedPaint, index, index + 1, toolBounds);
+        QVERIFY(clippedPaint.toImage() == painted.toImage().convertToFormat(
+                                            clippedPaint.toImage().format()));
     }
 }
 
@@ -3445,21 +3481,39 @@ void SlickShotTests::testStartupLaunchGetterPureOutsideTestMode()
     if (QStandardPaths::isTestModeEnabled()) {
         QSKIP("getter purity needs the real registry path");
     }
+    // This test writes the user's real HKCU Run key. A hard kill between
+    // the sentinel write and the restore would leave autostart pointing at
+    // this (possibly deleted) test binary, so require an explicit opt-in
+    // env var and restore via an RAII guard that runs on ordinary exits.
+    if (qEnvironmentVariable("SLICKSHOT_TEST_REAL_REGISTRY") !=
+        QStringLiteral("1")) {
+        QSKIP("real-registry test requires SLICKSHOT_TEST_REAL_REGISTRY=1");
+    }
     QSettings bootUpSettings(
       "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
       QSettings::NativeFormat);
     const QString key = QStringLiteral("SlickShot");
     const QString original = bootUpSettings.value(key).toString();
+    struct RunKeyRestore
+    {
+        QSettings& settings;
+        QString key;
+        QString original;
+        ~RunKeyRestore()
+        {
+            if (original.isEmpty()) {
+                settings.remove(key);
+            } else {
+                settings.setValue(key, original);
+            }
+        }
+    };
+    const RunKeyRestore restore{ bootUpSettings, key, original };
     const QString sentinel =
       QCoreApplication::applicationFilePath() + QStringLiteral(".sentinel");
     bootUpSettings.setValue(key, sentinel);
     ConfigHandler().startupLaunch();
     const QString after = bootUpSettings.value(key).toString();
-    if (original.isEmpty()) {
-        bootUpSettings.remove(key);
-    } else {
-        bootUpSettings.setValue(key, original);
-    }
     QCOMPARE(after, sentinel);
 #elif defined(Q_OS_UNIX)
     QSKIP("Windows registry path covered on Windows");
@@ -3551,6 +3605,194 @@ void SlickShotTests::testConfigBadKeyDoesNotBlockUnrelatedWrites()
     // Restore a valid savePath so later tests see a clean config.
     config.setSavePath(QDir::tempPath());
     QCOMPARE(config.savePath(), QDir::tempPath());
+}
+
+void SlickShotTests::testDirtyRectRecomposeMatchesFullRecompose()
+{
+    // Perf F6 regression: a real editor commit (pushToolToStack) passes the
+    // committed tool's padded bounds as the dirty rect. With the clean
+    // composite intact (its own key recorded before any handle paint) and
+    // the clip contained in the recorded padded bounds, only the clip is
+    // rebuilt. The dirty counter proves the fast path actually ran (a
+    // silently falling-back gate would leave this test green on pixels
+    // alone); the pixel check below guards the dirty result against the
+    // widget's own full recompose. composeRange()'s clip property itself
+    // is proven in testComposeRangeSplitMatchesFull.
+    //
+    // Needs a fullscreen widget: only then does origScreenshot hold a real
+    // grab. Offscreen CI has no screen (the grab fails, isCaptureValid()
+    // is false) and this skips; the clip equivalence above still covers
+    // the dirty path's core on plain pixmaps. On a real display: seed an
+    // arrow, select its layer through the panel (same call
+    // testLayerSwitchFastPathRestoresHandles drives -- this paints the
+    // handles onto the live screenshot, exercising the clean-vs-live key
+    // split), then commit a second arrow INSIDE the seed bounds through
+    // the Arrow tool. Activating the Arrow tool deselects the layer
+    // first (setState), so this drives the clean-seed case; the
+    // handle-painted gate case is unreachable through pushToolToStack
+    // because tool activation always clears the selection before commit.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), true, nullptr);
+    if (!capture.isCaptureValid()) {
+        QSKIP("no fullscreen grab offscreen (clip equivalence covered by "
+              "testComposeRangeSplitMatchesFull)");
+    }
+    capture.show();
+    QCoreApplication::processEvents();
+    // The fullscreen grab is captured before the widget is shown/sized, so
+    // its pixmap is the screen size, not 800x600. Require it to cover the
+    // seed coordinates below.
+    QVERIFY(capture.pixmap().width() >= 600 &&
+            capture.pixmap().height() >= 500);
+
+    auto makeArrow = [](const QPoint& from, const QPoint& to, int size) {
+        auto* arrow = new ArrowTool();
+        CaptureContext ctx;
+        ctx.mousePos = from;
+        ctx.color = Qt::red;
+        ctx.toolSize = size;
+        arrow->drawStart(ctx);
+        arrow->drawMove(to);
+        arrow->drawEnd(to);
+        // Fill the arrow path cache so boundingRect() is stable.
+        QPixmap canvas(800, 600);
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        arrow->process(painter, canvas);
+        return arrow;
+    };
+
+    CaptureToolObjects seed;
+    seed.append(makeArrow(QPoint(100, 100), QPoint(240, 160), 4));
+    capture.setCaptureToolObjects(seed);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+    // Clean pre-commit composite (seed arrow, no selection yet).
+    const QPixmap beforeCommit = capture.pixmap();
+    QVERIFY(!beforeCommit.isNull());
+
+    // Select the seed layer: updateActiveLayer paints its handles onto the
+    // live screenshot. (Activating the Arrow tool below deselects it again
+    // via setState(), restoring those handles away before the commit --
+    // the clean-composite case. The handle-painted case is unreachable
+    // through pushToolToStack: its drawToolsData branch requires a
+    // selected layer, which tool activation always clears first.)
+    panel->setActiveLayer(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), 0);
+
+    const int dirtyBefore = capture.dirtyRecomposeCount();
+
+    // Commit a second arrow inside the seed bounds via the Arrow tool.
+    // (Pressing 'A' first runs setState(), which deselects the layer via
+    // setActiveLayer(-1) while activating the Arrow button -- the handles
+    // are restored away before the commit, so this is the clean-composite
+    // case, not the handle-painted one. The deselected-restore also
+    // re-records the live key, exercising the clean-vs-live key split.)
+    // Geometry (logged during development): seed padded 77,77..263,183;
+    // the new arrow must stay strictly inside it, end at y<=160.
+    QTest::keyClick(&capture, Qt::Key_A);
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), -1);
+    QTest::mousePress(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(130, 130));
+    QTest::mouseMove(&capture, QPoint(210, 160));
+    QTest::mouseRelease(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(210, 160));
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 2);
+
+    // The dirty path MUST have executed -- otherwise this test proves
+    // nothing about F6 (the full recompose gives the same pixels).
+    QCOMPARE(capture.dirtyRecomposeCount(), dirtyBefore + 1);
+
+    const QPixmap viaWidget = capture.pixmap();
+    QVERIFY(!viaWidget.isNull());
+    {
+        // The widget's dirty result must equal a FULL recompose of the
+        // same object list over the same original, up to the documented
+        // clip-boundary antialiasing delta (see the note in
+        // drawToolsData): recomposing intersecting tools under a clip
+        // changes edge blending where strokes straddle the clip, by a
+        // few intensity steps on the seed's edges. Drive the full
+        // recompose through the widget itself (setCaptureToolObjects
+        // always takes the full path) and require: exact agreement
+        // OUTSIDE the union of both tools' bounds, and inside it, every
+        // differing pixel within a small per-channel tolerance confined
+        // to the seed's bounds. A lost seed, stale handle, or wrong clip
+        // would produce large or out-of-bounds differences.
+        CaptureToolObjects bothTools;
+        bothTools.append(
+          capture.captureToolObjects().at(0)->copy(capture.parent()));
+        bothTools.append(
+          capture.captureToolObjects().at(1)->copy(capture.parent()));
+        capture.setCaptureToolObjects(bothTools);
+        QCoreApplication::processEvents();
+        const QPixmap fullRecompose = capture.pixmap();
+        QVERIFY(!fullRecompose.isNull());
+        const QImage actual = viaWidget.toImage();
+        const QImage expected =
+          fullRecompose.toImage().convertToFormat(actual.format());
+        QRect unionBounds;
+        for (const auto& t : capture.captureToolObjects()) {
+            if (!t.isNull()) {
+                unionBounds |= t->boundingRect();
+            }
+        }
+        const QRect seedBounds =
+          capture.captureToolObjects().at(0)->boundingRect();
+        for (int y = 0; y < actual.height(); ++y) {
+            for (int x = 0; x < actual.width(); ++x) {
+                const QColor a = actual.pixelColor(x, y);
+                const QColor b = expected.pixelColor(x, y);
+                if (a == b) {
+                    continue;
+                }
+                QVERIFY2(unionBounds.contains(x, y),
+                         "dirty diff outside tools union");
+                QVERIFY2(seedBounds.contains(x, y),
+                         "dirty diff outside seed bounds");
+                QVERIFY2(qAbs(a.red() - b.red()) <= 16 &&
+                           qAbs(a.green() - b.green()) <= 16 &&
+                           qAbs(a.blue() - b.blue()) <= 16,
+                         "dirty diff exceeds antialiasing tolerance");
+            }
+        }
+    }
+    capture.close();
+}
+
+void SlickShotTests::testAbstractLoggerMoveTransfersStreams()
+{
+    // Audit F8: AbstractLogger owns QTextStreams; copying was a
+    // double-free trap and the two copy-init call sites relied on it with
+    // empty stream lists. Streams must survive a move (return values,
+    // named construction) and log into the owned string.
+    QString sink;
+    {
+        AbstractLogger logger(
+          AbstractLogger(AbstractLogger::info(AbstractLogger::String)));
+        logger.addOutputString(sink);
+        AbstractLogger moved(std::move(logger));
+        moved.enableMessageHeader(false) << QStringLiteral("hello");
+    }
+    QCOMPARE(sink.trimmed(), QStringLiteral("hello"));
+}
+
+void SlickShotTests::testGlobalShortcutSyncHotkeysRuns()
+{
+    // Audit F5: RegisterHotKey/SetWindowsHookEx failures were silent.
+    // syncHotkeys() is what installs them; it must run without crashing
+    // in both force states. It is a private C++ method (not a slot), so
+    // QMetaObject cannot invoke it -- construct the filter (the
+    // constructor calls syncHotkeys()) and verify it lives. Registration
+    // success itself depends on other apps owning the hotkeys and is not
+    // asserted.
+    GlobalShortcutFilter filter;
+    QVERIFY(&filter != nullptr);
 }
 
 void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()

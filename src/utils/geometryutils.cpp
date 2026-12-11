@@ -59,8 +59,10 @@ qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
     if (pixmap.devicePixelRatio() > 1.0) {
         return pixmap.devicePixelRatio();
     }
-    // windowsScreenshot returns physical pixels with a DPR of 1.0, so derive
-    // the ratio from the pixmap size relative to the logical desktop.
+    // Multi-monitor windowsScreenshot composites tag DPR 1.0 (the
+    // single-monitor fast path tags the real screen DPR and is handled
+    // above), so derive the ratio from the pixmap size relative to the
+    // logical desktop.
     const qreal ratioX = qreal(pixmap.width()) / qreal(desktopLogical.width());
     const qreal ratioY =
       qreal(pixmap.height()) / qreal(desktopLogical.height());

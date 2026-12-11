@@ -22,12 +22,32 @@ AbstractLogger::AbstractLogger(QString& str,
                                int additionalChannels)
   : AbstractLogger(channel, additionalChannels)
 {
-    m_textStreams << new QTextStream(&str);
+    m_textStreams.push_back(std::make_unique<QTextStream>(&str));
 }
 
-AbstractLogger::~AbstractLogger()
+AbstractLogger::~AbstractLogger() = default;
+
+AbstractLogger::AbstractLogger(AbstractLogger&& other) noexcept
+  : m_targets(other.m_targets)
+  , m_defaultChannel(other.m_defaultChannel)
+  , m_textStreams(std::move(other.m_textStreams))
+  , m_notificationPath(std::move(other.m_notificationPath))
+  , m_enableMessageHeader(other.m_enableMessageHeader)
 {
-    qDeleteAll(m_textStreams);
+    other.m_textStreams.clear();
+}
+
+AbstractLogger& AbstractLogger::operator=(AbstractLogger&& other) noexcept
+{
+    if (this != &other) {
+        m_targets = other.m_targets;
+        m_defaultChannel = other.m_defaultChannel;
+        m_textStreams = std::move(other.m_textStreams);
+        m_notificationPath = std::move(other.m_notificationPath);
+        m_enableMessageHeader = other.m_enableMessageHeader;
+        other.m_textStreams.clear();
+    }
+    return *this;
 }
 
 AbstractLogger AbstractLogger::info(int targets)
@@ -51,8 +71,8 @@ AbstractLogger& AbstractLogger::sendMessage(const QString& msg, Channel channel)
         SystemNotification().sendMessage(
           msg, messageHeader(channel, Notification), m_notificationPath);
     }
-    if (!m_textStreams.isEmpty()) {
-        for (auto* stream : m_textStreams) {
+    if (!m_textStreams.empty()) {
+        for (const auto& stream : m_textStreams) {
             *stream << messageHeader(channel, String) << msg << "\n";
         }
     }
@@ -85,7 +105,7 @@ AbstractLogger& AbstractLogger::operator<<(const QString& msg)
 
 AbstractLogger& AbstractLogger::addOutputString(QString& str)
 {
-    m_textStreams << new QTextStream(&str);
+    m_textStreams.push_back(std::make_unique<QTextStream>(&str));
     return *this;
 }
 

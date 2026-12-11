@@ -191,7 +191,10 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
     return -1;
 }
 
-void CaptureToolObjects::composeRange(QPixmap& pixmap, int first, int end) const
+void CaptureToolObjects::composeRange(QPixmap& pixmap,
+                                      int first,
+                                      int end,
+                                      const QRect& clipRect) const
 {
     const int last = qMin(end, size());
     const int start = qMax(first, 0);
@@ -200,9 +203,16 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap, int first, int end) const
     }
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (clipRect.isValid()) {
+        painter.setClipRect(clipRect);
+    }
     for (int index = start; index < last; ++index) {
         const QPointer<CaptureTool>& toolItem = m_captureToolObjects.at(index);
         if (toolItem.isNull()) {
+            continue;
+        }
+        if (clipRect.isValid() &&
+            !toolItem->boundingRect().intersects(clipRect)) {
             continue;
         }
         toolItem->process(painter, pixmap);

@@ -14,8 +14,17 @@ CommandLineParser::CommandLineParser()
 namespace {
 
 AbstractLogger out =
-  AbstractLogger::info(AbstractLogger::Stdout).enableMessageHeader(false);
+  AbstractLogger(AbstractLogger::info(AbstractLogger::Stdout));
 AbstractLogger err = AbstractLogger::error(AbstractLogger::Stderr);
+
+// The stdout logger must print without the "flameshot: info: " header
+// (help/version output goes to stdout verbatim). Runs after `out` is
+// constructed (same-TU declaration order) and disables its header.
+struct OutHeaderDisabled
+{
+    OutHeaderDisabled() { out.enableMessageHeader(false); }
+};
+const OutHeaderDisabled outHeaderDisabled;
 
 auto versionOption =
   CommandOption({ "v", "version" },

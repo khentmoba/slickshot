@@ -1258,7 +1258,16 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
     };
 
     if (screens.size() == 1 && physRects[0].topLeft() == QPoint(0, 0)) {
-        return grabOneScreen(screens[0]);
+        // Single-screen fast path: the canvas-DPR tag (1.0) inside the
+        // lambda is only correct for compositing physical pixels. Retag
+        // with the screen's real DPR so consumers (PinWidget sizing,
+        // logical geometry) see the right device-independent size,
+        // matching the grabScreen()/grabEntireDesktop() fast paths.
+        QPixmap single = grabOneScreen(screens[0]);
+        if (!single.isNull()) {
+            single.setDevicePixelRatio(screens[0]->devicePixelRatio());
+        }
+        return single;
     }
 
     return compositeDesktop(physRects, [&grabOneScreen, &screens](int index) {

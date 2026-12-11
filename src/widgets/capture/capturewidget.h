@@ -59,6 +59,8 @@ public:
 
     QPixmap pixmap();
     bool isCaptureValid() const { return !m_captureFailed; }
+    // Number of dirty-rect recomposes drawToolsData() has taken (tests).
+    int dirtyRecomposeCount() const { return m_dirtyRecomposeCount; }
     void activateCaptureWindow();
     void setCaptureToolObjects(const CaptureToolObjects& captureToolObjects);
     // Read-only view of the annotation layers, used by the UI tests.
@@ -176,7 +178,13 @@ private:
     QRect paddedUpdateRect(const QRect& r) const;
     void drawErrorMessage(const QString& msg, QPainter* painter);
     void drawInactiveRegion(QPainter* painter);
-    void drawToolsData(bool drawSelection = true);
+    // Composes all tools into m_context.screenshot. When `dirtyRect` is a
+    // valid rect (physical px) covering exactly the region this call's
+    // edit touches, and the previous screenshot is still the clean
+    // composite of the outgoing object list, only that rect is recomposed;
+    // otherwise the whole screenshot is rebuilt from origScreenshot.
+    void drawToolsData(bool drawSelection = true,
+                       const QRect& dirtyRect = QRect());
     void drawGrid(QPainter& painter);
     void drawCrosshairLines(QPainter& painter);
     void updateCrosshairStrips(const QPoint& pos);
@@ -332,6 +340,26 @@ private:
     // origScreenshot into it instead of paying a fresh full-screen detach
     // on every call.
     QPixmap m_recomposeScratch;
+    // Bounds of the union of the tool rects the last drawToolsData()
+    // composed, expanded by kToolBoundsPadding on every side (tool-logical
+    // px). A dirty-rect recompose may reuse the previous composite only
+    // when it is intact: its own cache key still equals
+    // m_cleanCompositeKey, recorded at recompose time BEFORE any handle
+    // paint (m_composedScreenshotKey tracks the live, handle-painted
+    // screenshot instead and is re-recorded on selection switches -- the
+    // two must not be conflated, or the gate can never pass with a layer
+    // selected), and the caller's clip (the committed tool's bounds padded
+    // by 20 px, see paddedUpdateRect) is contained in these bounds, so
+    // every pixel the edit touches was covered by the composite. The
+    // padding must be at least the caller's 20 px, or a commit of a tool
+    // inside the seed bounds would still be refused.
+    static constexpr int kToolBoundsPadding = 20;
+    QRect m_composedBounds;
+    quint64 m_cleanCompositeKey{ 0ULL };
+    // Test-visible count of dirty-rect recomposes taken in drawToolsData(),
+    // so tests can prove the fast path executed instead of silently
+    // falling back to a full recompose.
+    int m_dirtyRecomposeCount{ 0 };
 
     // Area the magnifier was last drawn in, so its old position is cleared
     QRect m_magnifierArea;
