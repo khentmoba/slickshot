@@ -232,6 +232,10 @@ private slots:
     void testPinRotatePreservesDevicePixelRatio();
     void testSetShortcutDialogCloseEventDoesNotSelfDelete();
     void testScaleThumbnailScalesToPreviewBox();
+    void testToolSizeClampsOversizedConfigValue();
+    void testFolderPickerStartDirUsesConfiguredPath();
+    void testShortcutDialogEscRejectsAndModifierOnlyStaysOpen();
+    void testCaptureWidgetPreviewGhostCleared();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testWindowsHdrConvertParallelMatchesSerial();
@@ -4313,6 +4317,133 @@ void SlickShotTests::testScaleThumbnailScalesToPreviewBox()
     wide = scaleHistoryPreview(wide);
     QCOMPARE(wide.width(), HISTORYPIXMAP_MAX_PREVIEW_WIDTH);
     QVERIFY(wide.height() <= HISTORYPIXMAP_MAX_PREVIEW_HEIGHT);
+}
+
+void SlickShotTests::testToolSizeClampsOversizedConfigValue()
+{
+    // Regression: drawThickness and friends are LowerBoundedInt, so a
+    // hand-edited config could carry drawThickness=5000 straight into
+    // CaptureWidget's context and paint gigantic strokes on every capture.
+    // toolSize() must clamp to the same 50 the size setter enforces.
+    ConfigHandler config;
+    const int origThickness = config.drawThickness();
+    const int origFontSize = config.drawFontSize();
+
+    QSettings raw(ConfigHandler().configFilePath(), QSettings::IniFormat);
+    raw.setValue(QStringLiteral("drawThickness"), 5000);
+    raw.setValue(QStringLiteral("drawFontSize"), 5000);
+    raw.setValue(QStringLiteral("drawPixelateSize"), 5000);
+    raw.sync();
+    QCoreApplication::processEvents();
+
+    QCOMPARE(ConfigHandler().toolSize(CaptureTool::NONE), 50);
+    QCOMPARE(ConfigHandler().toolSize(CaptureTool::TYPE_TEXT), 50);
+    QCOMPARE(ConfigHandler().toolSize(CaptureTool::TYPE_PIXELATE), 50);
+    // The shared bucket (drawThickness) clamps the same way.
+    QCOMPARE(ConfigHandler().toolSize(CaptureTool::TYPE_PENCIL), 50);
+
+    raw.remove(QStringLiteral("drawThickness"));
+    raw.remove(QStringLiteral("drawFontSize"));
+    raw.remove(QStringLiteral("drawPixelateSize"));
+    raw.sync();
+    config.setDrawThickness(origThickness);
+    config.setDrawFontSize(origFontSize);
+    QCoreApplication::processEvents();
+}
+
+void SlickShotTests::testFolderPickerStartDirUsesConfiguredPath()
+{
+    // Regression: chooseFolder() ignored the configured path and opened the
+    // dialog at the process default directory whenever a path was set.
+    const QString configured =
+      QDir::tempPath() + QStringLiteral("/slickshot-pictures");
+    QCOMPARE(GeneralConf::folderPickerStartDir(configured), configured);
+    QVERIFY(!GeneralConf::folderPickerStartDir(QString()).isEmpty());
+    QCOMPARE(
+      GeneralConf::folderPickerStartDir(QString()),
+      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
+}
+
+void SlickShotTests::testShortcutDialogEscRejectsAndModifierOnlyStaysOpen()
+{
+    // Regression: keyReleaseEvent() called reject() on Esc and then fell
+    // through to accept(), so exec() reported Accepted with the Escape
+    // sequence; a lone modifier press was likewise accepted as a shortcut.
+    {
+        QPointer<SetShortcutDialog> dialog =
+          new SetShortcutDialog(nullptr, QStringLiteral("TAKE_SCREENSHOT"));
+        QVERIFY(!dialog.isNull());
+        dialog->show();
+        QCoreApplication::processEvents();
+        dialog->keyPressEvent(
+          new QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier));
+        dialog->keyReleaseEvent(
+          new QKeyEvent(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier));
+        QCOMPARE(dialog->result(), static_cast<int>(QDialog::Rejected));
+        delete dialog;
+    }
+    {
+        QPointer<SetShortcutDialog> dialog =
+          new SetShortcutDialog(nullptr, QStringLiteral("TAKE_SCREENSHOT"));
+        QVERIFY(!dialog.isNull());
+        dialog->show();
+        QCoreApplication::processEvents();
+        dialog->keyPressEvent(new QKeyEvent(
+          QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier));
+        dialog->keyReleaseEvent(new QKeyEvent(
+          QEvent::KeyRelease, Qt::Key_Control, Qt::ControlModifier));
+        // Modifier-only: still open, no verdict recorded.
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(dialog->result(), 0);
+        delete dialog;
+    }
+}
+
+void SlickShotTests::testCaptureWidgetPreviewGhostCleared()
+{
+    // Regression: updateTool() early-returned when the tool had no mouse
+    // preview, leaving the last hover preview frozen in the backing store
+    // after the tool was deactivated (Esc / toggle off). The stale rect must
+    // be invalidated and cleared so the frozen desktop repaint covers it.
+    CaptureWidget widget(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    widget.resize(400, 400);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    // Activate the pencil via its config shortcut (the same path users hit),
+    // which leaves the button active for the hover-preview path.
+    QTest::keyClick(&widget, Qt::Key_P);
+    QCoreApplication::processEvents();
+    CaptureToolButton* pencilButton = nullptr;
+    for (QObject* child : widget.children()) {
+        if (auto* b = qobject_cast<CaptureToolButton*>(child)) {
+            if (b->tool() != nullptr &&
+                b->tool()->type() == CaptureTool::TYPE_PENCIL) {
+                pencilButton = b;
+                break;
+            }
+        }
+    }
+    QVERIFY(pencilButton != nullptr);
+    QVERIFY2(pencilButton->tool()->showMousePreview(),
+             "pencil must show a hover preview for this regression");
+    QVERIFY(pencilButton->isChecked());
+    QCoreApplication::processEvents();
+    QTest::mouseMove(&widget, QPoint(150, 150));
+    QCoreApplication::processEvents();
+
+    // Paint so the preview lands in the backing store, then deactivate the
+    // tool the way Esc does. uncheckActiveTool() calls
+    // updateTool(activeButtonTool()) before nulling the button (same rect,
+    // no repaint), so the clear must happen on the next no-preview update —
+    // the exact call the mouse-move path makes after deactivation.
+    widget.repaint();
+    QMetaObject::invokeMethod(
+      &widget, "uncheckActiveTool", Qt::DirectConnection);
+    QCoreApplication::processEvents();
+    QVERIFY(widget.clearStalePreviewForTest());
+    QVERIFY(widget.isVisible());
 }
 
 #if defined(Q_OS_WIN)

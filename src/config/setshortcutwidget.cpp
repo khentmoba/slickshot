@@ -45,19 +45,14 @@ SetShortcutDialog::SetShortcutDialog(QDialog* parent,
       tr("Press Esc to cancel or Backspace to disable the keyboard shortcut.");
 #endif
 
-    auto restartMessageAdded = false;
-    if ((shortcutName == "TAKE_SCREENSHOT" ||
-         shortcutName == "TAKE_SCREENSHOT_INSTANT" ||
-         shortcutName == "TAKE_SCREENSHOT_NO_OVERLAY") &&
-        restartMessageAdded == false) {
+    const bool needsRestartMessage =
+      shortcutName == "TAKE_SCREENSHOT" ||
+      shortcutName == "TAKE_SCREENSHOT_INSTANT" ||
+      shortcutName == "TAKE_SCREENSHOT_NO_OVERLAY" ||
+      shortcutName == "SCREENSHOT_HISTORY";
+    if (needsRestartMessage) {
         msg +=
           "\n" + tr("SlickShot must be restarted for changes to take effect.");
-        restartMessageAdded = true;
-    }
-    if (shortcutName == "SCREENSHOT_HISTORY" && restartMessageAdded == false) {
-        msg +=
-          "\n" + tr("SlickShot must be restarted for changes to take effect.");
-        restartMessageAdded = true;
     }
 
     auto* infoBottom = new QLabel(msg);
@@ -90,8 +85,22 @@ void SetShortcutDialog::keyPressEvent(QKeyEvent* ke)
 
 void SetShortcutDialog::keyReleaseEvent(QKeyEvent* event)
 {
+    Q_UNUSED(event)
     if (m_ks == QKeySequence(Qt::Key_Escape)) {
         reject();
+        return;
+    }
+    // A lone modifier press/release (e.g. just Ctrl) is not a shortcut:
+    // accepting it would store a modifier-only sequence verbatim.
+    switch (m_ks.count() == 1 ? m_ks[0].key() : Qt::Key_unknown) {
+        case Qt::Key_Shift:
+        case Qt::Key_Control:
+        case Qt::Key_Alt:
+        case Qt::Key_Meta:
+        case Qt::Key_AltGr:
+            return;
+        default:
+            break;
     }
     accept();
 }

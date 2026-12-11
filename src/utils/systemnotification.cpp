@@ -35,7 +35,8 @@ SystemNotification::SystemNotification(QObject* parent)
     auto path = QStringLiteral("/org/freedesktop/Notifications");
     auto interface = QStringLiteral("org.freedesktop.Notifications");
 
-    if (connectionInterface->isServiceRegistered(service)) {
+    if (connectionInterface != nullptr &&
+        connectionInterface->isServiceRegistered(service)) {
         m_interface = new QDBusInterface(service, path, interface, bus, this);
     } else {
         AbstractLogger::warning(AbstractLogger::Stderr |

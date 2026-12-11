@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2017-2019 Alejandro Sirgo Rica & Contributors
 
 // Based on Lightscreen areadialog.cpp, Copyright 2017  Christian Kaiser
@@ -536,7 +536,20 @@ void CaptureWidget::onDisplayGridChanged(bool display)
     if (!display) {
         m_gridTileCache.clear();
     }
-    update();
+    // The grid is drawn from a global lattice origin snapped to the
+    // selection's top-left, so dots can bleed up to m_gridSize-1 px outside
+    // the selection. Grow the invalidation by at least that (plus the 32 px
+    // handle margin) or a dot just outside the margin ghosts after
+    // toggle-off. The spinbox fires continuously while dragging, so a
+    // blanket update() here would blit the full screenshot per tick.
+    if (m_selection && !m_selection->geometry().isEmpty()) {
+        const int margin = qMax(32, m_gridSize);
+        update(
+          (m_selection->geometry().adjusted(-margin, -margin, margin, margin))
+            .intersected(rect()));
+    } else {
+        update();
+    }
 }
 
 void CaptureWidget::onGridSizeChanged(int size)
@@ -544,8 +557,18 @@ void CaptureWidget::onGridSizeChanged(int size)
     // drawGrid() takes integer modulo by m_gridSize and snapToGrid()
     // divides by it; 0 would crash / produce inf. Clamp at the setter
     // (the spinbox range alone is not a guard).
+    const int oldGridSize = m_gridSize;
     m_gridSize = qBound(1, size, 1000);
-    update();
+    if (m_selection && !m_selection->geometry().isEmpty()) {
+        // Cover both lattices: dots painted under the OLD size bleed up to
+        // old-1 px outside, so a shrink needs the larger of the two.
+        const int margin = qMax(qMax(32, oldGridSize), m_gridSize);
+        update(
+          (m_selection->geometry().adjusted(-margin, -margin, margin, margin))
+            .intersected(rect()));
+    } else {
+        update();
+    }
 }
 
 void CaptureWidget::startColorGrab()
@@ -553,6 +576,48 @@ void CaptureWidget::startColorGrab()
     if (m_sidePanel) {
         m_sidePanel->startColorGrab();
     }
+}
+
+QRect CaptureWidget::xywhBoxRectForSelection(qreal scale,
+                                             const QFontMetrics& fm) const
+{
+    if (!m_selection) {
+        return QRect();
+    }
+    const QRect& selection = m_selection->geometry().normalized();
+    const QString xy =
+      QString("%1x%2+%3+%4")
+        .arg(QString::number(qRound(selection.width() * scale)),
+             QString::number(qRound(selection.height() * scale)),
+             QString::number(qRound(selection.left() * scale)),
+             QString::number(qRound(selection.top() * scale)));
+    QRect xybox = fm.boundingRect(xy);
+    xybox.adjust(0, 0, 10, 12);
+    int x0;
+    int y0;
+    switch (static_cast<GeneralConf::xywh_position>(m_showSelectionGeometry)) {
+        case GeneralConf::xywh_top_left:
+            x0 = selection.left();
+            y0 = selection.top();
+            break;
+        case GeneralConf::xywh_bottom_left:
+            x0 = selection.left();
+            y0 = selection.bottom() - xybox.height();
+            break;
+        case GeneralConf::xywh_top_right:
+            x0 = selection.right() - xybox.width();
+            y0 = selection.top();
+            break;
+        case GeneralConf::xywh_bottom_right:
+            x0 = selection.right() - xybox.width();
+            y0 = selection.bottom() - xybox.height();
+            break;
+        case GeneralConf::xywh_center:
+        default:
+            x0 = selection.left() + (selection.width() - xybox.width()) / 2;
+            y0 = selection.top() + (selection.height() - xybox.height()) / 2;
+    }
+    return QRect(x0, y0, xybox.width(), xybox.height());
 }
 
 void CaptureWidget::showxywh()
@@ -815,6 +880,11 @@ void CaptureWidget::uncheckActiveTool()
     }
     updateTool(activeButtonTool());
     m_activeButton = nullptr;
+    // updateTool(activeButtonTool()) above still saw the active button, so
+    // it took the preview branch and never cleared the footprint. Clear it
+    // now, while deactivating, instead of leaving the ghost until the next
+    // mouse move.
+    updateTool(nullptr);
     releaseActiveTool();
     updateSelectionState();
     updateCursor();
@@ -1055,7 +1125,7 @@ void CaptureWidget::pushObjectsStateToUndoStack()
     // Snapshot the live list into the command by copy (the widget keeps
     // its working list), but MOVE the already-made backup snapshot in:
     // the old code passed both by const& and the command deep-copied
-    // both again — up to three full-list clones per commit. The backup
+    // both again â€” up to three full-list clones per commit. The backup
     // member is cleared by the move, so the explicit clear() is gone.
     CaptureToolObjects liveSnapshot;
     liveSnapshot = m_captureToolObjects;
@@ -1440,7 +1510,10 @@ void CaptureWidget::wheelEvent(QWheelEvent* e)
         if (activeButtonTool() &&
             activeButtonTool()->handleMouseWheelEvent(
               delta, m_adjustmentButtonPressed, m_context)) {
-            update();
+            // The wheel handler only changed tool state (e.g. the circle
+            // counter number, drawn by paintMousePreview); repaint just the
+            // preview footprint instead of the whole desktop per tick.
+            updateTool(activeButtonTool());
             return;
         }
         toolSizeOffset = delta;
@@ -1485,6 +1558,12 @@ void CaptureWidget::resizeEvent(QResizeEvent* e)
     if (!m_context.fullscreen) {
         m_panel->setFixedHeight(height());
         m_buttonHandler->updateScreenRegions(rect());
+    }
+    // The magnifier is a fixed-size child with no layout, so a parent
+    // resize does not resize it on its own; follow explicitly or the loupe
+    // stays clipped to its construction size after a DPI/window change.
+    if (m_magnifier) {
+        m_magnifier->setFixedSize(size());
     }
 }
 
@@ -1541,7 +1620,7 @@ void CaptureWidget::initContext(bool fullscreen, const CaptureRequest& req)
     m_context.color = m_config.toolColor(activeButtonToolType());
     m_context.widgetOffset = mapToGlobal(QPoint(0, 0));
     m_context.mousePos = mapFromGlobal(QCursor::pos());
-    m_context.toolSize = m_config.drawThickness();
+    m_context.toolSize = m_config.toolSize(CaptureTool::NONE);
     m_context.fullscreen = fullscreen;
 
     // initialize m_context.request
@@ -1757,7 +1836,7 @@ void CaptureWidget::setState(CaptureToolButton* b)
         // This must be done in order to handle tool requests correctly.
         m_activeTool = b->tool();
         // Exporting action tools (the ones that emit REQ_CAPTURE_DONE_OK)
-        // must be a no-op before any selection exists — reachable by
+        // must be a no-op before any selection exists â€” reachable by
         // keyboard shortcuts, they would otherwise export the whole screen
         // and close the overlay. Exit also closes on press but exports
         // nothing, so it stays available (Ctrl+W must work with no
@@ -2357,9 +2436,27 @@ void CaptureWidget::updateSelectionState()
     }
 }
 
+bool CaptureWidget::clearStalePreviewForTest()
+{
+    const bool hadStale =
+      !m_lastPreviewRect.isEmpty() || !m_lastToolObjectRect.isEmpty();
+    updateTool(nullptr);
+    return hadStale && m_lastPreviewRect.isEmpty() &&
+           m_lastToolObjectRect.isEmpty();
+}
+
 void CaptureWidget::updateTool(CaptureTool* tool)
 {
     if (!tool || !tool->showMousePreview()) {
+        // No preview to draw: clear any stale preview footprint (e.g. the
+        // tool was deactivated with Esc after a hover) so it does not stay
+        // frozen in the backing store looking like a stray annotation.
+        const QRect stale = m_lastPreviewRect | m_lastToolObjectRect;
+        if (!stale.isEmpty()) {
+            update(stale.intersected(rect()));
+        }
+        m_lastPreviewRect = QRect();
+        m_lastToolObjectRect = QRect();
         return;
     }
 
@@ -3185,8 +3282,10 @@ void CaptureWidget::cancel()
             setFocus(Qt::OtherFocusReason);
         }
     }
-    m_selection->hide();
-    emit m_selection->geometrySettled();
+    if (m_selection) {
+        m_selection->hide();
+        emit m_selection->geometrySettled();
+    }
 }
 
 QRect CaptureWidget::extendedSelection() const

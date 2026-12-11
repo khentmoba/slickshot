@@ -544,20 +544,28 @@ void ConfigHandler::setToolSize(CaptureTool::Type toolType, int size)
 
 int ConfigHandler::toolSize(CaptureTool::Type toolType)
 {
+    // The draw* sizes are LowerBoundedInt, so a hand-edited config can
+    // carry an unbounded value (e.g. drawThickness=5000). Clamp on the way
+    // out so consumers never paint huge strokes; the stored option stays
+    // lower-bounded so the resolver does not flag the file as an error and
+    // the next legitimate write replaces the oversized value.
+    constexpr int kMaxToolSize = 50;
+    int size;
     if (toolType == CaptureTool::TYPE_TEXT) {
-        return drawFontSize();
+        size = drawFontSize();
     } else if (toolType == CaptureTool::TYPE_RECTANGLE) {
-        return drawRectangleSize();
+        size = drawRectangleSize();
     } else if (toolType == CaptureTool::TYPE_MARKER) {
-        return drawMarkerSize();
+        size = drawMarkerSize();
     } else if (toolType == CaptureTool::TYPE_PIXELATE) {
-        return drawPixelateSize();
+        size = drawPixelateSize();
     } else if (toolType == CaptureTool::TYPE_CIRCLECOUNT) {
-        return drawCircleCounterSize();
+        size = drawCircleCounterSize();
     } else {
         // All other tools are sharing the same size
-        return drawThickness();
+        size = drawThickness();
     }
+    return qBound(1, size, kMaxToolSize);
 }
 
 QColor ConfigHandler::colorForKey(const QString& key)

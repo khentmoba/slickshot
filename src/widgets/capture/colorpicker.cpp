@@ -24,16 +24,23 @@ ColorPicker::ColorPicker(QWidget* parent)
 }
 void ColorPicker::setNewColor()
 {
+    if (m_selectedIndex < 0 || m_selectedIndex >= m_colorList.size()) {
+        return;
+    }
     emit colorSelected(m_colorList.at(m_selectedIndex));
 }
 
 void ColorPicker::mouseMoveEvent(QMouseEvent* e)
 {
-    for (int i = 0; i < m_colorList.size(); ++i) {
+    const int count = qMin(m_colorList.size(), m_colorAreaList.size());
+    for (int i = 0; i < count; ++i) {
         if (m_colorAreaList.at(i).contains(e->pos())) {
             m_selectedIndex = i;
             update(m_colorAreaList.at(i) + QMargins(10, 10, 10, 10));
-            update(m_colorAreaList.at(m_lastIndex) + QMargins(10, 10, 10, 10));
+            if (m_lastIndex >= 0 && m_lastIndex < m_colorAreaList.size()) {
+                update(m_colorAreaList.at(m_lastIndex) +
+                       QMargins(10, 10, 10, 10));
+            }
             m_lastIndex = i;
             break;
         }

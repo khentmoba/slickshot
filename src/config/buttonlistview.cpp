@@ -26,6 +26,9 @@ void ButtonListView::initButtonList()
 
     for (const CaptureTool::Type t : listTypes) {
         CaptureTool* tool = factory.CreateTool(t);
+        if (tool == nullptr) {
+            continue;
+        }
 
         // add element to the local map
         m_buttonTypeByName.insert(tool->name(), t);

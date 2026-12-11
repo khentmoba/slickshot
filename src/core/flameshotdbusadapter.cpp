@@ -24,7 +24,10 @@ void FlameshotDBusAdapter::attachScreenshotToClipboard(const QByteArray& data)
 void FlameshotDBusAdapter::attachTextToClipboard(const QString& text,
                                                  const QString& notification)
 {
-    FlameshotDaemon::instance()->attachTextToClipboard(text, notification);
+    // DBus receiver: the sender already set its local clipboard and logged
+    // the notification (see copyToClipboard), so write only here.
+    FlameshotDaemon::instance()->attachTextToClipboard(
+      text, notification, /*remoteReceiver=*/true);
 }
 
 void FlameshotDBusAdapter::attachPin(const QByteArray& data)

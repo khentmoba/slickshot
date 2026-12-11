@@ -175,6 +175,9 @@ void ShortcutsWidget::loadShortcuts()
     // get shortcuts names from capture buttons
     for (const CaptureTool::Type& t : buttonTypes) {
         CaptureTool* tool = ToolFactory().CreateTool(t);
+        if (tool == nullptr) {
+            continue;
+        }
         QString shortcutName = QVariant::fromValue(t).toString();
         appendShortcut(shortcutName, tool->description());
         if (shortcutName == "TYPE_COPY") {

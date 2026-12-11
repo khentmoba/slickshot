@@ -88,15 +88,23 @@ private:
 
     void attachPin(const QByteArray& data);
     void attachScreenshotToClipboard(const QByteArray& screenshot);
+    // remoteReceiver=true (the DBus receiver on Linux): the sender already
+    // set the local clipboard and logged the notification (see
+    // copyToClipboard), so this side writes only — logging again would
+    // duplicate the desktop notification. false (instance path, KDSA
+    // receiver): this side owns the notification.
     void attachTextToClipboard(const QString& text,
-                               const QString& notification);
+                               const QString& notification,
+                               bool remoteReceiver = false);
 
     void initTrayIcon();
     void enableTrayIcon(bool enable);
 
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     static QDBusMessage createMethodCall(const QString& method);
-    static void checkDBusConnection(const QDBusConnection& connection);
+    // True when connected. Callers must fall back locally on false; this
+    // must never exit the app, since it runs inside copy operations.
+    static bool checkDBusConnection(const QDBusConnection& connection);
     // Returns the reply so callers can check for errors instead of
     // discarding them (D1: the old void version hid every failure).
     static QDBusMessage call(const QDBusMessage& m);

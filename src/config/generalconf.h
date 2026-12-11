@@ -83,6 +83,12 @@ private slots:
     void useX11LegacyScreenshotChanged(bool checked);
 #endif
 
+public:
+    // Directory the save-path picker should open at: the configured path
+    // when there is one, otherwise the user's Pictures folder. Public so
+    // tests can pin the start-directory resolution without driving a dialog.
+    static QString folderPickerStartDir(const QString& pathDefault);
+
 private:
     const QString chooseFolder(const QString& currentPath = "");
 

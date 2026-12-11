@@ -30,6 +30,11 @@ private:
     void addPreset();
     void deletePreset();
     void updatePreset();
+    // Bounds-checked preset text: the selected index is refreshed from the
+    // edit-mode picker, whose list can shrink under an external config
+    // edit, so every use of m_colorList[m_selectedIndex] goes through here.
+    QString selectedPresetText() const;
+    void showSelectedPreset();
 
     ColorPickerEditMode* m_colorpicker;
     color_widgets::ColorWheel* m_colorWheel;

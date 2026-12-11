@@ -70,6 +70,15 @@ void CaptureToolButton::initButton(ConfigHandler* config)
     setCheckable(m_tool && m_tool->isSelectable());
 
     resize(GlobalValues::buttonBaseSize(), GlobalValues::buttonBaseSize());
+    if (m_tool == nullptr) {
+        // The factory has no case for this type: bail out before the
+        // description()/icon() dereferences below and in icon(). A missing
+        // tool must degrade to an empty button, not crash the toolbar.
+        qWarning() << "CaptureToolButton: no tool for type"
+                   << static_cast<int>(m_buttonType);
+        setToolTip(tr("Unavailable"));
+        return;
+    }
     // Modern Windows 11 Fluent rounded-rect style (no circular ellipse mask)
 
     // Set a tooltip showing a shortcut in parentheses (if there is a shortcut)
@@ -121,6 +130,9 @@ QIcon CaptureToolButton::icon() const
     auto it = cache.constFind(m_buttonType);
     if (it != cache.constEnd()) {
         return it.value();
+    }
+    if (m_tool == nullptr) {
+        return QIcon();
     }
     const QIcon icon = m_tool->icon(QColor(0, 0, 0), true);
     cache.insert(m_buttonType, icon);

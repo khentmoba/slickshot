@@ -441,15 +441,23 @@ void FlameshotDaemon::copyToClipboard(const QString& text,
 #else
     auto m = createMethodCall(QStringLiteral("attachTextToClipboard"));
     m << text << notification;
-    const QDBusMessage reply = call(m);
-    if (reply.type() == QDBusMessage::ErrorMessage) {
-        qWarning() << "FlameshotDaemon: attachTextToClipboard failed:"
-                   << reply.errorMessage() << "- setting clipboard locally";
-        if (!notification.isEmpty()) {
-            AbstractLogger::info() << notification;
-        }
-        QApplication::clipboard()->setText(text);
+    // Mirror the pixmap path above: write the local clipboard
+    // synchronously first, then hand off to the daemon asynchronously. A
+    // one-shot process exits via captureTaken (qApp->exit) before an async
+    // error reply or the 2 s timeout can fire, so a callback-only fallback
+    // would silently lose the text when no daemon is registered. The
+    // callback therefore only logs; it must not write again (that would
+    // duplicate the notification side effects).
+    QApplication::clipboard()->setText(text);
+    if (!notification.isEmpty()) {
+        AbstractLogger::info() << notification;
     }
+    callAsync(m, [](bool ok) {
+        if (!ok) {
+            qWarning() << "FlameshotDaemon: attachTextToClipboard failed "
+                          "(local clipboard already set)";
+        }
+    });
 #endif
 }
 
@@ -792,10 +800,13 @@ void FlameshotDaemon::attachScreenshotToClipboard(const QByteArray& screenshot)
 }
 
 void FlameshotDaemon::attachTextToClipboard(const QString& text,
-                                            const QString& notification)
+                                            const QString& notification,
+                                            bool remoteReceiver)
 {
-    // Must send notification before clipboard modification on linux
-    if (!notification.isEmpty()) {
+    // Must send notification before clipboard modification on linux.
+    // remoteReceiver (DBus): the sender already logged it locally, so skip
+    // or the user gets two popups for one copy.
+    if (!remoteReceiver && !notification.isEmpty()) {
         AbstractLogger::info() << notification;
     }
 
@@ -901,18 +912,25 @@ QDBusMessage FlameshotDaemon::createMethodCall(const QString& method)
     return m;
 }
 
-void FlameshotDaemon::checkDBusConnection(const QDBusConnection& connection)
+bool FlameshotDaemon::checkDBusConnection(const QDBusConnection& connection)
 {
     if (!connection.isConnected()) {
         AbstractLogger::error() << tr("Unable to connect via DBus");
-        qApp->exit(E_DBUSCONN);
+        return false;
     }
+    return true;
 }
 
 QDBusMessage FlameshotDaemon::call(const QDBusMessage& m)
 {
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
-    checkDBusConnection(sessionBus);
+    if (!checkDBusConnection(sessionBus)) {
+        // No session bus: report an error reply so callers fall back
+        // locally instead of the whole app exiting mid-copy.
+        return QDBusMessage::createError(
+          QStringLiteral("org.freedesktop.DBus.Error.Disconnected"),
+          QStringLiteral("No DBus session bus connection"));
+    }
     // Bounded wait: a wedged daemon must not hang the caller forever.
     // Timeout is reported as an ErrorMessage, which callers already fall
     // back from (copyToClipboard/createPin).
@@ -923,7 +941,12 @@ void FlameshotDaemon::callAsync(const QDBusMessage& m,
                                 std::function<void(bool)> onFinished)
 {
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
-    checkDBusConnection(sessionBus);
+    if (!checkDBusConnection(sessionBus)) {
+        // No session bus: fail through the callback so the caller's local
+        // fallback runs instead of exiting the app from a copy operation.
+        onFinished(false);
+        return;
+    }
     // Non-blocking send: a wedged daemon must not freeze the capture
     // widget destructor / one-shot CLI exit (previously up to 5 s of
     // blocked UI thread). The reply watcher reports success/error; a

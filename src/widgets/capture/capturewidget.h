@@ -21,6 +21,7 @@
 #include "widgets/capture/magnifierwidget.h"
 #include "widgets/capture/selectionwidget.h"
 
+#include <QFontMetrics>
 #include <QImage>
 #include <QMessageBox>
 #include <QPointer>
@@ -108,6 +109,11 @@ private slots:
 public:
     void removeToolObject(int index = -1);
     void showxywh();
+    // Runs the no-preview branch of updateTool() (the mouse-move path after
+    // a tool is deactivated) and reports whether a stale preview footprint
+    // was present and cleared. Public so tests can prove the ghost-clear
+    // path fires instead of leaving the rect bookkeeping behind.
+    bool clearStalePreviewForTest();
 
     // Blank border, in logical pixels, around a grid tile. Public so tests can
     // place a tile the same way drawGrid does.
@@ -178,6 +184,11 @@ private:
     void selectWindowAt(const QPoint& pos);
 
     QRect extendedSelection() const;
+    // Logical-px rect the xywh readout will occupy at the current selection
+    // and painter font metrics. Empty when the readout is unavailable (no
+    // selection widget yet). Lets showxywh() invalidate only the box instead
+    // of blitting the whole desktop on every geometry change.
+    QRect xywhBoxRectForSelection(qreal scale, const QFontMetrics& fm) const;
     QRect extendedRect(const QRect& r) const;
     QRect paddedUpdateRect(const QRect& r) const;
     void drawErrorMessage(const QString& msg, QPainter* painter);
