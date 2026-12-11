@@ -71,8 +71,12 @@ jobs:
         working-directory: ${{ runner.temp }}/build
         # Note the current convention is to use the -S and -B options here to specify source
         # and build directories. We need to source the profile file to make sure conan is in PATH
+        # ENABLE_IMGUR=ON: uploadhistory/uploadlineitem/imguploaddialog are
+        # only compiled then, so the compile DB (and clang-tidy below) needs
+        # the flag to cover them -- otherwise any change touching those
+        # files fails tidy with a missing ui_*.h include.
         run: |
-          cmake "$GITHUB_WORKSPACE" -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+          cmake "$GITHUB_WORKSPACE" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DENABLE_IMGUR=ON
       - name: Build
         working-directory: ${{ runner.temp }}/build
         shell: bash
