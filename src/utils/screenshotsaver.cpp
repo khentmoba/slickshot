@@ -115,19 +115,38 @@ bool saveCaptureAtomically(const QPixmap& capture,
                            const QString& filePath,
                            int jpegQuality,
                            QString& errorString,
-                           QString* resolvedPath = nullptr)
+                           QString* resolvedPath = nullptr,
+                           bool allowRenumber = true)
 {
-    // Audit (D2): claim the final name with an exclusive create
-    // immediately before writing, so two captures in the same
-    // pattern-second cannot both target it. On EEXIST, auto-numerate
-    // (via a fresh exclusive probe) instead of overwriting.
+    // Audit (D2/D11): claim the final name with an exclusive create
+    // immediately before writing, so two automatic captures in the same
+    // pattern-second cannot both target it. On Exists, auto-numerate
+    // (via a fresh exclusive probe) instead of overwriting. A real probe
+    // failure (missing parent, permission) is reported as itself, never
+    // as a name collision. The dialog branch passes allowRenumber=false:
+    // the user explicitly confirmed that path (including overwrite), so
+    // write it as confirmed instead of silently renumbering.
     QString targetPath = filePath;
-    if (!FileNameHandler::tryReservePath(targetPath)) {
-        targetPath = FileNameHandler().properScreenshotPath(targetPath);
-        if (targetPath.isEmpty() ||
-            !FileNameHandler::tryReservePath(targetPath)) {
-            errorString = QObject::tr("Unable to reserve a unique filename");
+    if (allowRenumber) {
+        QString probeError;
+        const auto reserved =
+          FileNameHandler::tryReservePath(targetPath, &probeError);
+        if (reserved == FileNameHandler::ReserveResult::Failed) {
+            errorString = probeError;
             return false;
+        }
+        if (reserved == FileNameHandler::ReserveResult::Exists) {
+            targetPath = FileNameHandler().properScreenshotPath(targetPath);
+            if (targetPath.isEmpty()) {
+                errorString =
+                  QObject::tr("Unable to reserve a unique filename");
+                return false;
+            }
+            if (FileNameHandler::tryReservePath(targetPath, &probeError) ==
+                FileNameHandler::ReserveResult::Failed) {
+                errorString = probeError;
+                return false;
+            }
         }
     }
     if (resolvedPath != nullptr) {
@@ -504,8 +523,19 @@ bool saveToFilesystemGUI(
     }
 
     QString errorString;
-    okay = saveCaptureAtomically(
-      capture, savePath, config.jpegQuality(), errorString);
+    QString resolvedPath;
+    // Audit D11: the dialog-confirmed path is written as confirmed
+    // (overwrite included) - no renumbering, and the resolved path is
+    // adopted so report/remember/clipboard name the file actually written.
+    okay = saveCaptureAtomically(capture,
+                                 savePath,
+                                 config.jpegQuality(),
+                                 errorString,
+                                 &resolvedPath,
+                                 /*allowRenumber=*/false);
+    if (okay && !resolvedPath.isEmpty()) {
+        savePath = resolvedPath;
+    }
 
     if (okay) {
         // Don't use QDir::separator() here, as Qt internally always uses '/'

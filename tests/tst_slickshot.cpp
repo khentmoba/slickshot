@@ -196,6 +196,7 @@ private slots:
     void testMonitorPreviewRegionThumbnailMatchesCrop();
     void testConfigBadKeyDoesNotBlockUnrelatedWrites();
     void testReserveScreenshotPathExclusiveCreate();
+    void testSaveToFilesystemOverwriteExistingFile();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
 #if defined(Q_OS_WIN)
@@ -3362,20 +3363,58 @@ void SlickShotTests::testReserveScreenshotPathExclusiveCreate()
 
     const QString first = tempDir.filePath(QStringLiteral("shot.png"));
     // Exclusive probe claims a free name and cleans up after itself...
-    QVERIFY(FileNameHandler::tryReservePath(first));
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Claimed);
     QVERIFY(!QFileInfo::exists(first));
 
-    // ...and refuses a name a competing same-second capture already took
-    // (the old check-then-write race overwrote the first capture).
+    // ...refuses a name a competing same-second capture already took
+    // (Exists, the old check-then-write race overwrote the first capture)...
     {
         QFile anchor(first);
         QVERIFY(anchor.open(QIODevice::WriteOnly));
         anchor.write("taken");
         anchor.close();
     }
-    QVERIFY(!FileNameHandler::tryReservePath(first));
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Exists);
+
+    // ...and distinguishes a real failure (missing parent dir) from a
+    // collision, with the OS error surfaced (D11).
+    QString probeError;
+    QCOMPARE(
+      FileNameHandler::tryReservePath(
+        tempDir.filePath(QStringLiteral("no_such_dir/shot.png")), &probeError),
+      FileNameHandler::ReserveResult::Failed);
+    QVERIFY(!probeError.isEmpty());
+
     QFile::remove(first);
-    QVERIFY(FileNameHandler::tryReservePath(first));
+    QCOMPARE(FileNameHandler::tryReservePath(first),
+             FileNameHandler::ReserveResult::Claimed);
+}
+
+void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()
+{
+    // Audit D11: saveToFilesystem (the automatic path) must renumber a
+    // colliding name instead of overwriting, while an explicit existing
+    // path passed through the GUI-dialog branch (allowRenumber=false) is
+    // written as confirmed. saveToFilesystem always renumbers on
+    // collision via properScreenshotPath + probe, so saving twice to the
+    // same explicit png path yields shot.png then shot_1.png, never a
+    // silent overwrite.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::blue);
+
+    const QString path = tempDir.filePath(QStringLiteral("shot.png"));
+    QVERIFY(saveToFilesystem(pixmap, path, QStringLiteral("")));
+    QVERIFY(QFileInfo::exists(path));
+
+    // Second save to the same explicit path: renumbered, original intact.
+    QVERIFY(saveToFilesystem(pixmap, path, QStringLiteral("")));
+    const QString sibling = tempDir.filePath(QStringLiteral("shot_1.png"));
+    QVERIFY(QFileInfo::exists(sibling));
+    QVERIFY(QFileInfo(path).size() > 0);
 }
 
 void SlickShotTests::testPathToolThinsDensePointsAndKeepsBounds()

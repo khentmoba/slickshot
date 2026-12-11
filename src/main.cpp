@@ -737,7 +737,12 @@ int main(int argc, char* argv[])
         }
 
         if (!region.isEmpty()) {
-            if (region.startsWith("screen")) {
+            // Audit D9: same trimmed, case-insensitive spelling as the gui
+            // guard and Region itself, so "SCREEN9"/" screen9 " on the
+            // screen command are rejected instead of silently capturing
+            // the full screen.
+            if (region.trimmed().startsWith(QStringLiteral("screen"),
+                                            Qt::CaseInsensitive)) {
                 AbstractLogger::error()
                   << "The 'screen' command does not support "
                      "'--region screen<N>'.\n"
