@@ -4,6 +4,7 @@
 #include "pixelatetool.h"
 #include "utils/confighandler.h"
 #include "utils/geometryutils.h"
+#include "widgets/capture/capturetoolobjects.h"
 
 #include <QApplication>
 #include <QColor>
@@ -60,6 +61,7 @@ CaptureTool* PixelateTool::copy(QObject* parent)
     // The entry sample is per-compose transient state; a copy starts a
     // fresh compose and must re-sample the source identity.
     tool->m_hasEntrySourceKey = false;
+    tool->m_entryComposeGeneration = 0;
     return tool;
 }
 
@@ -156,13 +158,19 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     // edit changes the composed pixmap and advances it, so the effect
     // recomputes), but composeRange paints tools into this very pixmap, so
     // the key is sampled at compose entry rather than on every paint (see
-    // the end of process() for the re-sample).
-    if (!m_hasEntrySourceKey) {
+    // the end of process() for the re-sample). cacheKey does NOT advance
+    // while that single painter is still alive, so a below-effect tool
+    // repainted earlier in the same compose is invisible to the sample:
+    // the compose generation (bumped by every composeRange) closes that
+    // hole by forcing a recompute on the next compose.
+    const quint64 generation = CaptureToolObjects::composeGeneration();
+    if (!m_hasEntrySourceKey || m_entryComposeGeneration != generation) {
         m_entrySourceKey = pixmap.cacheKey();
+        m_entryComposeGeneration = generation;
         m_hasEntrySourceKey = true;
     }
     const EffectKey key{
-        selection, size(), useInsecurePixelate, m_entrySourceKey
+        selection, size(), useInsecurePixelate, m_entrySourceKey, generation
     };
     if (!m_effectValid || !(m_effectKey == key)) {
         m_cachedEffect = computeEffect(

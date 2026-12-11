@@ -14,7 +14,6 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QVariant>
-#include <memory>
 
 // VALUE HANDLER
 
@@ -582,25 +581,30 @@ bool Region::check(const QVariant& val)
     return region.isValid();
 }
 
-#include <QApplication> // TODO remove after FIXME (see below)
-#include <utility>
-
 QVariant Region::process(const QVariant& val)
 {
-    // Create a temporary QApplication if there is no global Qt application
-    // instance at all. Creating one while a QCoreApplication already exists
-    // is forbidden by Qt: the second constructor aborts early, but its
-    // destructor still runs and corrupts global state (e.g. Wayland
-    // connections), causing subsequent portal calls to hang.
-    // argv[0] must be a valid string: Qt may read it depending on platform
-    // and session code paths, so keep initialized static storage instead of
-    // passing an uninitialized pointer.
-    static char appName[] = "flameshot";
-    static char* argv[] = { appName };
-    static int argc = 1;
-    std::unique_ptr<QApplication> tempApp;
-    if (!QCoreApplication::instance()) {
-        tempApp = std::make_unique<QApplication>(argc, argv);
+    // Never create a temporary QApplication here: constructing and then
+    // destroying a second application object corrupts Qt/Wayland global
+    // state (see CODING_STANDARDS.md). Named regions (all/screen<N>) are
+    // validated in check() without an app; numeric regions need no app at
+    // all. The branches below query QGuiApplication::screens(), so without
+    // a QGuiApplication there is nothing resolvable — return invalid and
+    // let check()/value() reject it.
+    const bool hasGuiApp = qobject_cast<const QGuiApplication*>(
+                             QCoreApplication::instance()) != nullptr;
+    if (!hasGuiApp) {
+        const QString preStr = val.toString().trimmed();
+        if (!isAllRegion(preStr)) {
+            int preIndex = -1;
+            if (!screenRegionIndex(preStr, preIndex)) {
+                // Fall through to the numeric parse below, which needs
+                // no application object.
+            } else {
+                return {};
+            }
+        } else {
+            return {};
+        }
     }
 
     QString str = val.toString().trimmed();

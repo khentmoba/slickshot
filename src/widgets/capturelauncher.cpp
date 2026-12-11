@@ -22,7 +22,6 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
   , m_countdownTimer(new QTimer(this))
   , m_remainingSeconds(0)
 {
-    qApp->installEventFilter(this); // see eventFilter()
     ui->setupUi(this);
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowIcon(QIcon(GlobalValues::iconPath()));

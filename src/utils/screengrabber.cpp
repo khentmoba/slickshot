@@ -401,7 +401,11 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
         QScreen* cursorScreen = QGuiAppCurrentScreen().currentScreen();
         targetMonitor = screens.indexOf(cursorScreen);
         if (targetMonitor < 0) {
-            targetMonitor = 0;
+            // Fail fast like the macOS path instead of silently capturing
+            // monitor 0 (transient display change / cursor off-screen).
+            AbstractLogger::error() << tr("Unable to get current screen");
+            ok = false;
+            return QPixmap();
         }
     }
     if (targetMonitor >= 0) {

@@ -981,9 +981,15 @@ bool CaptureWidget::startDrawObjectTool(const QPoint& pos)
 
 void CaptureWidget::pushObjectsStateToUndoStack()
 {
+    // Snapshot the live list into the command by copy (the widget keeps
+    // its working list), but MOVE the already-made backup snapshot in:
+    // the old code passed both by const& and the command deep-copied
+    // both again — up to three full-list clones per commit. The backup
+    // member is cleared by the move, so the explicit clear() is gone.
+    CaptureToolObjects liveSnapshot;
+    liveSnapshot = m_captureToolObjects;
     m_undoStack.push(new ModificationCommand(
-      this, m_captureToolObjects, m_captureToolObjectsBackup));
-    m_captureToolObjectsBackup.clear();
+      this, std::move(liveSnapshot), std::move(m_captureToolObjectsBackup)));
 }
 
 int CaptureWidget::selectToolItemAtPos(const QPoint& pos)
@@ -1973,18 +1979,24 @@ void CaptureWidget::removeToolObject(int index)
 {
     --index;
     if (index >= 0 && index < m_captureToolObjects.size()) {
+        const QPointer<CaptureTool> removedTool =
+          m_captureToolObjects.at(index);
+        if (removedTool.isNull()) {
+            return;
+        }
         // in case this tool is circle counter
-        const CaptureTool::Type currentToolType =
-          m_captureToolObjects.at(index)->type();
+        const CaptureTool::Type currentToolType = removedTool->type();
         m_captureToolObjectsBackup = m_captureToolObjects;
-        update(
-          paddedUpdateRect(m_captureToolObjects.at(index)->boundingRect()));
+        update(paddedUpdateRect(removedTool->boundingRect()));
         if (currentToolType == CaptureTool::TYPE_CIRCLECOUNT) {
-            int removedCircleCount = m_captureToolObjects.at(index)->count();
+            int removedCircleCount = removedTool->count();
             --m_context.circleCount;
             // Decrement circle counter numbers starting from deleted circle
             for (int cnt = 0; cnt < m_captureToolObjects.size(); cnt++) {
                 auto toolItem = m_captureToolObjects.at(cnt);
+                if (toolItem.isNull()) {
+                    continue;
+                }
                 if (toolItem->type() != CaptureTool::TYPE_CIRCLECOUNT) {
                     continue;
                 }
@@ -2257,9 +2269,12 @@ void CaptureWidget::pushToolToStack()
         // Capture the committed tool's bounds BEFORE releaseActiveTool():
         // for a non-edit tool it deletes m_activeTool, and the bounds must
         // not be read off a deleted object.
-        const QRect committedBounds = paddedUpdateRect(
-          m_captureToolObjects.at(m_captureToolObjects.size() - 1)
-            ->boundingRect());
+        const QPointer<CaptureTool> committedTool =
+          m_captureToolObjects.at(m_captureToolObjects.size() - 1);
+        const QRect committedBounds =
+          committedTool.isNull()
+            ? paddedUpdateRect(QRect())
+            : paddedUpdateRect(committedTool->boundingRect());
         const bool hadSelection = activeToolObject() != nullptr;
         releaseActiveTool();
         invalidateDragBase();
@@ -2770,6 +2785,9 @@ void CaptureWidget::restoreCircleCountState()
     int largest = 0;
     for (int cnt = 0; cnt < m_captureToolObjects.size(); cnt++) {
         auto toolItem = m_captureToolObjects.at(cnt);
+        if (toolItem.isNull()) {
+            continue;
+        }
         if (toolItem->type() != CaptureTool::TYPE_CIRCLECOUNT) {
             continue;
         }

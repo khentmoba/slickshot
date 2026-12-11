@@ -195,6 +195,28 @@ QRect ArrowTool::boundingRect() const
     int line_pos_max_y =
       std::max(std::max(points().first.y(), points().second.y()), max_y);
 
+    if (m_arrowPath.isEmpty()) {
+        // move()/drawMove() clear the cached head path, so the loop above
+        // only covered the two endpoints. Recompute the head from the
+        // current points exactly as process() does, so the bounds match
+        // the painted head at any thickness/style (a thick head extends
+        // past the global tool-bounds padding and was clipped/ghosted).
+        const bool reversed = m_reverseArrow;
+        const QPoint& headPt = reversed ? points().second : points().first;
+        const QPoint& tailPt = reversed ? points().first : points().second;
+        const QPainterPath headPath =
+          m_arrowStyle == ArrowStyle::Default
+            ? getArrowHead(headPt, tailPt, size())
+            : getCurvedArrowHead(headPt, tailPt, size());
+        for (int i = 0; i < headPath.elementCount(); i++) {
+            const QPointF pt = headPath.elementAt(i);
+            line_pos_min_x = std::min(line_pos_min_x, static_cast<int>(pt.x()));
+            line_pos_min_y = std::min(line_pos_min_y, static_cast<int>(pt.y()));
+            line_pos_max_x = std::max(line_pos_max_x, static_cast<int>(pt.x()));
+            line_pos_max_y = std::max(line_pos_max_y, static_cast<int>(pt.y()));
+        }
+    }
+
     QRect rect = QRect(line_pos_min_x - offset,
                        line_pos_min_y - offset,
                        line_pos_max_x - line_pos_min_x + offset * 2,

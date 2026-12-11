@@ -40,19 +40,24 @@ private:
     // The effect is deterministic for a given selection, size, mode and
     // source pixmap, so it is computed once and reused across paints. The
     // key includes the source pixmap's cacheKey (identity of the pixels the
-    // effect was computed from): a below-effect tool edit changes the
-    // composed pixmap, advancing its cacheKey, so the effect recomputes.
-    // See process() for why the key is sampled at compose entry.
+    // effect was computed from) AND the compose generation: cacheKey does
+    // not advance while the composeRange painter is still alive, so a
+    // below-effect tool repainted earlier in the same compose would be
+    // invisible to a mid-compose cacheKey sample. The generation bumps on
+    // every composeRange() call, guaranteeing a recompute on the next
+    // compose. See process() for why the key is sampled at compose entry.
     struct EffectKey
     {
         QRect selection;
         int size = 0;
         bool insecure = false;
         qint64 pixmapKey = 0;
+        quint64 composeGeneration = 0;
         bool operator==(const EffectKey& other) const
         {
             return selection == other.selection && size == other.size &&
-                   insecure == other.insecure && pixmapKey == other.pixmapKey;
+                   insecure == other.insecure && pixmapKey == other.pixmapKey &&
+                   composeGeneration == other.composeGeneration;
         }
     };
 
@@ -72,4 +77,6 @@ private:
     // Source cacheKey sampled at compose entry (see process()).
     qint64 m_entrySourceKey = 0;
     bool m_hasEntrySourceKey = false;
+    // Compose generation the entry sample belongs to (see process()).
+    quint64 m_entryComposeGeneration = 0;
 };

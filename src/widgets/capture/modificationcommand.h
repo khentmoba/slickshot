@@ -11,9 +11,14 @@ class CaptureWidget;
 class ModificationCommand : public QUndoCommand
 {
 public:
+    // Takes the outgoing lists by move (pushObjectsStateToUndoStack
+    // clears the backup right after) so a commit does not deep-copy the
+    // whole tool list up to three times: the widget's backup snapshot,
+    // then this command's two member assignments. The undo stack now
+    // owns the moved-in lists; the widget's backup is left empty.
     ModificationCommand(CaptureWidget* captureWidget,
-                        const CaptureToolObjects& captureToolObjects,
-                        const CaptureToolObjects& captureToolObjectsBackup);
+                        CaptureToolObjects&& captureToolObjects,
+                        CaptureToolObjects&& captureToolObjectsBackup);
 
     virtual void undo() override;
     virtual void redo() override;

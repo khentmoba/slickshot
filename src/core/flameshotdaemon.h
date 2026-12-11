@@ -9,6 +9,9 @@
 
 class QPixmap;
 class QRect;
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+class QDBusPendingCallWatcher;
+#endif
 class QWidget;
 class QDBusMessage;
 class QDBusConnection;
@@ -89,6 +92,12 @@ private:
     // Returns the reply so callers can check for errors instead of
     // discarding them (D1: the old void version hid every failure).
     static QDBusMessage call(const QDBusMessage& m);
+    // Async DBus send with a bounded reply wait: the previous blocking
+    // call froze exportCapture() (capture-widget destructor) for up to
+    // 5 s on a wedged daemon. The fallback still runs (locally) on
+    // timeout/error, in the watcher callback.
+    static void callAsync(const QDBusMessage& m,
+                          std::function<void(bool ok)> onFinished);
 #endif
 
     bool m_persist;

@@ -57,7 +57,17 @@ bool isSystemDarkMode()
                          []() { g_cachedDarkMode.reset(); });
     }
 #endif
-    if (!g_cachedDarkMode.has_value()) {
+    // On Windows the authoritative value is the registry, and Qt may not
+    // emit colorSchemeChanged for a registry-only theme toggle; the cache
+    // would then stay stale until restart. Re-query there (the call is
+    // cheap and this path runs at palette/style-sheet build time, not per
+    // paint). The signal handler above still clears the cache on other
+    // platforms and resets it on Windows when the signal does fire.
+    if (!g_cachedDarkMode.has_value()
+#if defined(Q_OS_WIN)
+        || true
+#endif
+    ) {
         g_cachedDarkMode = querySystemDarkMode();
     }
     return *g_cachedDarkMode;

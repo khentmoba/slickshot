@@ -6,13 +6,12 @@
 
 ModificationCommand::ModificationCommand(
   CaptureWidget* captureWidget,
-  const CaptureToolObjects& captureToolObjects,
-  const CaptureToolObjects& captureToolObjectsBackup)
-  : m_captureWidget(captureWidget)
-{
-    m_captureToolObjects = captureToolObjects;
-    m_captureToolObjectsBackup = captureToolObjectsBackup;
-}
+  CaptureToolObjects&& captureToolObjects,
+  CaptureToolObjects&& captureToolObjectsBackup)
+  : m_captureToolObjects(std::move(captureToolObjects))
+  , m_captureToolObjectsBackup(std::move(captureToolObjectsBackup))
+  , m_captureWidget(captureWidget)
+{}
 
 void ModificationCommand::undo()
 {

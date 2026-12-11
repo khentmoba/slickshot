@@ -459,6 +459,18 @@ void SnippingToolManager::autoConfigureOnStartup()
         if (!isSnippingToolReplaced()) {
             replaceSnippingTool();
         }
+    } else if (isPrintScreenHijackDisabled() || isMsScreenclipRegistered() ||
+               isAppPathsRegistered()) {
+        // Symmetric registry writes: if the feature is off but ANY part
+        // of the hijack is still installed (config edited externally, an
+        // interrupted toggle, another tool), restore Snipping Tool so
+        // the state can never stay stuck half-on with the Settings
+        // checkbox showing off. The individual checks already verify
+        // our own app path, so a partial (1-2 component) hijack is
+        // caught here even though isSnippingToolReplaced() ANDs all
+        // three. restoreSnippingTool() is idempotent, so cleaning up
+        // absent components is harmless.
+        restoreSnippingTool();
     }
 }
 

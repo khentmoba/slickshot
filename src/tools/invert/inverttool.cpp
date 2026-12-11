@@ -4,6 +4,7 @@
 #include "inverttool.h"
 
 #include "utils/geometryutils.h"
+#include "widgets/capture/capturetoolobjects.h"
 
 #include <QImage>
 #include <QPainter>
@@ -43,6 +44,10 @@ CaptureTool* InvertTool::copy(QObject* parent)
 {
     auto* tool = new InvertTool(parent);
     copyParams(this, tool);
+    // The entry sample is per-compose transient state; a copy starts a
+    // fresh compose and must re-sample the source identity.
+    tool->m_hasEntrySourceKey = false;
+    tool->m_entryComposeGeneration = 0;
     return tool;
 }
 
@@ -117,11 +122,19 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     // composed pixmap, so the next compose samples a new key and the stale
     // effect recomputes. invalidateCache() (own move/resize) still drops
     // entries when this tool itself changes.
-    if (!m_hasEntrySourceKey) {
+    //
+    // cacheKey does NOT advance while the composeRange painter is alive,
+    // so a below-effect tool repainted earlier in the same compose is
+    // invisible to the entry sample. The compose generation (bumped by
+    // every composeRange) closes that hole by forcing a recompute on the
+    // next compose.
+    const quint64 generation = CaptureToolObjects::composeGeneration();
+    if (!m_hasEntrySourceKey || m_entryComposeGeneration != generation) {
         m_entrySourceKey = pixmap.cacheKey();
+        m_entryComposeGeneration = generation;
         m_hasEntrySourceKey = true;
     }
-    const EffectKey key{ selection, m_entrySourceKey, pixelRatio };
+    const EffectKey key{ selection, m_entrySourceKey, pixelRatio, generation };
     if (!m_effectValid || !(m_effectKey == key)) {
         const QRect selectionScaled =
           QRect(qRound(selection.x() * pixelRatio),

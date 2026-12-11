@@ -12,6 +12,13 @@ class CaptureToolObjects : public QObject
 {
 public:
     explicit CaptureToolObjects(QObject* parent = nullptr);
+    // Steal the other list's tool pointers (they are uniquely owned by
+    // the list). The moved-from list is left empty and safe to destroy;
+    // used by ModificationCommand so undo snapshots do not deep-copy the
+    // whole list repeatedly. QObject parentage follows setParent() of
+    // the destination object.
+    CaptureToolObjects(CaptureToolObjects&& other) noexcept;
+    CaptureToolObjects& operator=(CaptureToolObjects&& other) noexcept;
     ~CaptureToolObjects() override;
     QList<QPointer<CaptureTool>> captureToolObjects() const;
     void append(const QPointer<CaptureTool>& captureTool);
@@ -35,6 +42,16 @@ public:
                       int first,
                       int end,
                       const QRect& clipRect = QRect()) const;
+    // Monotonically increasing compose generation, bumped by every
+    // composeRange() call. Effect tools (pixelate/invert) key their
+    // cached effect on it: cacheKey() of the target pixmap does NOT
+    // advance while a QPainter is still active on it, so a below-effect
+    // tool repainted earlier in the same compose is invisible to a
+    // cacheKey sampled mid-compose and the effect could draw stale
+    // pixels for one compose (e.g. an immediate copy/export after
+    // editing under a secure-pixelate region). A fresh generation per
+    // compose guarantees the next compose recomputes.
+    static quint64 composeGeneration();
     QPointer<CaptureTool> at(int index);
     CaptureToolObjects& operator=(const CaptureToolObjects& other);
 

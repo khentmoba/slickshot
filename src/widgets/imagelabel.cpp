@@ -33,7 +33,10 @@ void ImageLabel::setScreenshot(const QPixmap& pixmap)
 
 void ImageLabel::setScaledPixmap()
 {
-    const qreal scale = qApp->devicePixelRatio();
+    // Use this window's own screen DPR, not the primary screen's: on a
+    // mixed-DPI setup qApp->devicePixelRatio() tags the preview with the
+    // wrong ratio and resamples it incorrectly (PinWidget does the same).
+    const qreal scale = devicePixelRatioF();
     QPixmap scaledPixmap = m_pixmap.scaled(
       size() * scale, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     scaledPixmap.setDevicePixelRatio(scale);
