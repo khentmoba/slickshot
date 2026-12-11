@@ -13,7 +13,14 @@
 #include <QString>
 #include <QThread>
 
+// Windows-only (this TU is only built on WIN32): guard the include so the
+// Linux clang-tidy compile database can parse the file -- the CI lint step
+// runs clang-tidy over changed .cpp files on Ubuntu, where <shlobj.h>
+// does not exist (same rationale as the windows-cli/windowshdrcapture
+// exclusions, but keep the file in the lint set instead).
+#if defined(Q_OS_WIN)
 #include <shlobj.h>
+#endif
 
 WinLnkFileParser::WinLnkFileParser(QObject* parent)
   : QObject(parent)
@@ -306,13 +313,14 @@ QMap<QString, QVector<DesktopAppData>> WinLnkFileParser::getAppsByCategory(
 QString WinLnkFileParser::getAllUsersStartMenuPath()
 {
     QString sRet("");
+#if defined(Q_OS_WIN)
     WCHAR path[MAX_PATH];
     HRESULT hr = SHGetFolderPathW(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, path);
 
     if (SUCCEEDED(hr)) {
         sRet = QDir(QString::fromWCharArray(path)).absolutePath();
     }
-
+#endif
     return sRet;
 }
 
