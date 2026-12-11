@@ -251,7 +251,7 @@ private:
     ConfigHandler m_config;
     NotifierBox* m_notifierBox{ nullptr };
     HoverEventFilter* m_eventFilter{ nullptr };
-    SelectionWidget* m_selection{ nullptr };
+    QPointer<SelectionWidget> m_selection;
     MagnifierWidget* m_magnifier{ nullptr };
     QString m_helpMessage;
 
@@ -268,6 +268,13 @@ private:
     // XYWH display position and timer
     bool m_xywhDisplay;
     QTimer m_xywhTimer;
+    // Last painted xywh box (logical pixels); lets xywhTick repaint only
+    // the box instead of the whole desktop (P2).
+    QRect m_xywhBoxRect;
+    // Union of every xywh box painted since the last tick; intermediate
+    // boxes can sit outside the final one, so xywhTick repaints this
+    // union to avoid ghost fragments (D4).
+    QRect m_xywhPaintedRect;
 
     // Coalesces tool size/color persistence: wheel, slider and color-wheel
     // ticks emit at input rate, and writing QSettings on every tick stalls

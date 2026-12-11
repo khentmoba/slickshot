@@ -464,9 +464,19 @@ QPixmap ScreenGrabber::grabFullDesktop(bool& ok)
     screenshot.setDevicePixelRatio(maxDpr);
     screenshot.fill(Qt::black);
     QPainter painter(&screenshot);
+    bool anyFailed = false;
     for (QScreen* s : screens) {
         QRect geom = s->geometry();
         QPixmap p = s->grabWindow(0);
+        if (p.isNull()) {
+            // Same contract as the Windows/X11 composite paths: a failed
+            // monitor must fail the whole grab, not leave a black
+            // rectangle masquerading as a successful capture (B1/D2).
+            AbstractLogger::error()
+              << tr("Unable to capture monitor %1").arg(s->name());
+            anyFailed = true;
+            continue;
+        }
         // The canvas carries maxDpr, so QPainter maps logical coordinates to
         // device pixels itself. Tag each source with its own screen DPR and
         // draw in logical space once; multiplying by maxDpr here would scale
@@ -475,7 +485,10 @@ QPixmap ScreenGrabber::grabFullDesktop(bool& ok)
         painter.drawPixmap(geom.topLeft() - totalGeom.topLeft(), p);
     }
     painter.end();
-    ok = !screenshot.isNull();
+    ok = !anyFailed && !screenshot.isNull();
+    if (anyFailed) {
+        screenshot = QPixmap();
+    }
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     screenshot = unixScreenshot(ok);
 #elif defined(Q_OS_WIN)
@@ -1248,11 +1261,19 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
         return grabOneScreen(screens[0]);
     }
 
+    return compositeDesktop(physRects, [&grabOneScreen, &screens](int index) {
+        return grabOneScreen(screens[index]);
+    });
+}
+
+QPixmap ScreenGrabber::compositeDesktop(const QList<QRect>& physRects,
+                                        const std::function<QPixmap(int)>& grab)
+{
     int canvasWidth = 0;
     int canvasHeight = 0;
-    for (int i = 0; i < screens.size(); ++i) {
-        canvasWidth = qMax(canvasWidth, physRects[i].right() + 1);
-        canvasHeight = qMax(canvasHeight, physRects[i].bottom() + 1);
+    for (const QRect& rect : physRects) {
+        canvasWidth = qMax(canvasWidth, rect.right() + 1);
+        canvasHeight = qMax(canvasHeight, rect.bottom() + 1);
     }
 
     // Composite all screens onto canvas, releasing each grab as we go.
@@ -1262,11 +1283,23 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
     QPainter painter(&desktop);
     painter.setCompositionMode(QPainter::CompositionMode_Source);
 
-    for (int i = 0; i < screens.size(); ++i) {
-        painter.drawPixmap(physRects[i].topLeft(), grabOneScreen(screens[i]));
+    bool anyFailed = false;
+    for (int i = 0; i < physRects.size(); ++i) {
+        const QPixmap screenPixmap = grab(i);
+        if (screenPixmap.isNull()) {
+            // grab(i) already logged the failure. Drawing a null pixmap
+            // is a no-op that would leave a black rectangle masquerading
+            // as a successful capture, so fail the whole grab instead.
+            anyFailed = true;
+            continue;
+        }
+        painter.drawPixmap(physRects[i].topLeft(), screenPixmap);
     }
     painter.end();
 
+    if (anyFailed) {
+        return QPixmap();
+    }
     return desktop;
 }
 
@@ -1303,6 +1336,15 @@ QPixmap ScreenGrabber::x11LegacyScreenshot()
     QPainter painter(&desktop);
     for (QScreen* s : screens) {
         QPixmap p = s->grabWindow(0);
+        if (p.isNull()) {
+            // Same failure contract as windowsScreenshot(): a null grab
+            // must not leave a black rectangle behind as a "successful"
+            // capture. Callers treat a null pixmap as failure.
+            AbstractLogger::error()
+              << tr("Unable to capture monitor %1").arg(s->name());
+            painter.end();
+            return QPixmap();
+        }
         QPoint offset = s->geometry().topLeft() - totalGeom.topLeft();
         painter.drawPixmap(offset, p);
     }

@@ -458,6 +458,8 @@ void PinWidget::showContextMenu(const QPoint& pos)
 
 void PinWidget::copyToClipboard()
 {
+    // saveToClipboard already logs every failure path; logging the
+    // result again here would duplicate the error notification (D10).
     saveToClipboard(m_pixmap);
 }
 void PinWidget::saveToFile()

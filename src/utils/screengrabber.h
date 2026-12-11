@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QPixmap>
 #include <QScreen>
+#include <functional>
 
 class QEventLoop;
 class QWidget;
@@ -38,6 +39,14 @@ public:
     static QList<QRect> computePhysicalScreenRects(
       const QList<QRect>& logicalGeoms,
       const QList<qreal>& dprs);
+
+    // Composites per-screen pixmaps onto a canvas sized from physRects.
+    // grab(i) returns monitor i's pixmap (or null on failure). A null from
+    // any monitor fails the whole composite (null return) instead of
+    // leaving a black rectangle that masquerades as a successful capture.
+    // Public so tests can inject a failing fake monitor (B1).
+    static QPixmap compositeDesktop(const QList<QRect>& physRects,
+                                    const std::function<QPixmap(int)>& grab);
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;

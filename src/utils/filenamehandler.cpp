@@ -216,36 +216,6 @@ QString FileNameHandler::properScreenshotPath(QString path,
     }
 }
 
-// Exclusive-create probe used by saveCaptureAtomically(): claims `path`
-// atomically by creating it, then removes the probe file; the caller
-// commits immediately after, so the race window shrinks from "several
-// user actions" (the old check-then-write-later flow, where two
-// same-second captures computed the same name and the second commit
-// silently replaced the first) to the few instructions between probe
-// and QSaveFile commit. The file is NOT held open across the probe -
-// QSaveFile needs to own the target. Audit D11: Exists is reported
-// separately from Failed (with errorString) so only a real collision
-// triggers renumbering.
-FileNameHandler::ReserveResult FileNameHandler::tryReservePath(
-  const QString& path,
-  QString* errorString)
-{
-    QFile probeFile(path);
-    if (!probeFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-        if (probeFile.error() == QFileDevice::OpenError &&
-            QFileInfo::exists(path)) {
-            return ReserveResult::Exists;
-        }
-        if (errorString != nullptr) {
-            *errorString = probeFile.errorString();
-        }
-        return ReserveResult::Failed;
-    }
-    probeFile.close();
-    probeFile.remove();
-    return ReserveResult::Claimed;
-}
-
 QString FileNameHandler::autoNumerateDuplicate(const QString& path)
 {
     // add numeration in case of repeated filename in the directory

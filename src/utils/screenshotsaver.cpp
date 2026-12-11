@@ -11,6 +11,8 @@
 
 #include <QByteArray>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QImageWriter>
 #include <QPixmap>
 #include <QProcess>
@@ -118,56 +120,18 @@ bool saveCaptureAtomically(const QPixmap& capture,
                            QString* resolvedPath = nullptr,
                            bool allowRenumber = true)
 {
-    // Audit (D2/D11): claim the final name with an exclusive create
-    // immediately before writing, so two automatic captures in the same
-    // pattern-second cannot both target it. On Exists, auto-numerate
-    // (via a fresh exclusive probe) instead of overwriting. A real probe
-    // failure (missing parent, permission) is reported as itself, never
-    // as a name collision. The dialog branch passes allowRenumber=false:
+    // Audit (D2/D11 + B3): claim the final name atomically, so two
+    // automatic captures in the same pattern-second cannot both target
+    // it. The old probe-only claim deleted the placeholder before the
+    // QSaveFile commit, so two racers could both see Claimed and the
+    // second commit silently overwrote the first. The auto-save path
+    // below holds an exclusive-create handle open across the write
+    // (encode to memory first) and renumbers on EEXIST. A real failure
+    // (missing parent, permission) is reported as itself, never as a
+    // name collision. The dialog branch passes allowRenumber=false:
     // the user explicitly confirmed that path (including overwrite), so
-    // write it as confirmed instead of silently renumbering.
-    QString targetPath = filePath;
-    if (allowRenumber) {
-        // Audit D12: loop probe->renumber a bounded number of times. ANY
-        // non-Claimed second probe must fail the save - falling through to
-        // QSaveFile on Exists would silently overwrite the competitor's
-        // file, which is exactly the race this probe exists to close.
-        QString probeError;
-        bool claimed = false;
-        for (int attempt = 0; attempt < 4 && !claimed; ++attempt) {
-            const auto reserved =
-              FileNameHandler::tryReservePath(targetPath, &probeError);
-            if (reserved == FileNameHandler::ReserveResult::Claimed) {
-                claimed = true;
-                break;
-            }
-            if (reserved == FileNameHandler::ReserveResult::Failed) {
-                errorString = probeError;
-                return false;
-            }
-            // Exists: renumber and retry.
-            targetPath = FileNameHandler().properScreenshotPath(targetPath);
-            if (targetPath.isEmpty()) {
-                errorString =
-                  QObject::tr("Unable to reserve a unique filename");
-                return false;
-            }
-        }
-        if (!claimed) {
-            errorString = QObject::tr("Unable to reserve a unique filename");
-            return false;
-        }
-    }
-    if (resolvedPath != nullptr) {
-        *resolvedPath = targetPath;
-    }
-    QSaveFile file(targetPath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        errorString = file.errorString();
-        return false;
-    }
-
-    const QString ext = QFileInfo(targetPath).suffix().toLower();
+    // replace it as confirmed instead of silently renumbering.
+    const QString ext = QFileInfo(filePath).suffix().toLower();
     QByteArray fmt = ext.toLatin1();
     if (fmt.isEmpty() || !QImageWriter::supportedImageFormats().contains(fmt)) {
         // Audit: an explicit unsupported suffix (e.g. "shot.txt") used to
@@ -187,21 +151,92 @@ bool saveCaptureAtomically(const QPixmap& capture,
                 : QByteArrayLiteral("png");
     }
     const char* format = fmt.constData();
-    const bool encoded = (fmt == "jpg" || fmt == "jpeg")
-                           ? capture.save(&file, format, jpegQuality)
-                           : capture.save(&file, format);
-    if (!encoded) {
-        if (file.error() != QFileDevice::NoError) {
-            errorString = file.errorString();
+
+    if (!allowRenumber) {
+        // Dialog path: the user confirmed this exact path (overwrite
+        // included). QSaveFile gives the same atomic replace the old
+        // code relied on.
+        if (resolvedPath != nullptr) {
+            *resolvedPath = filePath;
         }
-        file.cancelWriting();
-        return false;
+        QSaveFile file(filePath);
+        if (!file.open(QIODevice::WriteOnly)) {
+            errorString = file.errorString();
+            return false;
+        }
+        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
+                               ? capture.save(&file, format, jpegQuality)
+                               : capture.save(&file, format);
+        if (!encoded) {
+            if (file.error() != QFileDevice::NoError) {
+                errorString = file.errorString();
+            }
+            file.cancelWriting();
+            return false;
+        }
+        if (!file.commit()) {
+            errorString = file.errorString();
+            return false;
+        }
+        return true;
     }
-    if (!file.commit()) {
-        errorString = file.errorString();
-        return false;
+
+    // Auto-save path (B3): hold the exclusive-create handle open across
+    // the encode and write through it, so claim+write is one atomic
+    // step - a probe-and-delete claim let two same-second racers both
+    // win and the second commit overwrote the first. Encoding to memory
+    // first keeps the file's open window (and any partial-file risk on
+    // crash) as small as a single write. On EEXIST, renumber and retry.
+    QByteArray encodedBytes;
+    {
+        QBuffer buffer(&encodedBytes);
+        if (!buffer.open(QIODevice::WriteOnly) ||
+            !(fmt == "jpg" || fmt == "jpeg"
+                ? capture.save(&buffer, format, jpegQuality)
+                : capture.save(&buffer, format))) {
+            const QString deviceError = buffer.errorString();
+            errorString = deviceError.isEmpty()
+                            ? QObject::tr("Failed to encode screenshot")
+                            : deviceError;
+            return false;
+        }
     }
-    return true;
+
+    QString targetPath = filePath;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        QFile claimed(targetPath);
+        if (!claimed.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            if (claimed.error() == QFileDevice::OpenError &&
+                QFileInfo::exists(targetPath)) {
+                // Name taken (possibly by a concurrent capture that is
+                // still writing): renumber and retry.
+                targetPath = FileNameHandler().properScreenshotPath(targetPath);
+                if (targetPath.isEmpty()) {
+                    errorString =
+                      QObject::tr("Unable to reserve a unique filename");
+                    return false;
+                }
+                continue;
+            }
+            // Genuine failure (missing parent, permission), not a race.
+            errorString = claimed.errorString();
+            return false;
+        }
+        const qint64 written = claimed.write(encodedBytes);
+        const bool flushed = written == encodedBytes.size() && claimed.flush();
+        claimed.close();
+        if (!flushed || claimed.error() != QFileDevice::NoError) {
+            errorString = claimed.errorString();
+            QFile::remove(targetPath);
+            return false;
+        }
+        if (resolvedPath != nullptr) {
+            *resolvedPath = targetPath;
+        }
+        return true;
+    }
+    errorString = QObject::tr("Unable to reserve a unique filename");
+    return false;
 }
 } // namespace
 
@@ -328,8 +363,7 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
                       imageType.toUpper().toLatin1().constData(),
                       imageType == "jpeg" ? ConfigHandler().jpegQuality()
                                           : -1)) {
-        AbstractLogger::error()
-          << QObject::tr("Error while saving to clipboard");
+        // saveToClipboard() logs the failure; keep one log site (D6).
         return false;
     }
 
@@ -367,6 +401,39 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
 // dbus, the application freezes.
 bool saveToClipboard(const QPixmap& capture)
 {
+    // Qt exposes no failure return for setPixmap; the detectable failure
+    // (null pixmap, which exportCapture could pass) is guarded here, while
+    // a real clipboard rejection is at least visible in the log. Report
+    // success only after the write has been attempted, never before it.
+#if defined(Q_OS_MACOS)
+    // On macOS, setPixmap uses lazy clipboard which fails when the
+    // process exits ("Cannot keep promise"). Always use serialized bytes.
+    const bool copied = saveToClipboardMime(
+      capture, ConfigHandler().useJpgForClipboard() ? "jpeg" : "png");
+#else
+    bool copied = false;
+    if (ConfigHandler().useJpgForClipboard()) {
+        copied = saveToClipboardMime(capture, "jpeg");
+    }
+#if defined(Q_OS_UNIX)
+    else if (DesktopInfo().waylandDetected()) {
+        copied = saveToClipboardMime(capture, "png");
+    }
+#endif
+    else if (capture.isNull()) {
+        AbstractLogger::error()
+          << QObject::tr("Error while saving to clipboard");
+        return false;
+    } else {
+        QApplication::clipboard()->setPixmap(capture);
+        copied = true;
+    }
+#endif
+    if (!copied) {
+        AbstractLogger::error()
+          << QObject::tr("Error while saving to clipboard");
+        return false;
+    }
     // If we are able to properly save the file, save the file and copy to
     // clipboard.
     if ((ConfigHandler().saveAfterCopy()) &&
@@ -377,31 +444,7 @@ bool saveToClipboard(const QPixmap& capture)
     } else {
         AbstractLogger() << QObject::tr("Capture saved to clipboard.");
     }
-#if defined(Q_OS_MACOS)
-    // On macOS, setPixmap uses lazy clipboard which fails when the
-    // process exits ("Cannot keep promise"). Always use serialized bytes.
-    return saveToClipboardMime(
-      capture, ConfigHandler().useJpgForClipboard() ? "jpeg" : "png");
-#else
-    if (ConfigHandler().useJpgForClipboard()) {
-        return saveToClipboardMime(capture, "jpeg");
-    }
-#if defined(Q_OS_UNIX)
-    if (DesktopInfo().waylandDetected()) {
-        return saveToClipboardMime(capture, "png");
-    }
-#endif
-    // Qt exposes no failure return for setPixmap; the detectable failure
-    // (null pixmap, which exportCapture could pass) is guarded here, while
-    // a real clipboard rejection is at least visible in the log.
-    if (capture.isNull()) {
-        AbstractLogger::error()
-          << QObject::tr("Error while saving to clipboard");
-        return false;
-    }
-    QApplication::clipboard()->setPixmap(capture);
     return true;
-#endif
 }
 
 class ClipboardWatcherMimeData : public QMimeData

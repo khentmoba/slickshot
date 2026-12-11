@@ -132,7 +132,6 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
         }
         return;
     }
-    const bool fastPreview = false;
 
     const qreal pixelRatio = pixmap.devicePixelRatio();
     if (pixelRatio <= 0.0 || pixmap.isNull()) {
@@ -163,15 +162,11 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
         m_hasEntrySourceKey = true;
     }
     const EffectKey key{
-        selection, size(), useInsecurePixelate, fastPreview, m_entrySourceKey
+        selection, size(), useInsecurePixelate, m_entrySourceKey
     };
     if (!m_effectValid || !(m_effectKey == key)) {
-        m_cachedEffect = computeEffect(pixmap,
-                                       selection,
-                                       selectionScaled,
-                                       pixelRatio,
-                                       useInsecurePixelate,
-                                       fastPreview);
+        m_cachedEffect = computeEffect(
+          pixmap, selection, selectionScaled, pixelRatio, useInsecurePixelate);
         m_effectKey = key;
         m_effectValid = true;
     }
@@ -194,8 +189,7 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
                                    const QRect& selection,
                                    const QRect& selectionScaled,
                                    qreal pixelRatio,
-                                   bool useInsecurePixelate,
-                                   bool fastPreview) const
+                                   bool useInsecurePixelate) const
 {
     const int width = qMax(
       1, static_cast<int>(selection.width() * (0.5 / qMax(1, size() + 1))));
@@ -229,14 +223,20 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
             scene.render(&effectPainter, target, QRectF());
             return effect;
         } else {
+            // FastTransformation for large selections: the downscale
+            // target is already tiny, so smooth resampling of millions
+            // of source pixels only buys time, not quality (P4).
+            // Threshold: >2 MP device pixels.
+            const bool fastDownscale =
+              static_cast<qlonglong>(selectionScaled.width()) *
+                static_cast<qlonglong>(selectionScaled.height()) >
+              2LL * 1024 * 1024;
             auto pixmapPixelated = pixmap.copy(selectionScaled);
-            // Audit F9: during an active drag this runs per mouse-move paint
-            // on the UI thread; FastTransformation keeps large selections
-            // smooth, and the smooth pass applies on commit.
-            pixmapPixelated = pixmapPixelated.scaled(
-              effectSize,
-              Qt::IgnoreAspectRatio,
-              fastPreview ? Qt::FastTransformation : Qt::SmoothTransformation);
+            pixmapPixelated =
+              pixmapPixelated.scaled(effectSize,
+                                     Qt::IgnoreAspectRatio,
+                                     fastDownscale ? Qt::FastTransformation
+                                                   : Qt::SmoothTransformation);
             pixmapPixelated =
               pixmapPixelated.scaled(selection.width(), selection.height());
             return pixmapPixelated.toImage();
