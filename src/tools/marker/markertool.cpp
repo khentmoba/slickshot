@@ -5,7 +5,7 @@
 
 #include <QPainter>
 
-#define PADDING_VALUE 14
+#define PADDING_VALUE MarkerTool::kThicknessPadding
 
 MarkerTool::MarkerTool(QObject* parent)
   : AbstractTwoPointTool(parent)
@@ -79,10 +79,15 @@ void MarkerTool::paintMousePreview(QPainter& painter,
     painter.setCompositionMode(compositionMode);
 }
 
+void MarkerTool::onSizeChanged(int size)
+{
+    AbstractTwoPointTool::onSizeChanged(size + PADDING_VALUE);
+}
+
 void MarkerTool::drawStart(const CaptureContext& context)
 {
     AbstractTwoPointTool::drawStart(context);
-    onSizeChanged(context.toolSize + PADDING_VALUE);
+    onSizeChanged(context.toolSize);
 }
 
 void MarkerTool::pressed(CaptureContext& context)

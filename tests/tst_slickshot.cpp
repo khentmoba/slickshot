@@ -51,6 +51,7 @@
 #include "tools/capturetool.h"
 #include "tools/invert/inverttool.h"
 #include "tools/launcher/applauncherwidget.h"
+#include "tools/marker/markertool.h"
 #include "tools/pin/pinwidget.h"
 #include "tools/pixelate/pixelatetool.h"
 #include "tools/rectangle/rectangletool.h"
@@ -177,6 +178,8 @@ private slots:
     void testArrowMoveClearsStalePathBounds();
     void testUtilityPanelClearToolWidgetNullsPointer();
     void testTextToolCopyDoesNotFollowSourceWidget();
+    void testTextToolCaseOnlyEditIsUndoable();
+    void testMarkerToolSizePaddingSurvivesResize();
     void testCommandLineEmptyEqualsValueDoesNotConsumeNext();
     void testTextPlacementInstallsLiveConfigWidget();
     void testLayerSwitchFastPathRestoresHandles();
@@ -833,6 +836,23 @@ void SlickShotTests::testMultiMonitorPhysicalRects()
           ScreenGrabber::computePhysicalScreenRects(geoms, dprs);
         QCOMPARE(phys[1], QRect(0, 0, 1920, 1080));
         QCOMPARE(phys[0], QRect(1920, 0, 3200, 1800));
+    }
+
+    // Case 4: Mirrored/cloned displays report the same logical rect and must
+    // overlap on one physical surface instead of laying out side by side.
+    {
+        const QList<QRect> geoms = {
+            QRect(0, 0, 1920, 1080),
+            QRect(0, 0, 1920, 1080),
+            QRect(1920, 0, 1920, 1080),
+        };
+        const QList<qreal> dprs = { 1.0, 1.0, 1.0 };
+        const QList<QRect> phys =
+          ScreenGrabber::computePhysicalScreenRects(geoms, dprs);
+        QCOMPARE(phys.size(), 3);
+        QCOMPARE(phys[0], QRect(0, 0, 1920, 1080));
+        QCOMPARE(phys[1], phys[0]);
+        QCOMPARE(phys[2], QRect(1920, 0, 1920, 1080));
     }
 }
 
@@ -2856,6 +2876,55 @@ void SlickShotTests::testTextToolCopyDoesNotFollowSourceWidget()
         delete copyConf;
     }
     QVERIFY(!copied->isChanged());
+}
+
+void SlickShotTests::testTextToolCaseOnlyEditIsUndoable()
+{
+    // Regression: isChanged compared case-insensitively, so editing "abc" to
+    // "ABC" was applied to the screenshot but never pushed an undo entry.
+    TextTool tool;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    ctx.mousePos = QPoint(100, 100);
+    tool.drawStart(ctx);
+    tool.drawMove(QPoint(100, 100));
+
+    auto* editor = static_cast<TextWidget*>(tool.widget());
+    QVERIFY(editor != nullptr);
+    editor->setPlainText(QStringLiteral("abc"));
+    QCoreApplication::processEvents();
+    QVERIFY(tool.info().contains(QStringLiteral("abc")));
+
+    tool.setEditMode(true); // m_textOld := "abc"
+    QVERIFY(!tool.isChanged());
+
+    editor->setPlainText(QStringLiteral("ABC"));
+    QCoreApplication::processEvents();
+    QVERIFY(tool.info().contains(QStringLiteral("ABC")));
+    QVERIFY(tool.isChanged());
+}
+
+void SlickShotTests::testMarkerToolSizePaddingSurvivesResize()
+{
+    // Regression: MarkerTool baked PADDING_VALUE into drawStart thickness but
+    // did not override onSizeChanged, so any wheel/keyboard/side-panel size
+    // change silently dropped the padding, and the padded thickness synced
+    // back into toolSize drifted the persisted size up by +14 per cycle.
+    MarkerTool tool;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 5;
+    ctx.mousePos = QPoint(100, 100);
+    tool.drawStart(ctx);
+    // drawStart stores toolSize + PADDING_VALUE (14).
+    QCOMPARE(tool.size(), 5 + 14);
+
+    tool.onSizeChanged(6);
+    QCOMPARE(tool.size(), 6 + 14);
+
+    tool.onSizeChanged(5);
+    QCOMPARE(tool.size(), 5 + 14);
 }
 
 void SlickShotTests::testCommandLineEmptyEqualsValueDoesNotConsumeNext()

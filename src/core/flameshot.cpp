@@ -736,7 +736,9 @@ void Flameshot::exportCapture(const QPixmap& capture,
 
     if (tasks & CR::SAVE) {
         if (req.path().isEmpty()) {
-            saveToFilesystemGUI(capture);
+            // A cancelled save dialog means nothing was saved; report it
+            // like a failed path save instead of claiming success.
+            saveFailed = !saveToFilesystemGUI(capture);
         } else {
             // Evaluate the save first: `saveFailed || !save...` would
             // short-circuit and skip the requested file save when an

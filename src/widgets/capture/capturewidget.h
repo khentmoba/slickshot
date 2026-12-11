@@ -320,6 +320,12 @@ private:
     // restore that small area instead of recomposing the whole screenshot.
     QPixmap m_composedScreenshot;
     QRect m_lastSelectionRect;
+    // Scratch buffer reused by drawToolsData(): the previous shares
+    // (m_context.screenshot / m_composedScreenshot) are released before
+    // painting, so it stays uniquely owned and recomposes copy from
+    // origScreenshot into it instead of paying a fresh full-screen detach
+    // on every call.
+    QPixmap m_recomposeScratch;
 
     // Area the magnifier was last drawn in, so its old position is cleared
     QRect m_magnifierArea;

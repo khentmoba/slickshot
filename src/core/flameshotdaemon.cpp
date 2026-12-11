@@ -220,7 +220,8 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
 #if defined(USE_KDSINGLEAPPLICATION) &&                                        \
   (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
-    stream << QStringLiteral("attachScreenshotToClipboard") << capture;
+    stream << QStringLiteral("attachScreenshotToClipboard") << capture
+           << capture.devicePixelRatio();
     if (kdsa.sendMessage(data)) {
         return true;
     }
@@ -229,7 +230,7 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     // so set it here instead of silently dropping the capture.
     return saveToClipboard(capture);
 #else
-    stream << capture;
+    stream << capture << capture.devicePixelRatio();
     QDBusMessage m =
       createMethodCall(QStringLiteral("attachScreenshotToClipboard"));
 
@@ -565,6 +566,17 @@ void FlameshotDaemon::attachScreenshotToClipboard(const QByteArray& screenshot)
     stream.setVersion(kIpcStreamVersion);
     QPixmap p;
     stream >> p;
+    // A QPixmap loses its device pixel ratio when streamed (see readPin);
+    // restore it when a newer sender included it, mirroring readPin so
+    // older senders without the trailing value still work.
+    if (stream.status() == QDataStream::Ok && !p.isNull() && !stream.atEnd()) {
+        qreal devicePixelRatio = 0;
+        stream >> devicePixelRatio;
+        if (stream.status() == QDataStream::Ok && devicePixelRatio > 0 &&
+            devicePixelRatio <= 16.0) {
+            p.setDevicePixelRatio(devicePixelRatio);
+        }
+    }
 
     if (stream.status() == QDataStream::Ok && !p.isNull()) {
         attachScreenshotToClipboard(p);
@@ -732,6 +744,18 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
     } else if (methodCall == QStringLiteral("attachScreenshotToClipboard")) {
         QPixmap capture;
         stream >> capture;
+        // A QPixmap loses its device pixel ratio when streamed (see readPin);
+        // restore it when a newer sender included it, mirroring readPin so
+        // older senders without the trailing value still work.
+        if (stream.status() == QDataStream::Ok && !capture.isNull() &&
+            !stream.atEnd()) {
+            qreal devicePixelRatio = 0;
+            stream >> devicePixelRatio;
+            if (stream.status() == QDataStream::Ok && devicePixelRatio > 0 &&
+                devicePixelRatio <= 16.0) {
+                capture.setDevicePixelRatio(devicePixelRatio);
+            }
+        }
         if (stream.status() == QDataStream::Ok && !capture.isNull()) {
             FlameshotDaemon::instance()->attachScreenshotToClipboard(capture);
         } else {

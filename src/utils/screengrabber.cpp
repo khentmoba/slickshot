@@ -263,13 +263,13 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
 #if defined(Q_OS_MACOS)
     // Avoid showing additional top-level monitor selection UI on macOS
     // Only screenshot the monitor where the tray activated the screenshot
-    return cropToMonitor(fullScreenshot, 0);
+    return cropToMonitor(fullScreenshot, 0, &ok);
 #else
 
     // If there's only one monitor, skip selection
     const QList<QScreen*> screens = QGuiApplication::screens();
     if (screens.size() == 1) {
-        return cropToMonitor(fullScreenshot, 0);
+        return cropToMonitor(fullScreenshot, 0, &ok);
     }
 
     // Capture Active Monitor: auto-select monitor under cursor
@@ -287,7 +287,7 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
         int monitorIndex = screens.indexOf(cursorScreen);
         if (monitorIndex >= 0) {
             m_selectedMonitor = monitorIndex;
-            return cropToMonitor(fullScreenshot, monitorIndex);
+            return cropToMonitor(fullScreenshot, monitorIndex, &ok);
         }
         // Fall through to manual selection if screen lookup fails
     }
@@ -317,7 +317,7 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
     m_monitorSelectionActive = false;
 
     if (m_selectedMonitor >= 0) {
-        return cropToMonitor(fullScreenshot, m_selectedMonitor);
+        return cropToMonitor(fullScreenshot, m_selectedMonitor, &ok);
     } else {
         ok = false;
         if (m_userCancelled) {
@@ -418,7 +418,7 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
         const QList<QScreen*> screens = QGuiApplication::screens();
         if (preSelectedMonitor < screens.size()) {
             m_selectedMonitor = preSelectedMonitor;
-            return cropToMonitor(screenshot, preSelectedMonitor);
+            return cropToMonitor(screenshot, preSelectedMonitor, &ok);
         }
     }
 
@@ -590,8 +590,11 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
         QPixmap cropped = cropToMonitor(fullScreenshot, i);
         // Throwaway thumbnails shown during activation: fast scaling keeps
         // the hotkey path snappy (tens of ms per 4K monitor otherwise).
-        QPixmap thumbnail =
-          cropped.scaled(400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
+        QPixmap thumbnail;
+        if (!cropped.isNull()) {
+            thumbnail = cropped.scaled(
+              400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
+        }
         thumbnail.setDevicePixelRatio(1.0);
 
         MonitorPreview* preview =
@@ -771,11 +774,15 @@ bool ScreenGrabber::eventFilter(QObject* obj, QEvent* event)
 }
 
 QPixmap ScreenGrabber::cropToMonitor(const QPixmap& fullScreenshot,
-                                     int monitorIndex)
+                                     int monitorIndex,
+                                     bool* ok)
 {
     const QList<QScreen*> screens = QGuiApplication::screens();
     if (monitorIndex < 0 || monitorIndex >= screens.size()) {
-        return fullScreenshot;
+        if (ok != nullptr) {
+            *ok = false;
+        }
+        return QPixmap();
     }
 
     QScreen* targetScreen = screens[monitorIndex];
@@ -877,8 +884,12 @@ QPixmap ScreenGrabber::cropToMonitor(const QPixmap& fullScreenshot,
 
     if (cropRect.isEmpty()) {
         AbstractLogger::warning()
-          << tr("Crop rect is empty, returning full screenshot");
-        return fullScreenshot;
+          << tr("Crop rect for monitor %1 is empty; capture failed")
+               .arg(monitorIndex);
+        if (ok != nullptr) {
+            *ok = false;
+        }
+        return QPixmap();
     }
 
     QPixmap cropped = fullScreenshot.copy(cropRect);
@@ -913,6 +924,52 @@ QList<QRect> ScreenGrabber::computePhysicalScreenRects(
     QList<QRect> result(n);
     if (n == 0 || dprs.size() != n) {
         return result;
+    }
+
+    // Mirrored/cloned displays report the same logical rect multiple times,
+    // but they are one physical surface. Map only the first occurrence and
+    // point every duplicate at the same physical rect so compositing overlaps
+    // them instead of laying them out side by side.
+    {
+        QList<int> canonical(n, -1);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < i; ++j) {
+                if (logicalGeoms[j] == logicalGeoms[i] &&
+                    qAbs(dprs[j] - dprs[i]) < 0.01) {
+                    canonical[i] = canonical[j] >= 0 ? canonical[j] : j;
+                    break;
+                }
+            }
+        }
+        bool hasDuplicate = false;
+        for (int c : canonical) {
+            hasDuplicate = hasDuplicate || c >= 0;
+        }
+        if (hasDuplicate) {
+            QList<QRect> subGeoms;
+            QList<qreal> subDprs;
+            QList<int> subIndex;
+            for (int i = 0; i < n; ++i) {
+                if (canonical[i] < 0) {
+                    subIndex.append(i);
+                    subGeoms.append(logicalGeoms[i]);
+                    subDprs.append(dprs[i]);
+                }
+            }
+            const QList<QRect> subResult =
+              computePhysicalScreenRects(subGeoms, subDprs);
+            for (int i = 0; i < n; ++i) {
+                if (canonical[i] < 0) {
+                    result[i] = subResult[subIndex.indexOf(i)];
+                }
+            }
+            for (int i = 0; i < n; ++i) {
+                if (canonical[i] >= 0) {
+                    result[i] = result[canonical[i]];
+                }
+            }
+            return result;
+        }
     }
 
     QList<int> physW(n), physH(n), physX(n, 0), physY(n, 0);

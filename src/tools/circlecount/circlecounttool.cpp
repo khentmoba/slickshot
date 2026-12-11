@@ -199,11 +199,11 @@ void CircleCountTool::process(QPainter& painter, const QPixmap& pixmap)
 void CircleCountTool::paintMousePreview(QPainter& painter,
                                         const CaptureContext& context)
 {
-    onSizeChanged(context.toolSize + PADDING_VALUE);
-
-    // Thickness for pen is *2 to range from radius to diameter to match the
-    // ellipse draw function
-    auto const previewWidth = (size() + THICKNESS_OFFSET) * 2;
+    // Do not mutate this (possibly prototype) tool's thickness during paint;
+    // compute the preview from the context size. Keep the same width the
+    // old onSizeChanged(toolSize + PADDING_VALUE) produced.
+    auto const previewWidth =
+      (context.toolSize + PADDING_VALUE + THICKNESS_OFFSET) * 2;
     painter.save();
     painter.setOpacity(0.35);
     painter.setPen(

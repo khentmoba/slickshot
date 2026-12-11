@@ -409,9 +409,11 @@ void ConfigHandler::ensureStartupLaunch(const bool start)
                                     << "tell application \"System Events\" to "
                                        "delete login item \"Flameshot\"");
     }
-    if (!process.waitForFinished()) {
-        qWarning() << "Login items is changed. " << process.errorString();
-    } else {
+    if (!process.waitForFinished(5000)) {
+        qWarning() << "Unable to change login items, error:"
+                   << process.errorString();
+    } else if (process.exitStatus() != QProcess::NormalExit ||
+               process.exitCode() != 0) {
         qWarning() << "Unable to change login items, error:"
                    << process.readAll();
     }
@@ -468,9 +470,10 @@ void ConfigHandler::ensureStartupLaunch(const bool start)
     } else {
         bootUpSettings.remove("SlickShot");
 
-        // remove application workdir
+        // remove application workdir (both values written on enable)
         bootUpPath.beginGroup("flameshot.exe");
-        bootUpPath.remove("");
+        bootUpPath.remove("Default");
+        bootUpPath.remove("Path");
         bootUpPath.endGroup();
     }
 #endif
