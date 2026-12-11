@@ -101,9 +101,15 @@ void ColorPickerWidget::repaint(int i, QPainter& painter)
 
 void ColorPickerWidget::updateSelection(int index)
 {
+    if (index < 0 || index >= m_colorAreaList.size()) {
+        return;
+    }
     m_selectedIndex = index;
     update(m_colorAreaList.at(index) + QMargins(10, 10, 10, 10));
-    update(m_colorAreaList.at(m_lastIndex) + QMargins(10, 10, 10, 10));
+    if (m_lastIndex >= 0 && m_lastIndex < m_colorAreaList.size() &&
+        m_lastIndex != index) {
+        update(m_colorAreaList.at(m_lastIndex) + QMargins(10, 10, 10, 10));
+    }
     m_lastIndex = index;
 }
 
@@ -145,6 +151,15 @@ void ColorPickerWidget::initColorPicker()
         degreeAcum += degree;
         baseLine.setAngle(degreeAcum);
     }
+
+    // Rebuilding the preset list shrinks it when a preset is deleted, so a
+    // remembered selection index can fall past the new end (deleting the
+    // last preset while it is selected). Clamp both indices now: every
+    // at() on them downstream is otherwise reading a stale, out-of-range
+    // index.
+    const int lastValid = qMax(0, m_colorList.size() - 1);
+    m_selectedIndex = qBound(0, m_selectedIndex, lastValid);
+    m_lastIndex = qBound(0, m_lastIndex, lastValid);
 }
 
 QVector<QColor> ColorPickerWidget::defaultSmallColorPalette = {

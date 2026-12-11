@@ -42,9 +42,14 @@ private:
     // toImage() conversion on the UI thread.
     const QImage& cachedImage(const QPoint& physicalCenter) const;
 
-    QPixmap m_pixmap;
+    // Not owned: points at CaptureWidget's m_context.screenshot member,
+    // which is recomposed live while the user annotates. Holding a copy
+    // would pin the pre-change plate, so sample colors could go stale;
+    // the cache key records which version the cache was built from.
+    const QPixmap* m_pixmapPtr = nullptr;
+    mutable qint64 m_pixmapKey = 0;
     mutable QImage m_cachedImage;
-    // Top-left of m_cachedImage inside m_pixmap (device pixels).
+    // Top-left of m_cachedImage inside the live pixmap (device pixels).
     mutable QPoint m_cachedImageOffset;
     QImage m_previewImage;
     QColor m_color;

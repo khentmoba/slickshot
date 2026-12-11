@@ -1,4 +1,5 @@
 #include "history.h"
+#include "utils/abstractlogger.h"
 #include "utils/confighandler.h"
 
 #include <QDir>
@@ -25,8 +26,10 @@ History::History()
 
     // Check if directory for history exists and create if doesn't
     QDir dir = QDir(m_historyPath);
-    if (!dir.exists()) {
-        dir.mkpath(".");
+    if (!dir.exists() && !dir.mkpath(".")) {
+        AbstractLogger::info()
+          << QStringLiteral("Could not create history directory %1")
+               .arg(m_historyPath);
     }
 }
 

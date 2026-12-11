@@ -232,6 +232,16 @@ void SidePanelWidget::finalizeGrab()
 
 void SidePanelWidget::updateColorNoWheel(const QColor& c)
 {
+    // Called on every mouse-move during color grabbing; skip the full
+    // style re-polish and text set when the sampled color is unchanged
+    // (slow movement inside one plateau pixel region). m_color is owned
+    // by onColorChanged/onColorGrabFinished — onColorChanged assigns it
+    // before calling us — so track the last color pushed to the widgets
+    // separately.
+    if (c == m_lastShownColor) {
+        return;
+    }
+    m_lastShownColor = c;
     m_colorLabel->setStyleSheet(
       QStringLiteral("QLabel { background-color : %1; }").arg(c.name()));
     m_colorHex->setText(c.name(QColor::HexRgb));

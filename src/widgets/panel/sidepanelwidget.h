@@ -66,6 +66,9 @@ private:
     QLineEdit* m_colorHex;
     QPixmap* m_pixmap;
     QColor m_color;
+    // Last color actually pushed to m_colorLabel/m_colorHex, used to skip
+    // redundant stylesheet/text updates during color grabbing.
+    QColor m_lastShownColor;
     QColor m_revertColor;
     QSpinBox* m_toolSizeSpin;
     QSlider* m_toolSizeSlider;

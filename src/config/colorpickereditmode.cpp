@@ -34,8 +34,14 @@ bool ColorPickerEditMode::eventFilter(QObject* obj, QEvent* event)
                         m_selectedIndex = i;
                         update(m_colorAreaList.at(i) +
                                QMargins(10, 10, 10, 10));
-                        update(m_colorAreaList.at(m_lastIndex) +
-                               QMargins(10, 10, 10, 10));
+                        // m_lastIndex can be stale/out of range after a
+                        // preset deletion shrank the list; guard before at().
+                        if (m_lastIndex >= 0 &&
+                            m_lastIndex < m_colorAreaList.size() &&
+                            m_lastIndex != i) {
+                            update(m_colorAreaList.at(m_lastIndex) +
+                                   QMargins(10, 10, 10, 10));
+                        }
                         m_lastIndex = i;
                         emit colorSelected(m_selectedIndex);
                         break;

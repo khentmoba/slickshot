@@ -64,7 +64,18 @@ bool TextTool::showMousePreview() const
 
 QRect TextTool::boundingRect() const
 {
-    return m_textArea;
+    // process() paints on baseRect = m_textArea grown by the 5px margins,
+    // plus shadow offsets up to font.pointSize()/10 beyond that. The
+    // compositor skips a tool whose raw bounds miss the dirty clip and
+    // restores the erased halo from the clean plate, so the reported
+    // bounds must cover everything process() can paint.
+    if (m_textArea.isEmpty()) {
+        return {};
+    }
+    const int val = 5;
+    const int shadowOffset = m_shadow ? qMax(1, m_font.pointSize() / 10) : 0;
+    const int pad = val + shadowOffset;
+    return m_textArea.adjusted(-pad, -pad, pad, pad);
 }
 
 QIcon TextTool::icon(const QColor& background, bool inEditor) const

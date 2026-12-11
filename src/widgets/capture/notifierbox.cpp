@@ -21,9 +21,8 @@ NotifierBox::NotifierBox(QWidget* parent)
     m_foregroundColor =
       (ColorUtils::colorIsDark(m_bgColor) ? Qt::white : Qt::black);
     m_bgColor.setAlpha(180);
-    const int size =
-      (GlobalValues::buttonBaseSize() + GlobalValues::buttonBaseSize() / 2) *
-      qApp->devicePixelRatio();
+    const int base = GlobalValues::buttonBaseSize();
+    const int size = (base + base / 2) * qApp->devicePixelRatio();
     setFixedSize(QSize(size, size));
 }
 
