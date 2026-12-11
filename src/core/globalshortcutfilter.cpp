@@ -417,6 +417,16 @@ bool GlobalShortcutFilter::nativeEventFilter(const QByteArray& eventType,
                 Flameshot::instance()->history();
                 return true;
             }
+#else
+            // Without Imgur the Shift+PrintScreen fallback hotkey (ID 2) is
+            // registered unconditionally; treat it exactly like plain
+            // PrintScreen instead of eating the key with no action when the
+            // low-level hook is bypassed.
+            if (VK_SNAPSHOT == keycode && MOD_SHIFT == modifiers) {
+                Flameshot::instance()->requestCapture(
+                  CaptureRequest(CaptureRequest::GRAPHICAL_MODE));
+                return true;
+            }
 #endif
             // Capture screen
             if (VK_SNAPSHOT == keycode && 0 == modifiers) {

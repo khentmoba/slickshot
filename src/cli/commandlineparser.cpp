@@ -8,7 +8,10 @@
 #include <QTextStream>
 
 CommandLineParser::CommandLineParser()
-  : m_description(qApp->applicationName())
+  // qApp may be null before QCoreApplication exists; fall back to the
+  // literal name set in main() instead of dereferencing it.
+  : m_description(qApp != nullptr ? qApp->applicationName()
+                                  : QStringLiteral("flameshot"))
 {}
 
 namespace {

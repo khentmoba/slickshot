@@ -314,13 +314,32 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
     fallbackInfo.cbSize = sizeof(fallbackInfo);
     if (fallbackMon && GetMonitorInfoW(fallbackMon, &fallbackInfo)) {
         const RECT fallbackRc = fallbackInfo.rcMonitor;
+        // Resolve the FALLBACK monitor's screen by device name and use ITS
+        // origin/DPR, exactly like the primary path above: the cursor's
+        // screen (screen/dpr) is the wrong monitor on mixed-DPI setups when
+        // the clicked window lives elsewhere.
+        const QString fallbackName =
+          QString::fromWCharArray(fallbackInfo.szDevice);
+        QScreen* fallbackScreen = nullptr;
+        for (QScreen* s : QGuiApplication::screens()) {
+            if (s->name() == fallbackName) {
+                fallbackScreen = s;
+                break;
+            }
+        }
+        const qreal fallbackDpr =
+          fallbackScreen ? fallbackScreen->devicePixelRatio() : dpr;
         const QPoint fallbackOrigin =
-          screen ? screen->geometry().topLeft() : QPoint(0, 0);
+          fallbackScreen ? fallbackScreen->geometry().topLeft()
+                         : (screen ? screen->geometry().topLeft()
+                                   : QPoint(0, 0));
         return QRect(fallbackOrigin +
-                       QPoint(qRound((rect.left - fallbackRc.left) / dpr),
-                              qRound((rect.top - fallbackRc.top) / dpr)),
-                     QSize(qRound((rect.right - rect.left) / dpr),
-                           qRound((rect.bottom - rect.top) / dpr)));
+                       QPoint(qRound((rect.left - fallbackRc.left) /
+                                     fallbackDpr),
+                              qRound((rect.top - fallbackRc.top) /
+                                     fallbackDpr)),
+                     QSize(qRound((rect.right - rect.left) / fallbackDpr),
+                           qRound((rect.bottom - rect.top) / fallbackDpr)));
     }
     // Both monitor lookups failed: rect is in global physical coordinates,
     // so the logical global rect is rect/dpr directly — no origin to add

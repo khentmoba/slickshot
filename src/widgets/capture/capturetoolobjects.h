@@ -7,6 +7,8 @@
 
 #include <QList>
 #include <QPointer>
+#include <QSet>
+#include <QVector>
 
 class CaptureToolObjects : public QObject
 {
@@ -28,6 +30,19 @@ public:
     void clear();
     int size() const;
     int find(const QPoint& pos, QSize captureSize);
+    // Number of failed hit-tests that painted a candidate patch (tests).
+    int hitTestPatchCount() const { return m_hitTestPatchCount; }
+    // Version of everything below layer @p layer: the generation stamped by
+    // the last composeRange() whose range included layers below @p layer
+    // (see composeRange()). Effect tools key their cache on this instead of
+    // the global generation, so moving an unrelated above-layer tool no
+    // longer forces an effect recompute, while any edit below the effect
+    // still advances it and forces one.
+    quint64 belowLayerVersion(int layer) const;
+    // belowLayerVersion() of the layer currently being painted by
+    // composeRange(), or the global composeGeneration() when called outside
+    // a compose (standalone process() paints in tests/previews).
+    static quint64 currentBelowVersion();
     // Cheap hover test: is any object near pos? Unlike find() this never
     // paints a patch, so it is safe to run on every mouse-move event.
     bool anyNear(const QPoint& pos) const;
@@ -56,8 +71,22 @@ public:
     CaptureToolObjects& operator=(const CaptureToolObjects& other);
 
 private:
-    int findWithRadius(const QPoint& pos, QSize captureSize, int radius);
+    int findWithRadius(const QPoint& pos,
+                       QSize captureSize,
+                       int radius,
+                       QSet<int>* tested);
 
     // class members
     QList<QPointer<CaptureTool>> m_captureToolObjects;
+    int m_hitTestPatchCount = 0;
+    // Per-layer compose generations, stamped by composeRange() (const, hence
+    // mutable): entry i is the generation of the last compose whose range
+    // included layer i. belowLayerVersion(L) is the max over i < L.
+    mutable QVector<quint64> m_layerGenerations;
+    // Paint cursor mirrored into the statics beside composeGenerationStorage
+    // (see the .cpp): the statics are what effect tools reach during
+    // process(), these members just document the pairing. Nested composes
+    // save/restore both.
+    mutable int m_paintingLayer = -1;
+    mutable quint64 m_paintingBelowVersion = 0;
 };

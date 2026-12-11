@@ -5,6 +5,7 @@
 #include "widgets/capture/capturewidget.h"
 
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QListWidget>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -220,12 +221,21 @@ void UtilityPanel::fillCaptureTools(
         m_captureTools->clear();
         m_captureTools->addItem(tr("<Empty>"));
 
+        // Cache the (SVG-parsing) icon per tool type: fillCaptureTools runs
+        // after every commit/undo/delete, and re-parsing every layer's icon
+        // each rebuild is O(layers) file reads per edit.
+        static QMap<CaptureTool::Type, QIcon> s_iconCache;
         for (const auto& toolItem : captureToolObjects) {
             if (toolItem.isNull()) {
                 continue;
             }
-            auto* item = new QListWidgetItem(
-              toolItem->icon(QColor(Qt::white), false), toolItem->info());
+            const CaptureTool::Type type = toolItem->type();
+            auto it = s_iconCache.constFind(type);
+            if (it == s_iconCache.constEnd()) {
+                it = s_iconCache.insert(
+                  type, toolItem->icon(QColor(Qt::white), false));
+            }
+            auto* item = new QListWidgetItem(it.value(), toolItem->info());
             m_captureTools->addItem(item);
         }
         if (currentSelection >= 0 &&

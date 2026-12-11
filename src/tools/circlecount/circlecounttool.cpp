@@ -85,6 +85,14 @@ void CircleCountTool::copyParams(const CircleCountTool* from,
     AbstractTwoPointTool::copyParams(from, to);
     to->setCount(from->count());
     to->m_valid = from->m_valid;
+    // copyParams is the latch: preserve the outline the source was drawn with
+    // instead of the value the copy's constructor re-read from live config.
+    // Carry the fitted-font cache too so undo snapshots do not refit.
+    to->m_drawOutline = from->m_drawOutline;
+    to->m_cachedFontSize = from->m_cachedFontSize;
+    to->m_cachedCount = from->m_cachedCount;
+    to->m_cachedBubbleSize = from->m_cachedBubbleSize;
+    to->m_cachedFontFamily = from->m_cachedFontFamily;
 }
 
 QString CircleCountTool::description() const
@@ -240,12 +248,17 @@ bool CircleCountTool::handleMouseWheelEvent(int delta,
 
 void CircleCountTool::drawStart(const CaptureContext& context)
 {
-    setCount(context.circleCount);
+    // Clamp before assigning (and before advancing the context): the context
+    // value is user-adjustable via the wheel and must never display as 0/-1
+    // or 1000. setCount() clamps again as a backstop.
+    const int requested =
+      qBound(MIN_COUNTER, context.circleCount, MAX_COUNTER);
+    setCount(requested);
     // ------------------------------------------------------------------
     // Temporary solution until the circle count variable removed from
     // the context altogether and made part of Circle count tool
     CaptureContext& ctx = const_cast<CaptureContext&>(context);
-    ctx.circleCount = qBound(MIN_COUNTER, ctx.circleCount + 1, MAX_COUNTER);
+    ctx.circleCount = qBound(MIN_COUNTER, requested + 1, MAX_COUNTER);
     // ------------------------------------------------------------------
     AbstractTwoPointTool::drawStart(context);
     m_valid = true;

@@ -107,11 +107,15 @@ int CaptureToolObjects::find(const QPoint& pos, QSize captureSize)
     if (m_captureToolObjects.empty()) {
         return -1;
     }
-    // first attempt to find at exact position
-    int index = findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR);
+    m_hitTestPatchCount = 0;
+    // Near hit first so an exact hit always wins over a far one; candidates
+    // that missed at the near radius are not repainted at the far radius
+    // (the tested set carries them over) -- the far pass only repaints
+    // candidates the near pass never reached.
+    QSet<int> tested;
+    int index = findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR, &tested);
     if (-1 == index) {
-        // second attempt to find at position with radius
-        index = findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR);
+        index = findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR, &tested);
     }
     return index;
 }
@@ -136,7 +140,8 @@ bool CaptureToolObjects::anyNear(const QPoint& pos) const
 
 int CaptureToolObjects::findWithRadius(const QPoint& pos,
                                        QSize captureSize,
-                                       int radius)
+                                       int radius,
+                                       QSet<int>* tested)
 {
     const QRect canvas(QPoint(0, 0), captureSize);
     for (int index = size() - 1; index >= 0; --index) {
@@ -180,6 +185,16 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         if (area.isEmpty()) {
             continue;
         }
+        if (tested && tested->contains(index)) {
+            // Already missed at the near radius in this click: the far
+            // square fully contains the near one, and this candidate painted
+            // nothing there, so repainting it would only waste the patch.
+            continue;
+        }
+        if (tested) {
+            tested->insert(index);
+        }
+        ++m_hitTestPatchCount;
 
         // Draw only this object, and only inside its own area, so objects
         // above it cannot leak into the result.
@@ -218,6 +233,21 @@ quint64& composeGenerationStorage()
     static quint64 generation = 0;
     return generation;
 }
+
+// The below-layer version of the layer composeRange() is painting right now
+// (0 outside a compose). Effect tools read it during process(); keeping the
+// paint cursor in a function-local static lets them reach it without a back
+// pointer to their CaptureToolObjects owner.
+quint64& paintingBelowVersionStorage()
+{
+    static quint64 version = 0;
+    return version;
+}
+int& paintingLayerStorage()
+{
+    static int layer = -1;
+    return layer;
+}
 } // namespace
 
 quint64 CaptureToolObjects::composeGeneration()
@@ -238,7 +268,26 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
     // New compose generation: effect tools key their cache on this so a
     // below-effect edit earlier in the same compose is never missed
     // (cacheKey does not advance while the sole painter is alive).
-    ++composeGenerationStorage();
+    const quint64 generation = ++composeGenerationStorage();
+    // Stamp the per-layer generations for this compose. Effect tools read
+    // belowLayerVersion(theirLayer) (via currentBelowVersion() during the
+    // paint below) instead of the global generation, so an edit confined to
+    // layers ABOVE an effect no longer forces its recompute, while any edit
+    // at or below it still does.
+    if (m_layerGenerations.size() < static_cast<qsizetype>(size())) {
+        m_layerGenerations.resize(size());
+    }
+    for (int index = start; index < last; ++index) {
+        m_layerGenerations[index] = generation;
+    }
+    if (start > 0) {
+        // Layers below this range keep their older generation, which is
+        // exactly what belowLayerVersion() for layers inside the range
+        // must see (they were composed in an earlier compose; the entry
+        // source-key sample in each effect's process() catches the rest).
+    }
+    const int savedPaintingLayer = paintingLayerStorage();
+    const quint64 savedPaintingBelow = paintingBelowVersionStorage();
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     if (clipRect.isValid()) {
@@ -253,8 +302,33 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
             !toolItem->boundingRect().intersects(clipRect)) {
             continue;
         }
+        m_paintingLayer = index;
+        m_paintingBelowVersion = belowLayerVersion(index);
+        paintingLayerStorage() = index;
+        paintingBelowVersionStorage() = m_paintingBelowVersion;
         toolItem->process(painter, pixmap);
     }
+    paintingLayerStorage() = savedPaintingLayer;
+    paintingBelowVersionStorage() = savedPaintingBelow;
+}
+
+quint64 CaptureToolObjects::belowLayerVersion(int layer) const
+{
+    quint64 version = 0;
+    const int upto = qMin(layer, m_layerGenerations.size());
+    for (int i = 0; i < upto; ++i) {
+        version = qMax(version, m_layerGenerations.at(i));
+    }
+    // Outside any composeRange() stamp the global generation is the sound
+    // answer (it only ever advances), and inside one m_layerGenerations has
+    // been stamped for exactly this compose.
+    return version != 0 ? version : composeGenerationStorage();
+}
+
+quint64 CaptureToolObjects::currentBelowVersion()
+{
+    const quint64 version = paintingBelowVersionStorage();
+    return version != 0 ? version : composeGenerationStorage();
 }
 
 CaptureToolObjects& CaptureToolObjects::operator=(
