@@ -181,23 +181,82 @@ bool saveCaptureAtomically(const QPixmap& capture,
         return true;
     }
 
-    // Auto-save path (B3): hold the exclusive-create handle open across
-    // the encode and stream straight into it, so claim+write is one
-    // atomic step - a probe-and-delete claim let two same-second racers
-    // both win and the second commit overwrote the first. Encoding to a
-    // RAM buffer first (the previous shape) kept the partial-file risk
-    // small but held the whole encoded capture in memory on top of the
-    // pixmap; a failed stream removes the claimed file instead, which
-    // keeps only complete captures and avoids the full-size buffer. On
-    // EEXIST, renumber and retry.
+    // Auto-save path (B3 + R2): encode into a temp file in the same
+    // directory, then publish it under a claimed final name. Streaming
+    // straight into the exclusively-created final file meant a crash,
+    // power loss, or network-share stall mid-encode left a truncated
+    // PNG at the final name (and watchers could read the partial file).
+    // The temp file keeps the no-RAM-buffer property (the encode streams
+    // to disk) while never exposing a partial capture at the final name.
+    //
+    // Publishing is an exclusive create at the final name (atomic, never
+    // overwrites an existing capture): the claimed handle stays OPEN
+    // across the copy, so the name cannot be taken by a racer in between,
+    // and the copy streams the already-encoded bytes in. A collision
+    // surfaces as an exclusive-create OpenError, which renumbers and
+    // retries. (Hard-link publishing was tried first: QFile::link on
+    // Windows fails on an open source and silently replaces an existing
+    // target on some Qt versions, breaking the no-overwrite guarantee;
+    // a remove-then-rename placeholder dance had a window where two
+    // racers could both publish the same name. The held-open claim has
+    // no such window.)
+    const QFileInfo targetInfo(filePath);
+    const QString dirPath = targetInfo.absolutePath().isEmpty()
+                              ? QStringLiteral(".")
+                              : targetInfo.absolutePath();
+    QString tempPath;
+    {
+        // Create the temp file and KEEP it open across the encode:
+        // encode into this open handle, flush, then close before linking.
+        // (An earlier revision closed the block-scope QTemporaryFile
+        // before encoding and reopened by path, which published an
+        // empty capture.)
+        QTemporaryFile temp(dirPath + QStringLiteral("/.slickshot-XXXXXX.tmp"));
+        temp.setAutoRemove(false);
+        if (!temp.open()) {
+            errorString = temp.errorString();
+            return false;
+        }
+        tempPath = temp.fileName();
+        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
+                               ? capture.save(&temp, format, jpegQuality)
+                               : capture.save(&temp, format);
+        const bool flushed = encoded && temp.flush();
+        const QFileDevice::FileError encodeError = temp.error();
+        temp.close();
+        if (!flushed || encodeError != QFileDevice::NoError) {
+            if (encodeError != QFileDevice::NoError) {
+                errorString = temp.errorString();
+            } else if (!encoded) {
+                errorString = QObject::tr("Failed to encode screenshot");
+            }
+            QFile::remove(tempPath);
+            return false;
+        }
+    }
+    struct TempFileGuard
+    {
+        QString path;
+        bool dismissed = false;
+        ~TempFileGuard()
+        {
+            if (!dismissed) {
+                QFile::remove(path);
+            }
+        }
+    } tempGuard{ tempPath, false };
+
     QString targetPath = filePath;
     for (int attempt = 0; attempt < 16; ++attempt) {
+        // Claim the final name atomically and HOLD the handle open across
+        // the copy: the exclusive create guarantees no other capture owns
+        // this name, and the open handle keeps it ours until the bytes
+        // are in. Copy (not rename) because the claimed file already
+        // exists under the final name.
         QFile claimed(targetPath);
         if (!claimed.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             if (claimed.error() == QFileDevice::OpenError &&
                 QFileInfo::exists(targetPath)) {
-                // Name taken (possibly by a concurrent capture that is
-                // still writing): renumber and retry.
                 targetPath = FileNameHandler().properScreenshotPath(targetPath);
                 if (targetPath.isEmpty()) {
                     errorString =
@@ -206,24 +265,46 @@ bool saveCaptureAtomically(const QPixmap& capture,
                 }
                 continue;
             }
-            // Genuine failure (missing parent, permission), not a race.
             errorString = claimed.errorString();
             return false;
         }
-        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
-                               ? capture.save(&claimed, format, jpegQuality)
-                               : capture.save(&claimed, format);
-        const bool flushed = encoded && claimed.flush();
+        QFile tempFile(tempPath);
+        if (!tempFile.open(QIODevice::ReadOnly)) {
+            errorString = tempFile.errorString();
+            claimed.close();
+            QFile::remove(targetPath);
+            return false;
+        }
+        bool copied = true;
+        char buffer[64 * 1024];
+        while (true) {
+            const qint64 read = tempFile.read(buffer, sizeof(buffer));
+            if (read < 0) {
+                copied = false;
+                break;
+            }
+            if (read == 0) {
+                break;
+            }
+            if (claimed.write(buffer, read) != read) {
+                copied = false;
+                break;
+            }
+        }
+        const bool flushed = copied && claimed.flush();
+        const QFileDevice::FileError copyError = claimed.error();
+        tempFile.close();
         claimed.close();
-        if (!flushed || claimed.error() != QFileDevice::NoError) {
-            if (claimed.error() != QFileDevice::NoError) {
+        if (!flushed || copyError != QFileDevice::NoError) {
+            if (copyError != QFileDevice::NoError) {
                 errorString = claimed.errorString();
-            } else if (!encoded) {
+            } else {
                 errorString = QObject::tr("Failed to encode screenshot");
             }
             QFile::remove(targetPath);
             return false;
         }
+        tempGuard.dismissed = QFile::remove(tempPath);
         if (resolvedPath != nullptr) {
             *resolvedPath = targetPath;
         }

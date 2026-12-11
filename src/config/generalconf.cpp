@@ -289,6 +289,20 @@ void GeneralConf::importConfiguration()
         return;
     }
 
+    // Audit R3: parseability alone is not enough -- a syntactically valid
+    // file with semantically bad values (bad colors, out-of-range ints,
+    // unknown keys) would become the live config and brick the next
+    // capture behind the modal resolver. Validate the candidate with the
+    // same checks the live config runs before committing it.
+    if (!ConfigHandler::isValidConfigFile(fileName)) {
+        QMessageBox::about(
+          this,
+          tr("Error"),
+          tr("Selected configuration contains invalid settings and "
+             "was not imported."));
+        return;
+    }
+
     QSaveFile config(configPath);
     if (!config.open(QFile::WriteOnly) || config.write(raw) != raw.size() ||
         !config.commit()) {

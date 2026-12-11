@@ -61,19 +61,28 @@ public:
     // only their own region from the pixmap, and the pixelate fringe is
     // inside its bounds), so a dirty-rect recompose can restrict itself
     // to the affected area instead of recomposing every tool.
+    // bumpGeneration: whether this compose starts from a fresh source
+    // (true, the default) or repaints layers over an unchanged base
+    // (false, the per-drag-frame range compose -- audit P1).
     void composeRange(QPixmap& pixmap,
                       int first,
                       int end,
-                      const QRect& clipRect = QRect()) const;
-    // Monotonically increasing compose generation, bumped by every
-    // composeRange() call. Effect tools (pixelate/invert) key their
-    // cached effect on it: cacheKey() of the target pixmap does NOT
-    // advance while a QPainter is still active on it, so a below-effect
-    // tool repainted earlier in the same compose is invisible to a
-    // cacheKey sampled mid-compose and the effect could draw stale
-    // pixels for one compose (e.g. an immediate copy/export after
-    // editing under a secure-pixelate region). A fresh generation per
-    // compose guarantees the next compose recomputes.
+                      const QRect& clipRect = QRect(),
+                      bool bumpGeneration = true) const;
+    // Monotonically increasing compose generation, bumped by a fresh-source
+    // composeRange() (a full or clipped recompose over a newly seeded
+    // source). Effect tools (pixelate/invert) key their cached effect on
+    // it: cacheKey() of the target pixmap does NOT advance while a QPainter
+    // is still active on it, so a below-effect tool repainted earlier in
+    // the same compose is invisible to a cacheKey sampled mid-compose and
+    // the effect could draw stale pixels for one compose (e.g. an
+    // immediate copy/export after editing under a secure-pixelate region).
+    //
+    // A range compose that repaints layers over a drag base does NOT bump:
+    // during a drag the layers below the effect never change (the base is
+    // composed once per drag), so the effect pixels are identical and the
+    // cached effect stays valid -- bumping per mouse-move forced a full
+    // pixelate/invert recompute on every drag frame (audit P1).
     static quint64 composeGeneration();
     QPointer<CaptureTool> at(int index);
     CaptureToolObjects& operator=(const CaptureToolObjects& other);

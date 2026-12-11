@@ -3,6 +3,7 @@
 #include <QString>
 
 class QJsonObject;
+class QUrl;
 
 // The parts of the latest GitHub release that the update flow needs.
 struct AppUpdateInfo
@@ -29,6 +30,12 @@ bool isTrustedAssetUrl(const QString& url);
 
 // True only for an HTTPS release page URL belonging to SlickShot on GitHub.
 bool isTrustedReleasePageUrl(const QString& url);
+
+// Audit R7: shared trust policy for update redirect targets (the daemon's
+// inline copy was looser -- no trailing-slash boundary on the release
+// path). True for API/release-page redirects under SlickShot's releases
+// path on the expected hosts.
+bool isTrustedRedirectUrl(const QUrl& url);
 
 // True when appPath is inside installRoot and the release has both the
 // installer and its checksum.

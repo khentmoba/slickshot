@@ -13,12 +13,15 @@ TextTool::TextTool(QObject* parent)
   : CaptureTool(parent)
   , m_size(1)
 {
-    QString fontFamily = ConfigHandler().fontFamily();
+    // Audit P7: read each setting once -- the old code read fontFamily
+    // twice (two temporary ConfigHandler/QSettings constructions).
+    ConfigHandler config;
+    const QString fontFamily = config.fontFamily();
     if (!fontFamily.isEmpty()) {
-        m_font.setFamily(ConfigHandler().fontFamily());
+        m_font.setFamily(fontFamily);
     }
     m_alignment = Qt::AlignLeft;
-    m_shadow = ConfigHandler().drawTextShadow();
+    m_shadow = config.drawTextShadow();
 }
 
 TextTool::~TextTool()

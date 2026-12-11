@@ -49,11 +49,16 @@ private:
 #else
     DesktopFileParser m_parser;
 #endif
+    // Audit P2: Start Menu scan result. Populated on a worker thread and
+    // delivered by signal; search/list contents arrive after the window
+    // is already shown instead of freezing the capture UI.
+    QMap<QString, QVector<DesktopAppData>> m_appsMap;
     QPixmap m_pixmap;
     QTemporaryFile* m_tempFile = nullptr;
     bool m_keepOpen;
-    QMap<QString, QVector<DesktopAppData>> m_appsMap;
-    QCheckBox* m_keepOpenCheckbox;
+    // Audit P2: nullptr until the constructor creates it; the scan-finished
+    // handler checks before touching it.
+    QCheckBox* m_keepOpenCheckbox = nullptr;
     QCheckBox* m_terminalCheckbox;
     QVBoxLayout* m_layout;
     QLineEdit* m_lineEdit;

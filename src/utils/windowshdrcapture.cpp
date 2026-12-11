@@ -859,7 +859,16 @@ void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
 
     ensureCleanupRegistered();
     {
-        std::lock_guard<std::mutex> lock(g_captureMutex);
+        // Audit P8: try_lock, never block. The warm-up holds this mutex
+        // across captureOutput() (up to 500 ms per attempt plus a retry);
+        // a real capture hitting the same mutex on the hotkey path would
+        // stall for exactly the first-capture latency the warm-up exists
+        // to remove. If busy, skip this monitor -- the real capture path
+        // will warm it when it gets there.
+        std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
         pruneRemovedOutputs();
         CaptureCache& cache = g_captureCaches[monitor];
         DXGI_OUTPUT_DESC1 outputDesc{};

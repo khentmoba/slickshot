@@ -96,35 +96,67 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
 
     m_keepOpen = ConfigHandler().keepOpenAppLauncher();
 
-    // Scan once per process (see CachedAppMap); repeat launches reuse it.
-    if (!cachedAppMap().valid) {
-#if defined(Q_OS_WIN)
-        {
-            const QStringList locations = QStandardPaths::standardLocations(
-              QStandardPaths::ApplicationsLocation);
-            for (const QString& location : locations) {
-                m_parser.processDirectory(QDir(location));
-            }
-        }
+    // Audit P2 (+ upstream scan-once cache): scan the Start Menu /
+    // applications directories OFF the UI thread. The constructor used
+    // to recursively walk every location and extract a shell icon per
+    // .lnk synchronously, freezing the capture UI for seconds on click.
+    // Show the (empty) window first, scan on a worker, and populate the
+    // list when the scan lands; the tab widget exists from the start so
+    // search/list code can run against an empty map safely meanwhile.
+    // Upstream also caches the parsed map per process (CachedAppMap):
+    // repeat opens reuse it and skip the scan entirely.
+    m_tabWidget = new QTabWidget;
+    const int tabIconSize = GlobalValues::buttonBaseSize();
+    m_tabWidget->setIconSize(QSize(tabIconSize, tabIconSize));
+    initListWidget();
 
-        QString dir(m_parser.getAllUsersStartMenuPath());
-        if (!dir.isEmpty()) {
-            QDir allUserAppsFolder(dir);
-            m_parser.processDirectory(allUserAppsFolder);
+#if defined(Q_OS_WIN)
+    if (cachedAppMap().valid) {
+        m_appsMap = cachedAppMap().map;
+        initAppMap();
+        while (m_tabWidget->count() > 0) {
+            QWidget* w = m_tabWidget->widget(0);
+            m_tabWidget->removeTab(0);
+            delete w;
         }
+        initListWidget();
+    } else {
+        connect(&m_parser,
+                &WinLnkFileParser::scanFinished,
+                this,
+                [this](const QVector<slickshot::openwith::ScannedApp>&) {
+                    initAppMap();
+                    cachedAppMap().map = m_appsMap;
+                    cachedAppMap().valid = true;
+                    // Rebuild tabs if the populated map changes them (empty on
+                    // first scan); simplest correct behaviour: clear and
+                    // re-init.
+                    while (m_tabWidget->count() > 0) {
+                        QWidget* w = m_tabWidget->widget(0);
+                        m_tabWidget->removeTab(0);
+                        delete w;
+                    }
+                    initListWidget();
+                    if (m_lineEdit != nullptr) {
+                        searchChanged(m_lineEdit->text());
+                    }
+                });
+        m_parser.startScanAsync();
+    }
 #else
+    // Non-Windows: keep the synchronous desktop-file scan (cheap text
+    // parsing, no shell icon extraction).
+    {
         QStringList appsLocations = QStandardPaths::standardLocations(
           QStandardPaths::ApplicationsLocation);
-
         for (const auto& appsLocation : appsLocations) {
             QDir appsDir(appsLocation);
             m_parser.processDirectory(QDir(appsDir));
         }
-#endif
     }
-
     initAppMap();
     initListWidget();
+#endif
 
 #if !defined(Q_OS_WIN)
     // The terminal candidates are Unix terminal names resolved through PATH;
@@ -350,10 +382,6 @@ void AppLauncherWidget::searchChanged(const QString& text)
 
 void AppLauncherWidget::initListWidget()
 {
-    m_tabWidget = new QTabWidget;
-    const int size = GlobalValues::buttonBaseSize();
-    m_tabWidget->setIconSize(QSize(size, size));
-
     for (auto const& i : catIconNames.toStdMap()) {
         const QString& cat = i.first;
         const QString& iconName = i.second;
@@ -471,9 +499,14 @@ void AppLauncherWidget::keyPressEvent(QKeyEvent* keyEvent)
     if (keyEvent->key() == Qt::Key_Escape) {
         close();
     } else if (keyEvent->key() == Qt::Key_Return) {
-        auto* widget = (QListWidget*)m_tabWidget->currentWidget();
+        // Audit D2: currentWidget() is null before the async scan lands
+        // (no tabs yet) -- guard instead of dereferencing it.
+        auto* widget = qobject_cast<QListWidget*>(m_tabWidget->currentWidget());
         if (m_filterList->isVisible())
             widget = m_filterList;
+        if (widget == nullptr) {
+            return;
+        }
         auto* item = widget->currentItem();
         if (item == nullptr) {
             item = widget->item(0);

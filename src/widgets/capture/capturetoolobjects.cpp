@@ -306,7 +306,8 @@ quint64 CaptureToolObjects::composeGeneration()
 void CaptureToolObjects::composeRange(QPixmap& pixmap,
                                       int first,
                                       int end,
-                                      const QRect& clipRect) const
+                                      const QRect& clipRect,
+                                      bool bumpGeneration) const
 {
     const int last = qMin(end, size());
     const int start = qMax(first, 0);
@@ -316,15 +317,23 @@ void CaptureToolObjects::composeRange(QPixmap& pixmap,
     // New compose generation: effect tools key their cache on this so a
     // below-effect edit earlier in the same compose is never missed
     // (cacheKey does not advance while the sole painter is alive).
-    ++composeGenerationStorage();
-    // D1: do NOT stamp per-layer versions here. The version a paint reads is
-    // the content version accumulated before this compose began; stamping
-    // the fresh generation into [start, last) first made
-    // belowLayerVersion(effect) always read that fresh value, so every
-    // compose recomputed every effect (correct pixels, inert optimization).
-    // Versions advance only on content change (append/insert/move/removeAt/
-    // clear/assign/touchLayer), so an above-layer-only edit leaves the
-    // below-version of an effect unchanged and its cache engages.
+    // Audit P1/D3: a range compose over an unchanged drag base passes
+    // bumpGeneration=false -- its below-effect layers are identical to
+    // the frame the effect was computed against, so the cached effect
+    // stays valid instead of recomputing per mouse-move. The fresh-base
+    // frame of a drag (or a pre-drag size/color edit) passes true.
+    // Audit D1 (upstream): do NOT stamp per-layer versions here. The
+    // version a paint reads is the content version accumulated before
+    // this compose began; stamping the fresh generation into
+    // [start, last) first made belowLayerVersion(effect) always read
+    // that fresh value, so every compose recomputed every effect
+    // (correct pixels, inert optimization). Versions advance only on
+    // content change (append/insert/move/removeAt/clear/assign/
+    // touchLayer), so an above-layer-only edit leaves the below-version
+    // of an effect unchanged and its cache engages.
+    if (bumpGeneration) {
+        ++composeGenerationStorage();
+    }
     const int savedPaintingLayer = paintingLayerStorage();
     const quint64 savedPaintingBelow = paintingBelowVersionStorage();
     QPainter painter(&pixmap);

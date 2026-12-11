@@ -38,5 +38,7 @@ private:
     static bool s_prntScrConsumed;
     static bool s_replaceSnippingTool;
     static bool s_intlBackslashCapture;
+    // Audit R1: QTimer member so the watchdog lives as long as the filter.
+    QTimer* m_hookWatchdog = nullptr;
 #endif
 };
