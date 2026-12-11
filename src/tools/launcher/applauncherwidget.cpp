@@ -213,7 +213,7 @@ void AppLauncherWidget::launch(const QModelIndex& index)
     bool replaced = false;
     QStringList expandedArgs;
     expandedArgs.reserve(prog_args.size() + 1);
-    for (QString arg : prog_args) {
+    for (const QString& arg : prog_args) {
         if (arg == QLatin1String("%i") || arg == QLatin1String("%c") ||
             arg == QLatin1String("%k")) {
             continue;
