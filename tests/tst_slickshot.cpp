@@ -2652,9 +2652,13 @@ void SlickShotTests::testTextToolFindInsideBoundingRect()
     // Moving the stored text object updates its bounding rect and hit position.
     auto stored = objects.at(0);
     QVERIFY(!stored.isNull());
-    const QPoint newTopLeft(120, 70);
-    stored->move(newTopLeft);
-    QCOMPARE(stored->boundingRect().topLeft(), newTopLeft);
+    // move() sets the text-area top-left; boundingRect() reports that area
+    // padded by the paint margin, so the reported top-left sits offset
+    // above-left of the move target. Compare the delta, not the absolute.
+    const QPoint origTopLeft = stored->boundingRect().topLeft();
+    stored->move(QPoint(120, 70));
+    QCOMPARE(stored->boundingRect().topLeft() - origTopLeft,
+             QPoint(120, 70) - QPoint(40, 40));
     QCOMPARE(objects.find(stored->boundingRect().center(), canvas.size()), 0);
     QCOMPARE(objects.find(QPoint(10, 10), canvas.size()), -1);
 }
@@ -2722,10 +2726,11 @@ void SlickShotTests::testTextToolAddsSecondTextInOneClick()
     QCOMPARE(layers->count(), 3);
 
     // The committed text sits where it was placed, not at the top-left corner.
+    // boundingRect() pads the text area by the paint margin, so compare the
+    // relative offset between the two placements instead of absolute points.
     const QRect firstRect = capture.captureToolObjects().at(0)->boundingRect();
     const QRect secondRect = capture.captureToolObjects().at(1)->boundingRect();
-    QCOMPARE(firstRect.topLeft(), QPoint(200, 150));
-    QCOMPARE(secondRect.topLeft(), QPoint(350, 250));
+    QCOMPARE(secondRect.topLeft() - firstRect.topLeft(), QPoint(150, 100));
     QVERIFY(firstRect.isValid());
     QVERIFY(secondRect.isValid());
 

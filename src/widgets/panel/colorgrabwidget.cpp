@@ -31,7 +31,11 @@ ColorGrabWidget::ColorGrabWidget(QPixmap* p, QWidget* parent)
     if (p == nullptr) {
         throw std::logic_error("Pixmap must not be null");
     }
-    m_pixmap = *p;
+    // Keep a live pointer (not a copy) like the magnifier: the screenshot
+    // is recomposed while annotating, and a by-value copy would sample
+    // colors from the pre-change plate.
+    m_pixmapPtr = p;
+    m_pixmapKey = p->cacheKey();
     setAttribute(Qt::WA_DeleteOnClose);
     // We don't need this widget to receive mouse events because we use
     // eventFilter on other objects that do
@@ -201,7 +205,10 @@ QPoint ColorGrabWidget::physicalPixelAt(const QPoint& globalPos) const
     // QPixmap::copy() takes device pixels; clamp to the screenshot's physical
     // extent so edge cursors cannot sample outside the captured image.
     // QPixmap::size() is already in device pixels.
-    const QSize physicalSize = m_pixmap.size();
+    if (m_pixmapPtr == nullptr) {
+        return point;
+    }
+    const QSize physicalSize = m_pixmapPtr->size();
     if (!physicalSize.isEmpty()) {
         point.setX(qBound(0, point.x(), physicalSize.width() - 1));
         point.setY(qBound(0, point.y(), physicalSize.height() - 1));
@@ -211,19 +218,30 @@ QPoint ColorGrabWidget::physicalPixelAt(const QPoint& globalPos) const
 
 const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
 {
+    // The screenshot is live (annotations are recomposited into it). If its
+    // cache key changed since we sampled, the cached window is stale.
+    if (m_pixmapPtr == nullptr) {
+        return m_cachedImage;
+    }
+    const qint64 key = m_pixmapPtr->cacheKey();
+    if (key != m_pixmapKey) {
+        m_pixmapKey = key;
+        m_cachedImage = QImage();
+        m_cachedImageOffset = QPoint();
+    }
     // Convert only a window around the cursor, not the whole desktop: the
-    // old code called m_pixmap.toImage() on the first mouse move, a full
-    // GPU->CPU conversion of a multi-4K/DPR-2 desktop on the UI thread.
-    // The magnifier already solved this with a windowed copy; mirror it.
+    // old code called toImage() on the first mouse move, a full GPU->CPU
+    // conversion of a multi-4K/DPR-2 desktop on the UI thread. The
+    // magnifier already solved this with a windowed copy; mirror it.
     const QRect window = QRect(physicalCenter, QSize(1, 1))
                            .adjusted(-256, -256, 256, 256)
-                           .intersected(m_pixmap.rect());
+                           .intersected(m_pixmapPtr->rect());
     // Audit D5: recenter only when the requested window leaves the cached
     // one (like the magnifier). The old offset-equality clause forced a
     // fresh copy on EVERY mouse move, defeating the cache.
     if (m_cachedImage.isNull() ||
         !QRect(m_cachedImageOffset, m_cachedImage.size()).contains(window)) {
-        m_cachedImage = m_pixmap.copy(window).toImage();
+        m_cachedImage = m_pixmapPtr->copy(window).toImage();
         if (m_cachedImage.format() != QImage::Format_ARGB32 &&
             m_cachedImage.format() != QImage::Format_RGB32 &&
             m_cachedImage.format() != QImage::Format_ARGB32_Premultiplied) {

@@ -2001,6 +2001,9 @@ void CaptureWidget::removeToolObject(int index)
                     continue;
                 }
                 auto circleTool = m_captureToolObjects.at(cnt);
+                if (circleTool.isNull()) {
+                    continue;
+                }
                 if (circleTool->count() >= removedCircleCount) {
                     circleTool->setCount(circleTool->count() - 1);
                 }

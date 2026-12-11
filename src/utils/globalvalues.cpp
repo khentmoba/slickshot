@@ -11,7 +11,17 @@
 
 int GlobalValues::buttonBaseSize()
 {
-    return QFontMetrics(qApp->font()).lineSpacing() * 2.2;
+    // Called from paint paths (launcher delegate, notifier box) where
+    // rebuilding QFontMetrics on every call is wasted work; the app font
+    // rarely changes, so cache the size and recompute only when it does.
+    static int cachedSize = 0;
+    static QFont cachedFont;
+    const QFont& current = qApp->font();
+    if (cachedSize == 0 || cachedFont != current) {
+        cachedFont = current;
+        cachedSize = QFontMetrics(current).lineSpacing() * 2.2;
+    }
+    return cachedSize;
 }
 
 QString GlobalValues::versionNumberString(const QString& version)
