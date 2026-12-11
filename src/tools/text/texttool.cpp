@@ -200,8 +200,7 @@ void TextTool::process(QPainter& painter, const QPixmap& pixmap)
     QFont orig_font = painter.font();
     QPen orig_pen = painter.pen();
     // Audit: measure once per text/font change (refreshTextArea), not on
-    // every paint/recompose; process() only reads the cached size.
-    const QSize fontsize = m_textArea.size();
+    // every paint/recompose; process() reads the cached m_textArea size.
     // draw text
     if (!editMode()) {
         painter.setFont(m_font);
