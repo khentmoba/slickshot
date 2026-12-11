@@ -3773,8 +3773,7 @@ void SlickShotTests::testAbstractLoggerMoveTransfersStreams()
     // named construction) and log into the owned string.
     QString sink;
     {
-        AbstractLogger logger(
-          AbstractLogger(AbstractLogger::info(AbstractLogger::String)));
+        AbstractLogger logger(AbstractLogger::info(AbstractLogger::String));
         logger.addOutputString(sink);
         AbstractLogger moved(std::move(logger));
         moved.enableMessageHeader(false) << QStringLiteral("hello");
@@ -3784,15 +3783,20 @@ void SlickShotTests::testAbstractLoggerMoveTransfersStreams()
 
 void SlickShotTests::testGlobalShortcutSyncHotkeysRuns()
 {
+#if defined(Q_OS_WIN)
     // Audit F5: RegisterHotKey/SetWindowsHookEx failures were silent.
     // syncHotkeys() is what installs them; it must run without crashing
     // in both force states. It is a private C++ method (not a slot), so
     // QMetaObject cannot invoke it -- construct the filter (the
     // constructor calls syncHotkeys()) and verify it lives. Registration
     // success itself depends on other apps owning the hotkeys and is not
-    // asserted.
+    // asserted. (The .cpp is WIN32-only in CMake, so this cannot link
+    // elsewhere.)
     GlobalShortcutFilter filter;
     QVERIFY(&filter != nullptr);
+#else
+    QSKIP("GlobalShortcutFilter is Windows-only");
+#endif
 }
 
 void SlickShotTests::testSaveToFilesystemOverwriteExistingFile()
