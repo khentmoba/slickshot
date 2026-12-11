@@ -486,10 +486,10 @@ CaptureAttempt captureOutput(CaptureCache& cache,
     captured.rowBytes = static_cast<size_t>(width) * 4 * sizeof(quint16);
     captured.fp16.resize(captured.rowBytes * static_cast<size_t>(height));
     for (UINT y = 0; y < height; ++y) {
-        const uchar* srcRow =
-          reinterpret_cast<const uchar*>(mapped.pData) +
-          static_cast<size_t>(y) * mapped.RowPitch;
-        std::memcpy(captured.fp16.data() + static_cast<size_t>(y) * captured.rowBytes,
+        const uchar* srcRow = reinterpret_cast<const uchar*>(mapped.pData) +
+                              static_cast<size_t>(y) * mapped.RowPitch;
+        std::memcpy(captured.fp16.data() +
+                      static_cast<size_t>(y) * captured.rowBytes,
                     srcRow,
                     captured.rowBytes);
     }
@@ -571,7 +571,8 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     CaptureAttempt attempt;
     {
         std::lock_guard<std::mutex> lock(g_captureMutex);
-        // Drop unplugged outputs so an old HMONITOR cannot retain GPU resources.
+        // Drop unplugged outputs so an old HMONITOR cannot retain GPU
+        // resources.
         pruneRemovedOutputs();
         CaptureCache& cache = g_captureCaches[monitor];
         DXGI_OUTPUT_DESC1 outputDesc{};
@@ -593,15 +594,17 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
             bool ready;
             if (attempt.hr == DXGI_ERROR_WAIT_TIMEOUT) {
                 // A still desktop has no new frame on a persistent duplication.
-                // Restart just the duplication in that case, retaining the device.
+                // Restart just the duplication in that case, retaining the
+                // device.
                 cache.duplication.Reset();
                 ready = duplicateOutput(cache);
             } else {
                 // Access lost, device removed and similar: rebuild everything
                 cache = CaptureCache{};
-                ready = prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
-                        isCapturableHdrOutput(outputDesc) &&
-                        createDeviceAndDuplication(cache);
+                ready =
+                  prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
+                  isCapturableHdrOutput(outputDesc) &&
+                  createDeviceAndDuplication(cache);
             }
             if (!ready) {
                 cache = CaptureCache{};
@@ -618,12 +621,12 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
 
     // Lock released: convert the copied FP16 frame without serialising
     // concurrent grabs behind g_captureMutex.
-    const QImage image = convertScRgbToSdrWithLut(
-      attempt.frame.fp16.data(),
-      static_cast<qsizetype>(attempt.frame.rowBytes),
-      attempt.frame.width,
-      attempt.frame.height,
-      attempt.frame.lut);
+    const QImage image =
+      convertScRgbToSdrWithLut(attempt.frame.fp16.data(),
+                               static_cast<qsizetype>(attempt.frame.rowBytes),
+                               attempt.frame.width,
+                               attempt.frame.height,
+                               attempt.frame.lut);
     if (image.isNull()) {
         return {};
     }

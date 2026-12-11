@@ -115,8 +115,10 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
     m_xywhTimer.setSingleShot(true);
     m_persistTimer.setSingleShot(true);
     m_persistTimer.setInterval(400);
-    connect(
-      &m_persistTimer, &QTimer::timeout, this, &CaptureWidget::flushPersistToolSettings);
+    connect(&m_persistTimer,
+            &QTimer::timeout,
+            this,
+            &CaptureWidget::flushPersistToolSettings);
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_QuitOnClose, false);
     setFocusPolicy(Qt::StrongFocus);

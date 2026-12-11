@@ -143,8 +143,7 @@ QRect regionInDesktopPixmap(const QRect& region, const QPixmap& pixmap)
     // back, or a secondary monitor left of the primary crops outside the
     // pixmap. The caller copies directly from the returned rect.
     return GeometryUtils::logicalToPixmap(
-      local,
-      GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical));
+      local, GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical));
 #endif
 }
 

@@ -267,8 +267,11 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
     // every denominator so dragging exactly onto the opposite edge does not
     // produce inf -> (int) casts (UB). A zero denominator falls through to
     // the plain assignment.
-    const bool aspectUsable = m_aspectRatio > 0.0f && std::isfinite(m_aspectRatio);
-    auto aspectLocked = [&](bool ok) { return preserveAspect && aspectUsable && ok; };
+    const bool aspectUsable =
+      m_aspectRatio > 0.0f && std::isfinite(m_aspectRatio);
+    auto aspectLocked = [&](bool ok) {
+        return preserveAspect && aspectUsable && ok;
+    };
 
     switch (mouseSide) {
         case TOPLEFT_SIDE:

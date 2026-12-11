@@ -328,7 +328,8 @@ bool saveToClipboard(const QPixmap& capture)
     // (null pixmap, which exportCapture could pass) is guarded here, while
     // a real clipboard rejection is at least visible in the log.
     if (capture.isNull()) {
-        AbstractLogger::error() << QObject::tr("Error while saving to clipboard");
+        AbstractLogger::error()
+          << QObject::tr("Error while saving to clipboard");
         return false;
     }
     QApplication::clipboard()->setPixmap(capture);

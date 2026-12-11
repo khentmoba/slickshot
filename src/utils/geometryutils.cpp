@@ -16,8 +16,7 @@ QRect logicalToPixmap(const QRect& rect, qreal dpr)
     // Round origin and size independently (not floor+ceil): floor/ceil grows
     // fractional-DPR rects by up to a pixel per axis. Matches
     // logicalToPhysicalDesktop() and the macOS compositor.
-    const QPoint topLeft(qRound(rect.left() * dpr),
-                         qRound(rect.top() * dpr));
+    const QPoint topLeft(qRound(rect.left() * dpr), qRound(rect.top() * dpr));
     const QSize size(qRound(rect.width() * dpr), qRound(rect.height() * dpr));
     return QRect(topLeft, size);
 }

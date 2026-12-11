@@ -590,8 +590,8 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
         QPixmap cropped = cropToMonitor(fullScreenshot, i);
         // Throwaway thumbnails shown during activation: fast scaling keeps
         // the hotkey path snappy (tens of ms per 4K monitor otherwise).
-        QPixmap thumbnail = cropped.scaled(
-          400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
+        QPixmap thumbnail =
+          cropped.scaled(400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
         thumbnail.setDevicePixelRatio(1.0);
 
         MonitorPreview* preview =

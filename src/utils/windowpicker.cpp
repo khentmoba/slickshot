@@ -247,10 +247,9 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
             // scaling absolute logical coordinates (which double-counts
             // the physical virtual-desktop offset on negative-origin
             // monitors).
-            const HMONITOR nearest =
-              MonitorFromPoint({ qRound(globalPos.x() * dpr),
-                                 qRound(globalPos.y() * dpr) },
-                               MONITOR_DEFAULTTONEAREST);
+            const HMONITOR nearest = MonitorFromPoint(
+              { qRound(globalPos.x() * dpr), qRound(globalPos.y() * dpr) },
+              MONITOR_DEFAULTTONEAREST);
             MONITORINFOEXW mi{};
             mi.cbSize = sizeof(mi);
             if (nearest && GetMonitorInfoW(nearest, &mi)) {
@@ -309,7 +308,8 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
     // physical (virtual-desktop) coordinates. Convert to logical globals
     // relative to that monitor's physical origin — adding the screen's
     // logical origin on top would double-count it (e.g. −1920 + −1920).
-    const HMONITOR fallbackMon = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR fallbackMon =
+      MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXW fallbackInfo{};
     fallbackInfo.cbSize = sizeof(fallbackInfo);
     const RECT fallbackRc =
