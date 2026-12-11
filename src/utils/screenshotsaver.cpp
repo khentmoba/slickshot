@@ -182,26 +182,14 @@ bool saveCaptureAtomically(const QPixmap& capture,
     }
 
     // Auto-save path (B3): hold the exclusive-create handle open across
-    // the encode and write through it, so claim+write is one atomic
-    // step - a probe-and-delete claim let two same-second racers both
-    // win and the second commit overwrote the first. Encoding to memory
-    // first keeps the file's open window (and any partial-file risk on
-    // crash) as small as a single write. On EEXIST, renumber and retry.
-    QByteArray encodedBytes;
-    {
-        QBuffer buffer(&encodedBytes);
-        if (!buffer.open(QIODevice::WriteOnly) ||
-            !(fmt == "jpg" || fmt == "jpeg"
-                ? capture.save(&buffer, format, jpegQuality)
-                : capture.save(&buffer, format))) {
-            const QString deviceError = buffer.errorString();
-            errorString = deviceError.isEmpty()
-                            ? QObject::tr("Failed to encode screenshot")
-                            : deviceError;
-            return false;
-        }
-    }
-
+    // the encode and stream straight into it, so claim+write is one
+    // atomic step - a probe-and-delete claim let two same-second racers
+    // both win and the second commit overwrote the first. Encoding to a
+    // RAM buffer first (the previous shape) kept the partial-file risk
+    // small but held the whole encoded capture in memory on top of the
+    // pixmap; a failed stream removes the claimed file instead, which
+    // keeps only complete captures and avoids the full-size buffer. On
+    // EEXIST, renumber and retry.
     QString targetPath = filePath;
     for (int attempt = 0; attempt < 16; ++attempt) {
         QFile claimed(targetPath);
@@ -222,11 +210,17 @@ bool saveCaptureAtomically(const QPixmap& capture,
             errorString = claimed.errorString();
             return false;
         }
-        const qint64 written = claimed.write(encodedBytes);
-        const bool flushed = written == encodedBytes.size() && claimed.flush();
+        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
+                               ? capture.save(&claimed, format, jpegQuality)
+                               : capture.save(&claimed, format);
+        const bool flushed = encoded && claimed.flush();
         claimed.close();
         if (!flushed || claimed.error() != QFileDevice::NoError) {
-            errorString = claimed.errorString();
+            if (claimed.error() != QFileDevice::NoError) {
+                errorString = claimed.errorString();
+            } else if (!encoded) {
+                errorString = QObject::tr("Failed to encode screenshot");
+            }
             QFile::remove(targetPath);
             return false;
         }
@@ -397,14 +391,15 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     return true;
 }
 
-// If data is saved to the clipboard before the notification is sent via
-// dbus, the application freezes.
-bool saveToClipboard(const QPixmap& capture)
+bool writeCaptureToClipboard(const QPixmap& capture)
 {
     // Qt exposes no failure return for setPixmap; the detectable failure
     // (null pixmap, which exportCapture could pass) is guarded here, while
     // a real clipboard rejection is at least visible in the log. Report
     // success only after the write has been attempted, never before it.
+    // Write only -- no notification, no save-after-copy file (see the
+    // header comment): the daemon receiver uses this so the sender's
+    // local side effects are not duplicated.
 #if defined(Q_OS_MACOS)
     // On macOS, setPixmap uses lazy clipboard which fails when the
     // process exits ("Cannot keep promise"). Always use serialized bytes.
@@ -432,6 +427,16 @@ bool saveToClipboard(const QPixmap& capture)
     if (!copied) {
         AbstractLogger::error()
           << QObject::tr("Error while saving to clipboard");
+        return false;
+    }
+    return true;
+}
+
+// If data is saved to the clipboard before the notification is sent via
+// dbus, the application freezes.
+bool saveToClipboard(const QPixmap& capture)
+{
+    if (!writeCaptureToClipboard(capture)) {
         return false;
     }
     // If we are able to properly save the file, save the file and copy to

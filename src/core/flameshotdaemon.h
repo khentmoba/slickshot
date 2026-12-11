@@ -79,7 +79,12 @@ private:
     void quitIfIdle();
     bool ownsClipboard() const;
     void attachPin(const QPixmap& pixmap, QRect geometry);
-    bool attachScreenshotToClipboard(const QPixmap& pixmap);
+    // remoteReceiver=true (the DBus QByteArray receiver): the sender
+    // already ran saveToClipboard()'s notification/save-after-copy tail
+    // locally, so this side writes only. false (instance path, KDSA
+    // receiver): this side owns the tail and runs full saveToClipboard().
+    bool attachScreenshotToClipboard(const QPixmap& pixmap,
+                                     bool remoteReceiver = false);
 
     void attachPin(const QByteArray& data);
     void attachScreenshotToClipboard(const QByteArray& screenshot);

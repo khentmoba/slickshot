@@ -1986,8 +1986,11 @@ void CaptureWidget::removeToolObject(int index)
         }
         // in case this tool is circle counter
         const CaptureTool::Type currentToolType = removedTool->type();
+        // Capture the dirty region NOW: removeAt() + the undo snapshot
+        // below may delete the tool, so its bounds must be read before.
+        QRect removedBounds = paddedUpdateRect(removedTool->boundingRect());
         m_captureToolObjectsBackup = m_captureToolObjects;
-        update(paddedUpdateRect(removedTool->boundingRect()));
+        update(removedBounds);
         if (currentToolType == CaptureTool::TYPE_CIRCLECOUNT) {
             int removedCircleCount = removedTool->count();
             --m_context.circleCount;
@@ -2005,13 +2008,24 @@ void CaptureWidget::removeToolObject(int index)
                     continue;
                 }
                 if (circleTool->count() >= removedCircleCount) {
+                    // Renumbering changes this counter's pixels outside
+                    // removedBounds; the dirty clip must cover it too,
+                    // or drawToolsData() seeds those pixels from the
+                    // previous composite and the old digit stays on
+                    // screen and in the export.
+                    removedBounds |=
+                      paddedUpdateRect(circleTool->boundingRect());
                     circleTool->setCount(circleTool->count() - 1);
                 }
             }
         }
         m_captureToolObjects.removeAt(index);
         pushObjectsStateToUndoStack();
-        drawToolsData();
+        // Recompose only the removed tool's padded region: drawToolsData's
+        // clean-composite gate falls back to a full recompose whenever the
+        // clip is not contained in the recorded bounds (e.g. after handles
+        // were painted), so this fast path cannot change the result.
+        drawToolsData(true, removedBounds);
         updateLayersPanel();
     }
 }
@@ -2925,10 +2939,27 @@ void CaptureWidget::childLeave()
 void CaptureWidget::setCaptureToolObjects(
   const CaptureToolObjects& captureToolObjects)
 {
-    // Used for undo/redo
+    // Used for undo/redo. Recompose only the region the swap touches:
+    // the union of the outgoing and incoming padded tool bounds,
+    // captured BEFORE the assignment replaces the working list (the
+    // incoming tools' bounds survive the copy). drawToolsData()'s
+    // clean-composite gate falls back to a full recompose whenever the
+    // clip is not contained in the recorded bounds, so passing a large
+    // or empty region is always safe.
+    QRect dirtyBounds;
+    for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
+        if (!toolItem.isNull()) {
+            dirtyBounds |= paddedUpdateRect(toolItem->boundingRect());
+        }
+    }
+    for (const auto& toolItem : captureToolObjects.captureToolObjects()) {
+        if (!toolItem.isNull()) {
+            dirtyBounds |= paddedUpdateRect(toolItem->boundingRect());
+        }
+    }
     m_captureToolObjects = captureToolObjects;
     updateLayersPanel();
-    drawToolsData();
+    drawToolsData(true, dirtyBounds);
 }
 
 QList<QPointer<CaptureTool>> CaptureWidget::captureToolObjects() const

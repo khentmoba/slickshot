@@ -24,11 +24,11 @@ std::vector<std::string> split(std::string const& s, char delimiter)
 std::vector<char> create_specifier_list()
 {
 
-    std::vector<char> allowed_specifier{ 'Y', 'H', 'a', 'A', 'b', 'B', 'c', 'C',
-                                         'd', 'D', 'e', 'F', 'g', 'G', 'h', 'H',
-                                         'I', 'j', 'm', 'M', 'n', 'p', 'r', 'R',
-                                         'S', 't', 'T', 'u', 'U', 'V', 'w', 'W',
-                                         'x', 'X', 'y', 'Y', 'z', 'Z' };
+    std::vector<char> allowed_specifier{ '%', 'Y', 'H', 'a', 'A', 'b', 'B', 'c',
+                                         'C', 'd', 'D', 'e', 'F', 'g', 'G', 'h',
+                                         'H', 'I', 'j', 'm', 'M', 'n', 'p', 'r',
+                                         'R', 'S', 't', 'T', 'u', 'U', 'V', 'w',
+                                         'W', 'x', 'X', 'y', 'Y', 'z', 'Z' };
     return allowed_specifier;
 }
 
@@ -43,6 +43,11 @@ std::string replace_all(std::string input,
     }
 
     return input;
+}
+
+bool outputContains(std::string const& haystack, std::string const& needle)
+{
+    return haystack.find(needle) != std::string::npos;
 }
 
 std::vector<char> match_specifiers(std::string const& specifier,
@@ -114,13 +119,28 @@ std::string format_time_string(std::string const& specifier)
         }
     }
 
-    // Sub into original string
+    // Sub into original string. %% must collapse to a literal % (strftime
+    // semantics) BEFORE other substitutions: '%%' contains no specifier
+    // char other than '%', and replacing '%'+specifier first could not
+    // create a '%%' sequence -- but a replacement value could (a locale's
+    // %Z/%x text containing '%'), so the placeholder must be planted
+    // first and restored last. '\x01' cannot appear in a filename pattern
+    // that survives sanitization (control chars are rejected upstream);
+    // the loop falls back to a longer sentinel if it ever did.
+    std::string sentinel = "\x01pct\x01";
+    while (outputContains(specifier, sentinel)) {
+        sentinel += '%';
+    }
+    auto output_string = replace_all(specifier, "%%", sentinel);
+
     std::string delim = "%";
-    auto output_string = specifier;
     for (auto const& row : lookup_table) {
+        if (row.first == '%') {
+            continue; // handled by the sentinel pass above
+        }
         auto to_find = delim + row.first;
         output_string = replace_all(output_string, to_find, row.second);
     }
-    return output_string;
+    return replace_all(output_string, sentinel, "%");
 }
 }

@@ -25,6 +25,7 @@ public:
     void process(QPainter& painter, const QPixmap& pixmap) override;
     void drawMove(const QPoint& p) override;
     void drawMoveWithAdjustment(const QPoint& p) override;
+    void onSizeChanged(int size) override;
 
 protected:
     void copyParams(const ArrowTool* from, ArrowTool* to);

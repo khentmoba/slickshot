@@ -401,7 +401,11 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
     const quint8* lutData = lut.table.data();
     const int threads = QThread::idealThreadCount();
     const int pixels = width * height;
-    if (threads <= 1 || pixels < 262144) {
+    // Per-thread pixel budget: below ~512K pixels per worker the
+    // spawn/join cost of fresh std::threads exceeds the parallel win on
+    // the hotkey activation path (the old fixed 262144-pixel gate paid
+    // thread creation for barely-above-threshold HDR captures).
+    if (threads <= 1 || pixels < threads * 512 * 1024) {
         convertRows(bits, bytesPerLine, width, 0, height, lutData, image);
         return image;
     }
