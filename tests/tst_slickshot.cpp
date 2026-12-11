@@ -4522,9 +4522,19 @@ void SlickShotTests::testHitTestDoesNotRepaintNearMissAtFarRadius()
     // far pass paints it exactly once -- NOT twice (once per radius). The
     // rectangle's stroke is thick (toolSize 12), so pick a point just
     // outside the far band's painted square instead of near the edge.
+    // (48,48) sits inside bounds+3 (20..47 + 3), so the near pass paints it
+    // and the far pass re-tests only the ring outside the near square: two
+    // paints, one of them ring-only -- the near square is never repainted.
     const int miss = objects.find(QPoint(48, 48), QSize(300, 300));
     QCOMPARE(miss, -1);
-    QCOMPARE(objects.hitTestPatchCount(), 1);
+    QCOMPARE(objects.hitTestPatchCount(), 2);
+
+    // D4 ring semantics: a candidate painted-and-missed at the near radius
+    // must still be found by its stroke in the far ring (4-5 px out), and
+    // that ring test paints exactly once more.
+    const int ringHit = objects.find(QPoint(46, 30), QSize(300, 300));
+    QVERIFY(ringHit >= 0);
+    QVERIFY(objects.hitTestPatchCount() <= 2);
 
     // A click on the stroke itself: found in the first pass that reaches it.
     const int hit = objects.find(QPoint(21, 30), QSize(300, 300));

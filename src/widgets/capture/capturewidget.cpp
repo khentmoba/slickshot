@@ -565,9 +565,54 @@ void CaptureWidget::showxywh()
     // the readout position derives from it. The previous box is retained in
     // m_xywhPaintedRect and xywhTick repaints its union, so clearing it here
     // covers the whole trail without a full-widget blit on every drag move.
-    const QRect area = m_xywhPaintedRect.united(
-      m_selection ? m_selection->geometry().normalized()
-        : m_context.selection);
+    // D6: also union the prospective box -- on tiny selections the box can
+    // extend outside the selection rect (same position switch paintEvent
+    // uses), and those overflow pixels must be repainted now, not only when
+    // a later tick discovers them in m_xywhPaintedRect.
+    const QRect selection =
+      m_selection ? m_selection->geometry().normalized() : m_context.selection;
+    QRect area = m_xywhPaintedRect.united(selection);
+    {
+        const qreal scale = m_context.screenshot.devicePixelRatio();
+        const QString xy = QString("%1x%2+%3+%4")
+                             .arg(QString::number(
+                                    qRound(selection.width() * scale)),
+                                  QString::number(
+                                    qRound(selection.height() * scale)),
+                                  QString::number(
+                                    qRound(selection.left() * scale)),
+                                  QString::number(
+                                    qRound(selection.top() * scale)));
+        QRect xybox = QFontMetrics(font()).boundingRect(xy);
+        xybox.adjust(0, 0, 10, 12);
+        int x0 = 0, y0 = 0;
+        switch (static_cast<GeneralConf::xywh_position>(
+                  m_showSelectionGeometry)) {
+            case GeneralConf::xywh_top_left:
+                x0 = selection.left();
+                y0 = selection.top();
+                break;
+            case GeneralConf::xywh_bottom_left:
+                x0 = selection.left();
+                y0 = selection.bottom() - xybox.height();
+                break;
+            case GeneralConf::xywh_top_right:
+                x0 = selection.right() - xybox.width();
+                y0 = selection.top();
+                break;
+            case GeneralConf::xywh_bottom_right:
+                x0 = selection.right() - xybox.width();
+                y0 = selection.bottom() - xybox.height();
+                break;
+            case GeneralConf::xywh_center:
+            default:
+                x0 = selection.left() + (selection.width() - xybox.width()) / 2;
+                y0 = selection.top() +
+                     (selection.height() - xybox.height()) / 2;
+                break;
+        }
+        area |= QRect(x0, y0, xybox.width(), xybox.height());
+    }
     update(area.intersected(rect()));
     int timeout = m_showSelectionGeometryHideTime;
     if (timeout != 0) {
@@ -2700,6 +2745,11 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
         // Keep the previous composite alive across the release below; the
         // restore copies from it by value (same underlying buffer, shared).
         const QPixmap previousComposite = m_composedScreenshot;
+        // Capture the clean key BEFORE zeroing it below (D5): the seed-skip
+        // check compares the scratch key against the value the previous
+        // composite was recorded with, and reading the zeroed member there
+        // made the skip permanently false.
+        const quint64 previousCleanKey = m_cleanCompositeKey;
         // Release the previous shares so the scratch paints without a
         // full-screen detach (see the full-recompose path below).
         m_context.screenshot = QPixmap();
@@ -2726,9 +2776,9 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
             QPainter copyPainter(&m_recomposeScratch);
             copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
             const bool scratchHoldsComposite =
+              previousCleanKey != quint64(0) &&
               m_recomposeScratch.size() == previousComposite.size() &&
-              m_recomposeScratch.cacheKey() == m_cleanCompositeKey &&
-              m_cleanCompositeKey != quint64(0);
+              m_recomposeScratch.cacheKey() == previousCleanKey;
             if (!scratchHoldsComposite) {
                 copyPainter.drawPixmap(0, 0, previousComposite);
             }

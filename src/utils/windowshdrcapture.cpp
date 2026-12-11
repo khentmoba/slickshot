@@ -473,7 +473,6 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
     ctx.width = width;
     ctx.lutData = lutData;
     ctx.image = &image;
-    QFuture<void> futures[2];
     // Queue all but the first band so the caller contributes one band of work
     // itself; the pool is shared (QThreadPool::globalInstance()) but each
     // band is independent, so no ordering is required between completions.

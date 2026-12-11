@@ -137,14 +137,16 @@ int CaptureToolObjects::find(const QPoint& pos, QSize captureSize)
         return -1;
     }
     m_hitTestPatchCount = 0;
-    // Near hit first so an exact hit always wins over a far one; candidates
-    // that missed at the near radius are not repainted at the far radius
-    // (the tested set carries them over) -- the far pass only repaints
-    // candidates the near pass never reached.
-    QSet<int> tested;
-    int index = findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR, &tested);
+    // Near hits win first. The far pass then tests ONLY the ring outside
+    // the near square (pixels 4-5px from the click) for candidates the
+    // near pass already painted -- skipping those candidates entirely (the
+    // first L1 attempt) dropped ring hits and changed z-order wins (D4).
+    // Candidates the near pass never reached are tested over the full far
+    // square, exactly as before.
+    QSet<int> nearTested;
+    int index = findWithRadius(pos, captureSize, SEARCH_RADIUS_NEAR, &nearTested);
     if (-1 == index) {
-        index = findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR, &tested);
+        index = findWithRadius(pos, captureSize, SEARCH_RADIUS_FAR, &nearTested);
     }
     return index;
 }
@@ -214,12 +216,20 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         if (area.isEmpty()) {
             continue;
         }
-        if (tested && tested->contains(index)) {
-            // Already missed at the near radius in this click: the far
-            // square fully contains the near one, and this candidate painted
-            // nothing there, so repainting it would only waste the patch.
-            continue;
-        }
+        // D4: on the far pass, a candidate already painted (and missed) at
+        // the near radius must still be tested on the RING outside the near
+        // square -- a stroke pixel 4-5px from the click lives there and the
+        // old far pass found it. Painting the far square but scanning only
+        // the ring preserves the old semantics without double-testing the
+        // near square. Candidates not in `tested` scan the whole square.
+        const bool alreadyNearTested =
+          tested && tested->contains(index);
+        const QRect nearSquare(
+          pos - QPoint(SEARCH_RADIUS_NEAR, SEARCH_RADIUS_NEAR),
+          QSize(2 * SEARCH_RADIUS_NEAR + 1, 2 * SEARCH_RADIUS_NEAR + 1));
+        const bool ringOnly =
+          alreadyNearTested && radius > SEARCH_RADIUS_NEAR &&
+          toolItem->type() != CaptureTool::TYPE_TEXT;
         if (tested) {
             tested->insert(index);
         }
@@ -245,6 +255,14 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
             const QRgb* scan =
               reinterpret_cast<const QRgb*>(image.constScanLine(row));
             for (int column = 0; column < image.width(); ++column) {
+                if (ringOnly) {
+                    // Skip pixels inside the near square: already tested.
+                    const int gx = area.x() + column;
+                    const int gy = area.y() + row;
+                    if (nearSquare.contains(QPoint(gx, gy))) {
+                        continue;
+                    }
+                }
                 if (scan[column] != 0) {
                     // object was found, return it index (layer index)
                     return index;
