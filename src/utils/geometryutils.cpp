@@ -109,9 +109,8 @@ QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
                                const QList<QRect>& physicalScreens)
 {
     QRect result;
-    for (const QRect& part : logicalToPhysicalDesktopParts(logicalRegion,
-                                                           logicalScreens,
-                                                           physicalScreens)) {
+    for (const QRect& part : logicalToPhysicalDesktopParts(
+           logicalRegion, logicalScreens, physicalScreens)) {
         result = result.isEmpty() ? part : result.united(part);
     }
     return result;
@@ -146,8 +145,7 @@ QPixmap extractRegionFromDesktopPixmap(const QPixmap& desktop,
         if (clipped.isEmpty()) {
             continue;
         }
-        const QRect local(clipped.topLeft() - bounds.topLeft(),
-                          clipped.size());
+        const QRect local(clipped.topLeft() - bounds.topLeft(), clipped.size());
         painter.drawPixmap(local, desktop, clipped);
     }
     painter.end();

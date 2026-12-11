@@ -1356,7 +1356,7 @@ QPixmap ScreenGrabber::x11LegacyScreenshot()
           QPixmap p = screens[index]->grabWindow(0);
           if (p.isNull()) {
               AbstractLogger::error() << tr("Unable to capture monitor %1")
-                                         .arg(screens[index]->name());
+                                           .arg(screens[index]->name());
               return QPixmap();
           }
           p.setDevicePixelRatio(1.0);
@@ -1385,10 +1385,8 @@ QPixmap ScreenGrabber::x11LegacyScreenshot()
             maxPhysY = qMax(maxPhysY, rect.bottom());
         }
         if (minPhysX != INT_MAX && minPhysY != INT_MAX) {
-            scaleX =
-              qreal(maxPhysX - minPhysX + 1) / qreal(totalGeom.width());
-            scaleY =
-              qreal(maxPhysY - minPhysY + 1) / qreal(totalGeom.height());
+            scaleX = qreal(maxPhysX - minPhysX + 1) / qreal(totalGeom.width());
+            scaleY = qreal(maxPhysY - minPhysY + 1) / qreal(totalGeom.height());
         }
     }
     const qreal canvasDpr = qMax(scaleX, scaleY);
@@ -1425,11 +1423,10 @@ QPixmap ScreenGrabber::x11LegacyScreenshot()
         }
         const QRect logicalLocal =
           logicalGeoms.at(i).translated(-totalGeom.topLeft());
-        const QRect target(
-          qRound(logicalLocal.x() * canvasDpr),
-          qRound(logicalLocal.y() * canvasDpr),
-          qRound(logicalLocal.width() * canvasDpr),
-          qRound(logicalLocal.height() * canvasDpr));
+        const QRect target(qRound(logicalLocal.x() * canvasDpr),
+                           qRound(logicalLocal.y() * canvasDpr),
+                           qRound(logicalLocal.width() * canvasDpr),
+                           qRound(logicalLocal.height() * canvasDpr));
         // compositeDesktop() sized its canvas to cover every physical rect,
         // so this intersection is the whole monitor (no clipping needed).
         const QRect source =

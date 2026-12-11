@@ -830,9 +830,10 @@ void WindowsHdrCapture::warmUpScreen(QScreen* screen)
                 ready = duplicateOutput(cache);
             } else {
                 cache = CaptureCache{};
-                ready = prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
-                        isCapturableHdrOutput(outputDesc) &&
-                        createDeviceAndDuplication(cache);
+                ready =
+                  prepareOutput(cache, monitor, monitorInfo, outputDesc) &&
+                  isCapturableHdrOutput(outputDesc) &&
+                  createDeviceAndDuplication(cache);
             }
             if (!ready) {
                 cache = CaptureCache{};

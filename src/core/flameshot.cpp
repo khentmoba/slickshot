@@ -879,13 +879,13 @@ void Flameshot::exportCapture(const QPixmap& capture,
         // Negative-origin monitors print a signed coordinate ("WxH-X-Y") so
         // the output matches the documented format instead of "WxH+-1920+100".
         const QString xText =
-          selection.x() < 0 ? QString::number(selection.x())
-                            : QStringLiteral("+") +
-                                QString::number(selection.x());
+          selection.x() < 0
+            ? QString::number(selection.x())
+            : QStringLiteral("+") + QString::number(selection.x());
         const QString yText =
-          selection.y() < 0 ? QString::number(selection.y())
-                            : QStringLiteral("+") +
-                                QString::number(selection.y());
+          selection.y() < 0
+            ? QString::number(selection.y())
+            : QStringLiteral("+") + QString::number(selection.y());
         QTextStream(stdout) << selection.width() << "x" << selection.height()
                             << xText << yText << "\n";
     }
