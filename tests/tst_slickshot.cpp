@@ -3143,12 +3143,11 @@ void SlickShotTests::testCommandLineDuplicateOptionLastWins()
     parser.AddArgument(gui);
     parser.AddOptions({ delayOption }, gui);
 
-    const QStringList args = { QStringLiteral("flameshot"),
-                               QStringLiteral("gui"),
-                               QStringLiteral("--delay"),
-                               QStringLiteral("0"),
-                               QStringLiteral("--delay"),
-                               QStringLiteral("5000") };
+    const QStringList args = {
+        QStringLiteral("flameshot"), QStringLiteral("gui"),
+        QStringLiteral("--delay"),   QStringLiteral("0"),
+        QStringLiteral("--delay"),   QStringLiteral("5000")
+    };
     QVERIFY(parser.parse(args));
     QCOMPARE(parser.value(delayOption), QStringLiteral("5000"));
 }
@@ -3193,8 +3192,8 @@ void SlickShotTests::testVersionNumberStripsOnlyLeadingV()
 {
     // Audit F12: replace("v","") removed every 'v', corrupting "-dev"
     // suffixes (v1.2.3-dev -> 1.2.3-de). Only a leading 'v' may be stripped.
-    const QString stripped = GlobalValues::versionNumberString(
-      QStringLiteral("v1.2.3-dev"));
+    const QString stripped =
+      GlobalValues::versionNumberString(QStringLiteral("v1.2.3-dev"));
     QCOMPARE(stripped, QStringLiteral("1.2.3-dev"));
     QCOMPARE(GlobalValues::versionNumberString(QStringLiteral("1.2.3")),
              QStringLiteral("1.2.3"));
@@ -3211,10 +3210,8 @@ void SlickShotTests::testPinWidgetEmptyGeometryFallsBackToPixmapSize()
     PinWidget pin(pixmap, QRect());
     const QSize wanted = pixmap.deviceIndependentSize().toSize();
     // Outer geometry includes the MARGIN frame on each side.
-    QCOMPARE(qAbs(pin.geometry().width() - (wanted.width() + 14)) <= 2,
-             true);
-    QCOMPARE(qAbs(pin.geometry().height() - (wanted.height() + 14)) <= 2,
-             true);
+    QCOMPARE(qAbs(pin.geometry().width() - (wanted.width() + 14)) <= 2, true);
+    QCOMPARE(qAbs(pin.geometry().height() - (wanted.height() + 14)) <= 2, true);
 }
 
 void SlickShotTests::testGridOriginFloorModForNegativeCoordinates()
@@ -3294,10 +3291,11 @@ void SlickShotTests::testMonitorPreviewRegionThumbnailMatchesCrop()
     // success ok is left untouched, so assert on the returned pixmap.
     const QPixmap viaCrop = grabber.cropToMonitor(full, index, &ok);
     QVERIFY(!viaCrop.isNull());
-    const QPixmap scaledCrop = viaCrop.scaled(
-      400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
+    const QPixmap scaledCrop =
+      viaCrop.scaled(400, 250, Qt::KeepAspectRatio, Qt::FastTransformation);
     const QImage a = viaRegion.toImage().convertToFormat(QImage::Format_ARGB32);
-    const QImage b = scaledCrop.toImage().convertToFormat(QImage::Format_ARGB32);
+    const QImage b =
+      scaledCrop.toImage().convertToFormat(QImage::Format_ARGB32);
     QCOMPARE(a.size(), b.size());
     QVERIFY(a == b);
 }

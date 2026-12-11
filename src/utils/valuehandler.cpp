@@ -622,13 +622,13 @@ QVariant Region::process(const QVariant& val)
     }
 
     static const QRegularExpression regex(
-      "^(-?\\d+)"      // width (any sign; rejected below if negative)
-      "[x,\\.\\s]"     // separator ('x', ',', '.', or whitespace)
-      "(-?\\d+)"       // height (any sign; rejected below if negative)
-      "[\\+,\\.\\s]*"  // separator ('+',',', '.', or whitespace)
-      "(-?\\d+)"       // x (may be negative on multi-monitor desktops)
-      "[\\+,\\.\\s]*"  // separator ('+', ',', '.', or whitespace)
-      "(-?\\d+)$"      // y (may be negative)
+      "^(-?\\d+)"     // width (any sign; rejected below if negative)
+      "[x,\\.\\s]"    // separator ('x', ',', '.', or whitespace)
+      "(-?\\d+)"      // height (any sign; rejected below if negative)
+      "[\\+,\\.\\s]*" // separator ('+',',', '.', or whitespace)
+      "(-?\\d+)"      // x (may be negative on multi-monitor desktops)
+      "[\\+,\\.\\s]*" // separator ('+', ',', '.', or whitespace)
+      "(-?\\d+)$"     // y (may be negative)
     );
 
     const QRegularExpressionMatch match = regex.match(str);

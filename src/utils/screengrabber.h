@@ -53,6 +53,7 @@ private:
     void selectHighlightedMonitorPreview();
     void selectMonitor(int monitorIndex);
     void setHighlightedMonitorPreview(int previewIndex);
+
 public:
     QPixmap cropToMonitor(const QPixmap& fullScreenshot,
                           int monitorIndex,
@@ -66,6 +67,7 @@ public:
                                            int monitorIndex,
                                            int maxWidth,
                                            int maxHeight);
+
 private:
     QPixmap windowsScreenshot(int wid);
     QPixmap x11LegacyScreenshot();

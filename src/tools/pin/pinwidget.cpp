@@ -5,9 +5,9 @@
 #include "core/flameshotdaemon.h"
 #include "core/qguiappcurrentscreen.h"
 #include "utils/confighandler.h"
-#include <QPointer>
 #include "utils/globalvalues.h"
 #include "utils/screenshotsaver.h"
+#include <QPointer>
 
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsOpacityEffect>

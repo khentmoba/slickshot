@@ -944,7 +944,8 @@ QRect ScreenGrabber::monitorRegionInDesktop(int monitorIndex)
         logicalGeoms.append(screen->geometry());
         dprs.append(screen->devicePixelRatio());
     }
-    const QList<QRect> physRects = computePhysicalScreenRects(logicalGeoms, dprs);
+    const QList<QRect> physRects =
+      computePhysicalScreenRects(logicalGeoms, dprs);
     const QRect targetPhys = physRects.at(monitorIndex);
     // computePhysicalScreenRects returns absolute physical coords; the
     // desktop pixmap starts at the physical min, so translate to relative.
@@ -970,13 +971,12 @@ QPixmap ScreenGrabber::createMonitorThumbnail(const QPixmap& fullScreenshot,
     if (fullScreenshot.isNull() || region.isEmpty()) {
         return QPixmap();
     }
-    const QRect clipped =
-      region.intersected(fullScreenshot.rect());
+    const QRect clipped = region.intersected(fullScreenshot.rect());
     if (clipped.isEmpty()) {
         return QPixmap();
     }
-    const QSize size = clipped.size().scaled(
-      maxWidth, maxHeight, Qt::KeepAspectRatio);
+    const QSize size =
+      clipped.size().scaled(maxWidth, maxHeight, Qt::KeepAspectRatio);
     if (size.isEmpty()) {
         return QPixmap();
     }
@@ -988,8 +988,10 @@ QPixmap ScreenGrabber::createMonitorThumbnail(const QPixmap& fullScreenshot,
     return thumbnail;
 }
 
-QPixmap ScreenGrabber::createMonitorThumbnailForIndex(
-  const QPixmap& fullScreenshot, int monitorIndex, int maxWidth, int maxHeight)
+QPixmap ScreenGrabber::createMonitorThumbnailForIndex(const QPixmap& fullScreenshot,
+                                                      int monitorIndex,
+                                                      int maxWidth,
+                                                      int maxHeight)
 {
     QRect region = monitorRegionInDesktop(monitorIndex);
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)

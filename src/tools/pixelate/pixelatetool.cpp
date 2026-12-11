@@ -120,8 +120,7 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     // Audit F9: while the user is dragging this tool the effect is
     // recomputed per paint; use fast scaling for the live preview and the
     // smooth path only once committed (drawEnd has run).
-    const bool fastPreview =
-      useInsecurePixelate && size() > 1 && m_dragging;
+    const bool fastPreview = useInsecurePixelate && size() > 1 && m_dragging;
 
     const qreal pixelRatio = pixmap.devicePixelRatio();
     if (pixelRatio <= 0.0 || pixmap.isNull()) {
@@ -208,9 +207,9 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
             // on the UI thread; FastTransformation keeps large selections
             // smooth, and the smooth pass applies on commit.
             pixmapPixelated = pixmapPixelated.scaled(
-              effectSize, Qt::IgnoreAspectRatio,
-              fastPreview ? Qt::FastTransformation
-                          : Qt::SmoothTransformation);
+              effectSize,
+              Qt::IgnoreAspectRatio,
+              fastPreview ? Qt::FastTransformation : Qt::SmoothTransformation);
             pixmapPixelated =
               pixmapPixelated.scaled(selection.width(), selection.height());
             return pixmapPixelated.toImage();

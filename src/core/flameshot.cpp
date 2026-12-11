@@ -639,14 +639,14 @@ bool Flameshot::resolveAnyConfigErrors()
     auto resolved = std::make_shared<bool>(true);
     if (ConfigHandler::hasUnresolvedConfigErrors()) {
         auto* resolver = new ConfigResolver();
-        QObject::connect(
-          resolver, &ConfigResolver::rejected, this, [resolved]() {
-              *resolved = false;
-          });
-        QObject::connect(
-          resolver, &ConfigResolver::accepted, this, [resolved]() {
-              *resolved = true;
-          });
+        QObject::connect(resolver,
+                         &ConfigResolver::rejected,
+                         this,
+                         [resolved]() { *resolved = false; });
+        QObject::connect(resolver,
+                         &ConfigResolver::accepted,
+                         this,
+                         [resolved]() { *resolved = true; });
         resolver->exec();
         delete resolver;
         qApp->processEvents();
