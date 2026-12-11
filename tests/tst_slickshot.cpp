@@ -3617,9 +3617,9 @@ void SlickShotTests::testSetShortcutDialogCloseEventDoesNotSelfDelete()
 
 void SlickShotTests::testScaleThumbnailScalesToPreviewBox()
 {
-    // scaleHistoryPreview's int cross-products overflowed for very large
-    // images before the qint64 widening. Large-but-allocatable sizes must
-    // still pick the correct branch: tall image -> scaleToHeight.
+    // Guards scaleHistoryPreview's branch/aspect choice (the qint64 widening
+    // itself — int cross-products overflow for very large images — cannot be
+    // exercised with allocatable test pixmaps). Tall image -> scaleToHeight.
     QPixmap tall(100, 20000);
     tall.fill(Qt::blue);
     QVERIFY(!tall.isNull());
