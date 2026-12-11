@@ -3105,7 +3105,6 @@ void CaptureWidget::childLeave()
 void CaptureWidget::setCaptureToolObjects(
   const CaptureToolObjects& captureToolObjects)
 {
-<<<<<<< HEAD
     if (captureFailed()) {
         return;
     }
