@@ -156,6 +156,29 @@ QString ArrowTool::description() const
     return tr("Set the Arrow as the paint tool");
 }
 
+QPainterPath ArrowTool::arrowHeadPath() const
+{
+    const auto pts = points();
+    const QPoint head = m_reverseArrow ? pts.second : pts.first;
+    const QPoint tail = m_reverseArrow ? pts.first : pts.second;
+    if (m_cachedHeadValid && m_cachedHeadPoint == head &&
+        m_cachedTailPoint == tail && m_cachedHeadThickness == size() &&
+        m_cachedHeadStyle == m_arrowStyle &&
+        m_cachedHeadReversed == m_reverseArrow) {
+        return m_cachedHead;
+    }
+    m_cachedHead = m_arrowStyle == ArrowStyle::Default
+                     ? getArrowHead(head, tail, size())
+                     : getCurvedArrowHead(head, tail, size());
+    m_cachedHeadValid = !m_cachedHead.isEmpty();
+    m_cachedHeadPoint = head;
+    m_cachedTailPoint = tail;
+    m_cachedHeadThickness = size();
+    m_cachedHeadStyle = m_arrowStyle;
+    m_cachedHeadReversed = m_reverseArrow;
+    return m_cachedHead;
+}
+
 QRect ArrowTool::boundingRect() const
 {
     if (!isValid()) {
@@ -164,13 +187,15 @@ QRect ArrowTool::boundingRect() const
 
     int offset = size() <= 1 ? 1 : static_cast<int>(round(size() / 2 + 0.5));
 
+    const auto pts = points();
     // get min and max arrow pos
-    int min_x = points().first.x();
-    int min_y = points().first.y();
-    int max_x = points().first.x();
-    int max_y = points().first.y();
-    for (int i = 0; i < m_arrowPath.elementCount(); i++) {
-        QPointF pt = m_arrowPath.elementAt(i);
+    int min_x = pts.first.x();
+    int min_y = pts.first.y();
+    int max_x = pts.first.x();
+    int max_y = pts.first.y();
+    const QPainterPath headPath = arrowHeadPath();
+    for (int i = 0; i < headPath.elementCount(); i++) {
+        QPointF pt = headPath.elementAt(i);
         if (static_cast<int>(pt.x()) < min_x) {
             min_x = static_cast<int>(pt.x());
         }
@@ -187,35 +212,13 @@ QRect ArrowTool::boundingRect() const
 
     // get min and max line pos
     int line_pos_min_x =
-      std::min(std::min(points().first.x(), points().second.x()), min_x);
+      std::min(std::min(pts.first.x(), pts.second.x()), min_x);
     int line_pos_min_y =
-      std::min(std::min(points().first.y(), points().second.y()), min_y);
+      std::min(std::min(pts.first.y(), pts.second.y()), min_y);
     int line_pos_max_x =
-      std::max(std::max(points().first.x(), points().second.x()), max_x);
+      std::max(std::max(pts.first.x(), pts.second.x()), max_x);
     int line_pos_max_y =
-      std::max(std::max(points().first.y(), points().second.y()), max_y);
-
-    if (m_arrowPath.isEmpty()) {
-        // move()/drawMove() clear the cached head path, so the loop above
-        // only covered the two endpoints. Recompute the head from the
-        // current points exactly as process() does, so the bounds match
-        // the painted head at any thickness/style (a thick head extends
-        // past the global tool-bounds padding and was clipped/ghosted).
-        const bool reversed = m_reverseArrow;
-        const QPoint& headPt = reversed ? points().second : points().first;
-        const QPoint& tailPt = reversed ? points().first : points().second;
-        const QPainterPath headPath =
-          m_arrowStyle == ArrowStyle::Default
-            ? getArrowHead(headPt, tailPt, size())
-            : getCurvedArrowHead(headPt, tailPt, size());
-        for (int i = 0; i < headPath.elementCount(); i++) {
-            const QPointF pt = headPath.elementAt(i);
-            line_pos_min_x = std::min(line_pos_min_x, static_cast<int>(pt.x()));
-            line_pos_min_y = std::min(line_pos_min_y, static_cast<int>(pt.y()));
-            line_pos_max_x = std::max(line_pos_max_x, static_cast<int>(pt.x()));
-            line_pos_max_y = std::max(line_pos_max_y, static_cast<int>(pt.y()));
-        }
-    }
+      std::max(std::max(pts.first.y(), pts.second.y()), max_y);
 
     QRect rect = QRect(line_pos_min_x - offset,
                        line_pos_min_y - offset,
@@ -228,21 +231,18 @@ QRect ArrowTool::boundingRect() const
 void ArrowTool::move(const QPoint& pos)
 {
     AbstractTwoPointTool::move(pos);
-    // The cached arrowhead no longer matches the moved points; clear it so
-    // boundingRect() falls back to the two points until the next process().
-    m_arrowPath = QPainterPath();
+    // The headPath cache is keyed on the current points and rebuilds itself
+    // on the next boundingRect()/process(); nothing to clear here.
 }
 
 void ArrowTool::drawMove(const QPoint& p)
 {
     AbstractTwoPointTool::drawMove(p);
-    m_arrowPath = QPainterPath();
 }
 
 void ArrowTool::drawMoveWithAdjustment(const QPoint& p)
 {
     AbstractTwoPointTool::drawMoveWithAdjustment(p);
-    m_arrowPath = QPainterPath();
 }
 
 void ArrowTool::onSizeChanged(int size)
@@ -288,27 +288,40 @@ void ArrowTool::copyParams(const ArrowTool* from, ArrowTool* to)
     AbstractTwoPointTool::copyParams(from, to);
     to->m_arrowPath = from->m_arrowPath;
     to->m_arrowStyle = from->m_arrowStyle;
+    // copyParams is the latch: the copied tool must keep the head direction
+    // drawn by the source, not whatever reverseArrow is configured with now
+    // (the copy's constructor re-reads the live setting).
+    to->m_reverseArrow = from->m_reverseArrow;
+    to->m_cachedHead = from->m_cachedHead;
+    to->m_cachedHeadValid = from->m_cachedHeadValid;
+    to->m_cachedHeadPoint = from->m_cachedHeadPoint;
+    to->m_cachedTailPoint = from->m_cachedTailPoint;
+    to->m_cachedHeadThickness = from->m_cachedHeadThickness;
+    to->m_cachedHeadStyle = from->m_cachedHeadStyle;
+    to->m_cachedHeadReversed = from->m_cachedHeadReversed;
 }
 
 void ArrowTool::process(QPainter& painter, const QPixmap& pixmap)
 {
-    const bool isArrowReversed = m_reverseArrow;
-
-    const QPoint& head = isArrowReversed ? points().second : points().first;
-    const QPoint& tail = isArrowReversed ? points().first : points().second;
+    // points() returns the pair by value; copy it once and take values from
+    // the copy. Binding const QPoint& to a subobject of that temporary would
+    // dangle (no lifetime extension through member access).
+    const auto pts = points();
+    const QPoint head = m_reverseArrow ? pts.second : pts.first;
+    const QPoint tail = m_reverseArrow ? pts.first : pts.second;
 
     Q_UNUSED(pixmap)
     painter.setPen(QPen(color(), size()));
     if (m_arrowStyle == ArrowStyle::Default) {
         painter.drawLine(getShorterLine(head, tail, size()));
-        m_arrowPath = getArrowHead(head, tail, size());
+        m_arrowPath = arrowHeadPath();
         painter.fillPath(m_arrowPath, QBrush(color()));
         return;
     }
 
     painter.setPen(QPen(color(), size(), Qt::SolidLine, Qt::FlatCap));
     painter.drawLine(getCurvedArrowShaft(head, tail, size()));
-    m_arrowPath = getCurvedArrowHead(head, tail, size());
+    m_arrowPath = arrowHeadPath();
     painter.fillPath(m_arrowPath, QBrush(color()));
 }
 

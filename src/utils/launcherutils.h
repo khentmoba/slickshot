@@ -73,7 +73,22 @@ inline QStringList commandArguments(const QString& command,
     static const QRegularExpression placeholder(QStringLiteral("%1?"));
     for (QString& argument : arguments) {
         const QString before = argument;
-        argument.replace(placeholder, filePath);
+        // QString::replace(regex, str) treats \1..\9 in the replacement as
+        // capture backrefs, which would mangle a Windows temp path like
+        // C:\Users\1admin\shot.png. Replace matches manually instead so the
+        // path is substituted byte-for-byte.
+        QString replaced;
+        replaced.reserve(argument.size() + filePath.size());
+        qint64 last = 0;
+        QRegularExpressionMatchIterator it = placeholder.globalMatch(argument);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch match = it.next();
+            replaced += argument.mid(last, match.capturedStart() - last);
+            replaced += filePath;
+            last = match.capturedEnd();
+        }
+        replaced += argument.mid(last);
+        argument = replaced;
         substituted = substituted || argument != before;
     }
 

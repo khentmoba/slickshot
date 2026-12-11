@@ -6,9 +6,11 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QFuture>
 #include <QImage>
 #include <QScreen>
 #include <QThread>
+#include <QtConcurrentRun>
 
 #ifdef FLAMESHOT_DEBUG_CAPTURE
 #include <QDebug>
@@ -58,6 +60,9 @@ void logFallback(const char* reason, HRESULT hr = S_OK)
 
 HMONITOR monitorFor(QScreen* screen)
 {
+    if (!screen) {
+        return nullptr;
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     auto* windowsScreen =
       screen->nativeInterface<QNativeInterface::QWindowsScreen>();
@@ -202,7 +207,11 @@ struct CaptureCache
     UINT stagingWidth = 0;
     UINT stagingHeight = 0;
     DXGI_FORMAT stagingFormat = DXGI_FORMAT_UNKNOWN;
-    ScRgbToSrgbLut lut;
+    // Shared so carrying a frame out of the capture lock does not copy the
+    // 64 KB table per grab; rebuilt (replace) when the SDR white level
+    // changes, never mutated in place afterwards.
+    std::shared_ptr<const ScRgbToSrgbLut> lut =
+      std::make_shared<const ScRgbToSrgbLut>();
 };
 
 std::map<HMONITOR, CaptureCache> g_captureCaches;
@@ -384,6 +393,32 @@ void convertRows(const uchar* bits,
     }
 }
 
+// Persistent pool for the row-band conversion: spawning idealThreadCount()
+// thread objects per capture cost more than the conversion saved on small
+// frames, and churns thread handles. Bands are disjoint row ranges of a
+// read-only source and a private output image, so tasks need no locks.
+struct BandContext
+{
+    const uchar* bits = nullptr;
+    qsizetype bytesPerLine = 0;
+    int width = 0;
+    const quint8* lutData = nullptr;
+    QImage* image = nullptr;
+};
+
+// Runs one band on the calling thread; shared by the pool tasks and the
+// single-threaded fallback below.
+void convertBand(const BandContext& ctx, int yBegin, int yEnd)
+{
+    convertRows(ctx.bits,
+                ctx.bytesPerLine,
+                ctx.width,
+                yBegin,
+                yEnd,
+                ctx.lutData,
+                *ctx.image);
+}
+
 QImage convertScRgbToSdrWithLut(const uchar* bits,
                                 qsizetype bytesPerLine,
                                 int width,
@@ -410,7 +445,7 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
         return image;
     }
 
-    // Parallelize by row bands on a worker thread. The LUT is read-only
+    // Parallelize by row bands on the persistent pool. The LUT is read-only
     // and each band writes disjoint rows, so no synchronization is needed.
     // Blocking the caller only for the conversion (mutex already released)
     // keeps HDR capture latency off the activation path as much as possible.
@@ -432,29 +467,27 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
         convertRows(bits, bytesPerLine, width, 0, height, lutData, image);
         return image;
     }
-    std::vector<std::thread> workers;
-    workers.reserve(bands.size() - 1);
+    BandContext ctx;
+    ctx.bits = bits;
+    ctx.bytesPerLine = bytesPerLine;
+    ctx.width = width;
+    ctx.lutData = lutData;
+    ctx.image = &image;
+    // Queue all but the first band so the caller contributes one band of work
+    // itself; the pool is shared (QThreadPool::globalInstance()) but each
+    // band is independent, so no ordering is required between completions.
+    // QtConcurrent::run on the global pool keeps this off the GUI thread
+    // without spawning threads per capture.
+    std::vector<QFuture<void>> pending;
+    pending.reserve(bands.size() - 1);
     for (size_t i = 1; i < bands.size(); ++i) {
         const Band band = bands[i];
-        workers.emplace_back([&, band]() {
-            convertRows(bits,
-                        bytesPerLine,
-                        width,
-                        band.yBegin,
-                        band.yEnd,
-                        lutData,
-                        image);
-        });
+        pending.push_back(QtConcurrent::run(
+          [ctx, band]() { convertBand(ctx, band.yBegin, band.yEnd); }));
     }
-    convertRows(bits,
-                bytesPerLine,
-                width,
-                bands[0].yBegin,
-                bands[0].yEnd,
-                lutData,
-                image);
-    for (auto& worker : workers) {
-        worker.join();
+    convertBand(ctx, bands[0].yBegin, bands[0].yEnd);
+    for (auto& future : pending) {
+        future.waitForFinished();
     }
     return image;
 }
@@ -467,7 +500,7 @@ struct CapturedFrame
     size_t rowBytes = 0;
     int width = 0;
     int height = 0;
-    ScRgbToSrgbLut lut;
+    std::shared_ptr<const ScRgbToSrgbLut> lut;
 };
 
 // Grabs one desktop frame through the cached duplication. The caller owns
@@ -593,9 +626,14 @@ CaptureAttempt captureOutput(CaptureCache& cache,
                     captured.rowBytes);
     }
     cache.context->Unmap(cache.staging.Get(), 0);
-    // Reuse the persistent per-monitor LUT (built once per SDR-white level);
-    // ensureScRgbToSrgbLut only rebuilds when the level changed.
-    ensureScRgbToSrgbLut(cache.lut, sdrWhiteNits);
+    // Reuse the persistent per-monitor LUT; ensureScRgbToSrgbLut rebuilds it
+    // into a fresh shared table only when the level changed, so the frame
+    // carries a refcount bump instead of a 64 KB copy.
+    if (!cache.lut || cache.lut->sdrWhiteNits != sdrWhiteNits) {
+        auto lut = std::make_shared<ScRgbToSrgbLut>();
+        ensureScRgbToSrgbLut(*lut, sdrWhiteNits);
+        cache.lut = std::move(lut);
+    }
     captured.lut = cache.lut;
     if (captured.fp16.empty()) {
         return { {}, "frame copy", S_OK };
@@ -754,7 +792,7 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
                                static_cast<qsizetype>(attempt.frame.rowBytes),
                                attempt.frame.width,
                                attempt.frame.height,
-                               attempt.frame.lut);
+                               *attempt.frame.lut);
     if (image.isNull()) {
         return {};
     }
@@ -764,12 +802,21 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     return pixmap;
 }
 
+HMONITOR WindowsHdrCapture::monitorHandleFor(QScreen* screen)
+{
+    return monitorFor(screen);
+}
+
 void WindowsHdrCapture::warmUpScreen(QScreen* screen)
 {
     if (!screen) {
         return;
     }
-    const HMONITOR monitor = monitorFor(screen);
+    warmUpMonitor(monitorFor(screen));
+}
+
+void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
+{
     if (!monitor) {
         return;
     }

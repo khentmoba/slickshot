@@ -166,7 +166,13 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
     // repainted earlier in the same compose is invisible to the sample:
     // the compose generation (bumped by every composeRange) closes that
     // hole by forcing a recompute on the next compose.
-    const quint64 generation = CaptureToolObjects::composeGeneration();
+    // Key on the BELOW-layer version (layers under this effect), not the
+    // global generation: moving/editing a tool ABOVE this effect cannot
+    // change the pixels it samples, so it must not force the per-pixel
+    // noise recompute. Any edit at or below this layer stamps a fresh
+    // generation into layers < this one and advances the key. Outside a
+    // composeRange() this falls back to the global generation (conservative).
+    const quint64 generation = CaptureToolObjects::currentBelowVersion();
     if (!m_hasEntrySourceKey || m_entryComposeGeneration != generation) {
         m_entrySourceKey = pixmap.cacheKey();
         m_entryComposeGeneration = generation;

@@ -16,6 +16,10 @@ int GlobalValues::buttonBaseSize()
     // rarely changes, so cache the size and recompute only when it does.
     static int cachedSize = 0;
     static QFont cachedFont;
+    if (qApp == nullptr) {
+        // Pre-init call (static-init order, tests): fall back to a literal.
+        return cachedSize != 0 ? cachedSize : 24;
+    }
     const QFont& current = qApp->font();
     if (cachedSize == 0 || cachedFont != current) {
         cachedFont = current;

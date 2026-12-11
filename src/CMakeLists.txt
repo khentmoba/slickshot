@@ -3,6 +3,7 @@ find_package(
         CONFIG
         REQUIRED
         Core
+        Concurrent
         Gui
         Widgets
         Network
@@ -200,6 +201,7 @@ target_link_libraries(
         PUBLIC
         project_warnings
         project_options
+        Qt${QT_VERSION_MAJOR}::Concurrent
         Qt${QT_VERSION_MAJOR}::Svg
         Qt${QT_VERSION_MAJOR}::Network
         Qt${QT_VERSION_MAJOR}::Widgets
@@ -214,6 +216,7 @@ target_link_libraries(
         flameshot
         project_warnings
         project_options
+        Qt${QT_VERSION_MAJOR}::Concurrent
         Qt${QT_VERSION_MAJOR}::Svg
         Qt${QT_VERSION_MAJOR}::Network
         Qt${QT_VERSION_MAJOR}::Widgets

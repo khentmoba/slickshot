@@ -339,7 +339,12 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
                          }
                      });
     if (dialog.exec() == QDialog::Accepted) {
-        return dialog.selectedFiles().constFirst();
+        const QStringList files = dialog.selectedFiles();
+        // Some dialog backends report Accepted with no selection.
+        if (files.isEmpty()) {
+            return {};
+        }
+        return files.constFirst();
     } else {
         return {};
     }

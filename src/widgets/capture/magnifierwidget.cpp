@@ -100,6 +100,10 @@ QImage MagnifierWidget::samplePatch(const QPoint& centerPx, QColor& centerColor)
                                          ? m_screenshotImage.format()
                                          : QImage::Format_ARGB32;
     QImage patch(m_pixels, m_pixels, patchFormat);
+    if (patch.isNull()) {
+        // Allocation failure: scanLine() on a null image would be UB.
+        return {};
+    }
     patch.fill(Qt::black);
     m_cachedCenterColor = Qt::black;
     if (!m_screenshotImage.isNull()) {

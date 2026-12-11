@@ -2,6 +2,7 @@
 
 #include "themeutils.h"
 #include <QApplication>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QStyleHints>
@@ -58,17 +59,24 @@ bool isSystemDarkMode()
     }
 #endif
     // On Windows the authoritative value is the registry, and Qt may not
-    // emit colorSchemeChanged for a registry-only theme toggle; the cache
-    // would then stay stale until restart. Re-query there (the call is
-    // cheap and this path runs at palette/style-sheet build time, not per
-    // paint). The signal handler above still clears the cache on other
-    // platforms and resets it on Windows when the signal does fire.
-    if (!g_cachedDarkMode.has_value()
+    // emit colorSchemeChanged for a registry-only theme toggle, so the cache
+    // would stay stale until restart. Cache with a short TTL instead of
+    // re-reading the registry on every call (this runs in every stylesheet
+    // builder incl. per-capture toolbar setup): a theme toggle is picked up
+    // within the TTL, and immediately whenever Qt does emit the signal (the
+    // handler above resets the cache, clearing the timestamp too).
+    static qint64 s_cacheStampMs = 0;
+    constexpr qint64 kDarkModeTtlMs = 2000;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool expired =
 #if defined(Q_OS_WIN)
-        || true
+      !g_cachedDarkMode.has_value() || (now - s_cacheStampMs) >= kDarkModeTtlMs;
+#else
+      !g_cachedDarkMode.has_value();
 #endif
-    ) {
+    if (expired) {
         g_cachedDarkMode = querySystemDarkMode();
+        s_cacheStampMs = now;
     }
     return *g_cachedDarkMode;
 }

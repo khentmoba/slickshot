@@ -108,6 +108,21 @@ bool readPin(QDataStream& stream, QPixmap& pixmap, QRect& geometry)
           QPoint(0, 0),
           GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio()));
     }
+    // Clamp the advertised geometry to the virtual desktop (mirroring the DPR
+    // bounds above): a corrupt or hostile local message must not be able to
+    // create a gigantic top-level window.
+    QRect desktop;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktop |= screen->geometry();
+    }
+    if (!desktop.isEmpty()) {
+        geometry = geometry.intersected(desktop);
+        if (geometry.isEmpty()) {
+            geometry = QRect(desktop.topLeft(),
+                             GeometryUtils::logicalSize(
+                               pixmap.size(), pixmap.devicePixelRatio()));
+        }
+    }
     return true;
 }
 }
@@ -195,17 +210,22 @@ FlameshotDaemon::FlameshotDaemon()
     s_hdrWarmThreadToJoin = &m_hdrWarmThread;
     qAddPostRoutine(joinHdrWarmThread);
     QTimer::singleShot(5000, this, [this]() {
-        QList<QPointer<QScreen>> guarded;
+        // Snapshot POD HMONITOR handles on the GUI thread and warm by handle
+        // on the worker: QPointer<QScreen> is not thread-safe, so handing
+        // guards to the worker raced screen destruction during unplug.
+        QList<HMONITOR> monitors;
         for (QScreen* screen : QGuiApplication::screens()) {
-            guarded.append(QPointer<QScreen>(screen));
+            if (HMONITOR handle = WindowsHdrCapture::monitorHandleFor(screen)) {
+                monitors.append(handle);
+            }
         }
         if (m_hdrWarmThread.joinable()) {
             m_hdrWarmThread.join();
         }
-        m_hdrWarmThread = std::thread([guarded]() {
-            for (const QPointer<QScreen>& screen : guarded) {
-                if (screen) {
-                    WindowsHdrCapture::warmUpScreen(screen.data());
+        m_hdrWarmThread = std::thread([monitors]() {
+            for (HMONITOR monitor : monitors) {
+                if (monitor) {
+                    WindowsHdrCapture::warmUpMonitor(monitor);
                 }
             }
         });
@@ -249,6 +269,10 @@ void FlameshotDaemon::start()
 
 void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
 {
+    if (capture.isNull()) {
+        qWarning() << "FlameshotDaemon: refusing to pin a null capture";
+        return;
+    }
     if (instance()) {
         instance()->attachPin(capture, geometry);
         return;
@@ -444,6 +468,11 @@ bool FlameshotDaemon::hasLocalPins()
 
 void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
 {
+    if (capture.isNull()) {
+        qWarning() << "FlameshotDaemon: refusing to create a local pin from a "
+                      "null capture";
+        return;
+    }
     auto* pin = new PinWidget(capture, geometry);
     s_localPins.append(pin);
     QObject::connect(
@@ -634,6 +663,11 @@ bool FlameshotDaemon::ownsClipboard() const
 
 void FlameshotDaemon::attachPin(const QPixmap& pixmap, QRect geometry)
 {
+    if (pixmap.isNull()) {
+        qWarning()
+          << "FlameshotDaemon: refusing to pin a null capture (attachPin)";
+        return;
+    }
     auto* pinWidget = new PinWidget(pixmap, geometry);
     m_widgets.append(pinWidget);
     connect(pinWidget, &QObject::destroyed, this, [=, this]() {

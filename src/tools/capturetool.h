@@ -10,6 +10,7 @@
 #include <QIcon>
 #include <QObject>
 #include <QPainter>
+#include <QtGlobal>
 
 class CaptureTool : public QObject
 {
@@ -148,9 +149,14 @@ public:
     virtual bool isChanged() { return true; };
 
     // Counter for all object types (currently is used for the CircleCounter
-    // only)
-    virtual void setCount(int count) { m_count = count; };
-    virtual int count() const { return m_count; };
+    // only). Clamped to the displayable bubble range [1, 999] so a decrement
+    // on a count-1 tool or an unbounded next number can never wrap the
+    // unsigned storage to UINT_MAX / display 0 or 1000.
+    virtual void setCount(int count)
+    {
+        m_count = static_cast<unsigned int>(qBound(1, count, 999));
+    };
+    virtual int count() const { return static_cast<int>(m_count); };
 
     // Called every time the tool has to draw
     virtual void process(QPainter& painter, const QPixmap& pixmap) = 0;

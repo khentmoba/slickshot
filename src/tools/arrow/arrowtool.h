@@ -44,7 +44,20 @@ private:
         Curved = 1,
     };
 
+    QPainterPath arrowHeadPath() const;
+
     QPainterPath m_arrowPath;
     ArrowStyle m_arrowStyle = ArrowStyle::Default;
     bool m_reverseArrow = false;
+    // Head geometry is a pure function of (head, tail, thickness, style,
+    // reversed); caching it keyed on those values lets boundingRect() and
+    // process() share one build per distinct geometry instead of rebuilding
+    // after every drawMove cleared it.
+    mutable QPainterPath m_cachedHead;
+    mutable bool m_cachedHeadValid = false;
+    mutable QPoint m_cachedHeadPoint;
+    mutable QPoint m_cachedTailPoint;
+    mutable int m_cachedHeadThickness = -1;
+    mutable ArrowStyle m_cachedHeadStyle = ArrowStyle::Default;
+    mutable bool m_cachedHeadReversed = false;
 };

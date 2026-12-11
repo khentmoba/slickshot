@@ -137,6 +137,10 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    // True until the grab in the constructor succeeded: the stub has no
+    // panel/selection/colorPicker/buttonHandler notifier and must swallow
+    // every event/slot instead of dereferencing null members.
+    bool captureFailed() const { return m_captureFailed; }
     void pushObjectsStateToUndoStack();
     void releaseActiveTool();
     void uncheckActiveTool();

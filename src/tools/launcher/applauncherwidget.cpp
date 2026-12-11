@@ -65,6 +65,23 @@ void sweepStaleTempFiles()
                                              kStaleAgeSecs);
 }
 
+// The Start Menu scan (hundreds of .lnk files plus image-association
+// registry keys) is identical for every launch in a process. Cache the
+// parsed app map after the first scan: repeat "Open With" opens reuse it
+// (and skip the scan) instead of blocking the UI thread on the full scan
+// again. A fresh process (the usual one-shot CLI) still scans once.
+struct CachedAppMap
+{
+    QMap<QString, QVector<DesktopAppData>> map;
+    bool valid = false;
+};
+
+CachedAppMap& cachedAppMap()
+{
+    static CachedAppMap cache;
+    return cache;
+}
+
 } // namespace
 
 AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
@@ -79,30 +96,32 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
 
     m_keepOpen = ConfigHandler().keepOpenAppLauncher();
 
+    // Scan once per process (see CachedAppMap); repeat launches reuse it.
+    if (!cachedAppMap().valid) {
 #if defined(Q_OS_WIN)
-    {
-        const QStringList locations = QStandardPaths::standardLocations(
-          QStandardPaths::ApplicationsLocation);
-        for (const QString& location : locations) {
-            m_parser.processDirectory(QDir(location));
+        {
+            const QStringList locations = QStandardPaths::standardLocations(
+              QStandardPaths::ApplicationsLocation);
+            for (const QString& location : locations) {
+                m_parser.processDirectory(QDir(location));
+            }
         }
-    }
 
-    QString dir(m_parser.getAllUsersStartMenuPath());
-    if (!dir.isEmpty()) {
-        QDir allUserAppsFolder(dir);
-        m_parser.processDirectory(allUserAppsFolder);
-    }
+        QString dir(m_parser.getAllUsersStartMenuPath());
+        if (!dir.isEmpty()) {
+            QDir allUserAppsFolder(dir);
+            m_parser.processDirectory(allUserAppsFolder);
+        }
 #else
-    QStringList appsLocations =
-      QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
+        QStringList appsLocations = QStandardPaths::standardLocations(
+          QStandardPaths::ApplicationsLocation);
 
-    for (const auto& appsLocation : appsLocations) {
-        QDir appsDir(appsLocation);
-        m_parser.processDirectory(QDir(appsDir));
-    }
-
+        for (const auto& appsLocation : appsLocations) {
+            QDir appsDir(appsLocation);
+            m_parser.processDirectory(QDir(appsDir));
+        }
 #endif
+    }
 
     initAppMap();
     initListWidget();
@@ -362,6 +381,13 @@ void AppLauncherWidget::initListWidget()
 
 void AppLauncherWidget::initAppMap()
 {
+    // Reuse the first launch's parsed map within this process (see
+    // CachedAppMap): the unified form below is a pure function of the scan.
+    CachedAppMap& cache = cachedAppMap();
+    if (cache.valid) {
+        m_appsMap = cache.map;
+        return;
+    }
     QStringList categories({ "AudioVideo",
                              "Audio",
                              "Video",
@@ -396,6 +422,9 @@ void AppLauncherWidget::initAppMap()
     if (!multimediaList.isEmpty()) {
         m_appsMap.insert(QStringLiteral("Multimedia"), multimediaList);
     }
+
+    cache.map = m_appsMap;
+    cache.valid = true;
 }
 
 void AppLauncherWidget::configureListView(QListWidget* widget)
@@ -441,7 +470,13 @@ void AppLauncherWidget::keyPressEvent(QKeyEvent* keyEvent)
         auto* item = widget->currentItem();
         if (item == nullptr) {
             item = widget->item(0);
-            widget->setCurrentItem(item);
+            if (item != nullptr) {
+                widget->setCurrentItem(item);
+            }
+        }
+        // Empty filtered list: launching would execute the temp PNG itself.
+        if (item == nullptr || !widget->currentIndex().isValid()) {
+            return;
         }
         QModelIndex const idx = widget->currentIndex();
         AppLauncherWidget::launch(idx);

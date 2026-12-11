@@ -513,6 +513,9 @@ void CaptureWidget::handleButtonLeftClick(CaptureToolButton* b)
 
 void CaptureWidget::xywhTick()
 {
+    if (captureFailed()) {
+        return;
+    }
     m_xywhDisplay = false;
     if (!m_xywhBoxRect.isEmpty()) {
         // Repaint the union of every box painted since the last tick:
@@ -554,8 +557,60 @@ void CaptureWidget::startColorGrab()
 
 void CaptureWidget::showxywh()
 {
+    if (captureFailed()) {
+        return;
+    }
     m_xywhDisplay = true;
-    update();
+    // Repaint only the region the box can occupy: the selection changed and
+    // the readout position derives from it. The previous box is retained in
+    // m_xywhPaintedRect and xywhTick repaints its union, so clearing it here
+    // covers the whole trail without a full-widget blit on every drag move.
+    // D6: also union the prospective box -- on tiny selections the box can
+    // extend outside the selection rect (same position switch paintEvent
+    // uses), and those overflow pixels must be repainted now, not only when
+    // a later tick discovers them in m_xywhPaintedRect.
+    const QRect selection =
+      m_selection ? m_selection->geometry().normalized() : m_context.selection;
+    QRect area = m_xywhPaintedRect.united(selection);
+    {
+        const qreal scale = m_context.screenshot.devicePixelRatio();
+        const QString xy =
+          QString("%1x%2+%3+%4")
+            .arg(QString::number(qRound(selection.width() * scale)),
+                 QString::number(qRound(selection.height() * scale)),
+                 QString::number(qRound(selection.left() * scale)),
+                 QString::number(qRound(selection.top() * scale)));
+        QRect xybox = QFontMetrics(font()).boundingRect(xy);
+        xybox.adjust(0, 0, 10, 12);
+        int x0 = 0, y0 = 0;
+        switch (
+          static_cast<GeneralConf::xywh_position>(m_showSelectionGeometry)) {
+            case GeneralConf::xywh_top_left:
+                x0 = selection.left();
+                y0 = selection.top();
+                break;
+            case GeneralConf::xywh_bottom_left:
+                x0 = selection.left();
+                y0 = selection.bottom() - xybox.height();
+                break;
+            case GeneralConf::xywh_top_right:
+                x0 = selection.right() - xybox.width();
+                y0 = selection.top();
+                break;
+            case GeneralConf::xywh_bottom_right:
+                x0 = selection.right() - xybox.width();
+                y0 = selection.bottom() - xybox.height();
+                break;
+            case GeneralConf::xywh_center:
+            default:
+                x0 = selection.left() + (selection.width() - xybox.width()) / 2;
+                y0 =
+                  selection.top() + (selection.height() - xybox.height()) / 2;
+                break;
+        }
+        area |= QRect(x0, y0, xybox.width(), xybox.height());
+    }
+    update(area.intersected(rect()));
     int timeout = m_showSelectionGeometryHideTime;
     if (timeout != 0) {
         m_xywhTimer.start(timeout);
@@ -603,6 +658,9 @@ QPixmap CaptureWidget::pixmap()
 // tool.
 bool CaptureWidget::commitCurrentTool()
 {
+    if (captureFailed()) {
+        return false;
+    }
     if (m_activeTool) {
         if (m_activeTool->isValid() && !m_activeTool->editMode()) {
             // Push every finished shape onto the object stack so it survives
@@ -685,6 +743,9 @@ bool CaptureWidget::promptQuit()
 
 void CaptureWidget::deleteToolWidgetOrClose()
 {
+    if (captureFailed()) {
+        return;
+    }
     if (m_activeButton != nullptr) {
         uncheckActiveTool();
     } else if (m_panel->activeLayerIndex() >= 0) {
@@ -744,6 +805,9 @@ void CaptureWidget::releaseActiveTool()
 
 void CaptureWidget::uncheckActiveTool()
 {
+    if (captureFailed()) {
+        return;
+    }
     // uncheck active tool
     m_panel->setToolWidget(nullptr);
     if (m_activeButton) {
@@ -758,6 +822,10 @@ void CaptureWidget::uncheckActiveTool()
 
 void CaptureWidget::closeEvent(QCloseEvent* event)
 {
+    if (captureFailed()) {
+        QWidget::closeEvent(event);
+        return;
+    }
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     /* GNOME copy problem workaround, copy
        operation seems to work only when there
@@ -794,6 +862,9 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
 void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
 {
     Q_UNUSED(paintEvent)
+    if (captureFailed()) {
+        return;
+    }
     QPainter painter(this);
     if (!painter.isActive()) {
         return;
@@ -1019,6 +1090,9 @@ int CaptureWidget::selectToolItemAtPos(const QPoint& pos)
 
 void CaptureWidget::mousePressEvent(QMouseEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
 #if defined(Q_OS_WIN)
     activateCaptureWindow();
 #endif
@@ -1067,6 +1141,9 @@ void CaptureWidget::mousePressEvent(QMouseEvent* e)
 
 void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (captureFailed()) {
+        return;
+    }
     int activeLayerIndex = m_panel->activeLayerIndex();
     if (activeLayerIndex != -1) {
         // Start object editing
@@ -1107,6 +1184,9 @@ void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
 void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
     if (m_magnifier) {
         if (!m_activeButton) {
             if (!m_magnifier->isVisible()) {
@@ -1168,6 +1248,8 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
             // ensure selection outline is updated too
             update(paddedUpdateRect(activeTool->boundingRect()));
             activeTool->move(e->pos() - m_activeToolOffsetToMouseOnStart);
+            // Content changed: effect tools above this layer must recompute.
+            m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
             redrawFromLayer(m_panel->activeLayerIndex());
         }
     } else if (m_activeTool) {
@@ -1197,6 +1279,9 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
 
 void CaptureWidget::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
     invalidateDragBase();
 
     // A click without a drag selects the window under the cursor.
@@ -1271,6 +1356,9 @@ void CaptureWidget::selectWindowAt(const QPoint& pos)
  */
 void CaptureWidget::setToolSize(int size)
 {
+    if (captureFailed()) {
+        return;
+    }
     int oldSize = m_context.toolSize;
     m_context.toolSize = qBound(1, size, maxToolSize);
     updateTool(activeButtonTool());
@@ -1296,6 +1384,9 @@ void CaptureWidget::setToolSize(int size)
 
 void CaptureWidget::keyPressEvent(QKeyEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
     // If the key is a digit, change the tool size
     bool ok;
     int digit = e->text().toInt(&ok);
@@ -1321,6 +1412,9 @@ void CaptureWidget::keyPressEvent(QKeyEvent* e)
 
 void CaptureWidget::keyReleaseEvent(QKeyEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
     if (e->key() == Qt::Key_Control) {
         m_adjustmentButtonPressed = false;
         updateCursor();
@@ -1329,6 +1423,9 @@ void CaptureWidget::keyReleaseEvent(QKeyEvent* e)
 
 void CaptureWidget::wheelEvent(QWheelEvent* e)
 {
+    if (captureFailed()) {
+        return;
+    }
     /* Mouse scroll usually gives value 120, not more or less, just how many
      * times.
      * Touchpad gives the value 2 or more (usually 2-8), it doesn't give
@@ -1367,6 +1464,10 @@ void CaptureWidget::wheelEvent(QWheelEvent* e)
 
 void CaptureWidget::leaveEvent(QEvent* event)
 {
+    if (captureFailed()) {
+        QWidget::leaveEvent(event);
+        return;
+    }
     if (m_showCrosshairLines && !m_crosshairPos.isNull()) {
         updateCrosshairStrips(m_crosshairPos);
         m_crosshairPos = QPoint();
@@ -1377,6 +1478,9 @@ void CaptureWidget::leaveEvent(QEvent* event)
 void CaptureWidget::resizeEvent(QResizeEvent* e)
 {
     QWidget::resizeEvent(e);
+    if (captureFailed()) {
+        return;
+    }
     m_context.widgetOffset = mapToGlobal(QPoint(0, 0));
     if (!m_context.fullscreen) {
         m_panel->setFixedHeight(height());
@@ -1400,6 +1504,9 @@ void CaptureWidget::moveEvent(QMoveEvent* e)
 void CaptureWidget::showEvent(QShowEvent* e)
 {
     QWidget::showEvent(e);
+    if (captureFailed()) {
+        return;
+    }
 #if defined(Q_OS_WIN)
     if (!e->spontaneous() && m_context.fullscreen) {
         activateCaptureWindow();
@@ -1417,6 +1524,10 @@ void CaptureWidget::showEvent(QShowEvent* e)
 
 void CaptureWidget::changeEvent(QEvent* e)
 {
+    if (captureFailed()) {
+        QWidget::changeEvent(e);
+        return;
+    }
     if (e->type() == QEvent::ActivationChange) {
         QPoint bottomRight = rect().bottomRight();
         // Update the message in the bottom right corner. A rough estimate is
@@ -1540,6 +1651,9 @@ void CaptureWidget::initPanel()
 #if !defined(DISABLE_UPDATE_CHECKER)
 void CaptureWidget::showAppUpdateNotification(const AppUpdateInfo& info)
 {
+    if (captureFailed()) {
+        return;
+    }
     if (!m_config.checkForUpdates()) {
         // option check for updates disabled
         return;
@@ -1625,7 +1739,7 @@ void CaptureWidget::initSelection()
 
 void CaptureWidget::setState(CaptureToolButton* b)
 {
-    if (!b) {
+    if (captureFailed() || !b) {
         return;
     }
 
@@ -1701,6 +1815,9 @@ void CaptureWidget::setState(CaptureToolButton* b)
 
 void CaptureWidget::handleToolSignal(CaptureTool::Request r)
 {
+    if (captureFailed()) {
+        return;
+    }
     switch (r) {
         case CaptureTool::REQ_CLOSE_GUI:
             close();
@@ -1792,6 +1909,9 @@ void CaptureWidget::handleToolSignal(CaptureTool::Request r)
  */
 void CaptureWidget::onToolSizeChanged(int t)
 {
+    if (captureFailed()) {
+        return;
+    }
 
     m_context.toolSize = t;
 
@@ -1819,8 +1939,9 @@ void CaptureWidget::onToolSizeChanged(int t)
     auto toolItem = activeToolObject();
     if (toolItem) {
         const QRect oldRect = paddedUpdateRect(toolItem->boundingRect());
-        // Change thickness
+        // Change thickness; effects above this layer must recompute.
         toolItem->onSizeChanged(t);
+        m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
         if (!m_existingObjectIsChanged) {
             m_captureToolObjectsBackup = m_captureToolObjects;
             m_existingObjectIsChanged = true;
@@ -1864,6 +1985,9 @@ void CaptureWidget::flushPersistToolSettings()
 
 void CaptureWidget::setDrawColor(const QColor& c)
 {
+    if (captureFailed() || !m_panel) {
+        return;
+    }
     m_context.color = c;
     if (m_context.color.isValid()) {
         // Coalesced like the tool size: color-wheel drags emit continuously.
@@ -1878,8 +2002,9 @@ void CaptureWidget::setDrawColor(const QColor& c)
         // change color for the active tool
         auto toolItem = activeToolObject();
         if (toolItem) {
-            // Change color
+            // Change color; effects above this layer must recompute.
             toolItem->onColorChanged(c);
+            m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
             redrawFromLayer(m_panel->activeLayerIndex());
         }
     }
@@ -1968,6 +2093,9 @@ void CaptureWidget::onMoveCaptureToolDown(int captureToolIndex)
 
 void CaptureWidget::selectAll()
 {
+    if (captureFailed() || !m_selection || !m_buttonHandler) {
+        return;
+    }
     m_selection->show();
     m_selection->setGeometry(rect());
     emit m_selection->geometrySettled();
@@ -1993,8 +2121,10 @@ void CaptureWidget::removeToolObject(int index)
         update(removedBounds);
         if (currentToolType == CaptureTool::TYPE_CIRCLECOUNT) {
             int removedCircleCount = removedTool->count();
-            --m_context.circleCount;
-            // Decrement circle counter numbers starting from deleted circle
+            m_context.circleCount = qBound(1, m_context.circleCount - 1, 999);
+            // Decrement circle counter numbers starting from deleted circle.
+            // setCount() clamps to [1, 999], so a count-1 bubble can never
+            // underflow to UINT_MAX here.
             for (int cnt = 0; cnt < m_captureToolObjects.size(); cnt++) {
                 auto toolItem = m_captureToolObjects.at(cnt);
                 if (toolItem.isNull()) {
@@ -2152,6 +2282,9 @@ void CaptureWidget::initShortcuts()
 
 void CaptureWidget::deleteCurrentTool()
 {
+    if (captureFailed() || !m_panel) {
+        return;
+    }
     int oldToolSize = m_context.toolSize;
     m_panel->slotButtonDelete(true);
     drawObjectSelection();
@@ -2175,6 +2308,9 @@ void CaptureWidget::updateSizeIndicator()
 
 void CaptureWidget::updateCursor()
 {
+    if (captureFailed()) {
+        return;
+    }
     if (m_colorPicker && m_colorPicker->isVisible()) {
         setCursor(Qt::ArrowCursor);
     } else if (activeButtonToolType() == CaptureTool::TYPE_SELECT) {
@@ -2204,6 +2340,9 @@ void CaptureWidget::updateCursor()
 
 void CaptureWidget::updateSelectionState()
 {
+    if (captureFailed() || !m_selection) {
+        return;
+    }
     auto toolType = activeButtonToolType();
     if (toolType == CaptureTool::TYPE_MOVESELECTION) {
         m_selection->setIdleCentralCursor(Qt::OpenHandCursor);
@@ -2257,6 +2396,9 @@ void CaptureWidget::updateTool(CaptureTool* tool)
 
 void CaptureWidget::updateLayersPanel()
 {
+    if (captureFailed() || !m_panel) {
+        return;
+    }
     m_panel->fillCaptureTools(m_captureToolObjects.captureToolObjects());
 }
 
@@ -2343,6 +2485,9 @@ void CaptureWidget::invalidateToolObjectsRegion()
 
 void CaptureWidget::redrawFromLayer(int layer)
 {
+    if (captureFailed()) {
+        return;
+    }
     const int count = m_captureToolObjects.size();
     QRect currentBounds;
     for (int index = layer; index < count; ++index) {
@@ -2596,6 +2741,11 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
         // Keep the previous composite alive across the release below; the
         // restore copies from it by value (same underlying buffer, shared).
         const QPixmap previousComposite = m_composedScreenshot;
+        // Capture the clean key BEFORE zeroing it below (D5): the seed-skip
+        // check compares the scratch key against the value the previous
+        // composite was recorded with, and reading the zeroed member there
+        // made the skip permanently false.
+        const quint64 previousCleanKey = m_cleanCompositeKey;
         // Release the previous shares so the scratch paints without a
         // full-screen detach (see the full-recompose path below).
         m_context.screenshot = QPixmap();
@@ -2609,19 +2759,25 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
               m_context.origScreenshot.devicePixelRatio());
         }
         {
-            // Seed the scratch with a full copy of the previous composite,
-            // then restore the clip from origScreenshot and recompose the
-            // tools intersecting it. The full copy is still one memcpy;
-            // the win over the full path is skipping the recompose of every
-            // tool (and every effect tool's per-paint work) on each edit.
-            // The clip restore uses Source (replace) with the pristine
-            // desktop, and intersecting tools repaint over it exactly
-            // once -- matching a full recompose pixel-for-pixel. (Tools
-            // are tested with SourceOver against the restored pixels;
-            // antialiased arrow edges blend once, as in the full path.)
+            // Seed: when the scratch already holds the previous composite
+            // outside the clip (back-to-back dirty recomposes leave it in
+            // exactly that state), skip the full-screen seed copy and only
+            // restore the clip from origScreenshot. Otherwise seed from the
+            // previous composite as before. Either way the clip restore
+            // uses Source (replace) with the pristine desktop, and
+            // intersecting tools repaint over it exactly once -- matching a
+            // full recompose pixel-for-pixel. (Tools are tested with
+            // SourceOver against the restored pixels; antialiased arrow
+            // edges blend once, as in the full path.)
             QPainter copyPainter(&m_recomposeScratch);
             copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
-            copyPainter.drawPixmap(0, 0, previousComposite);
+            const bool scratchHoldsComposite =
+              previousCleanKey != quint64(0) &&
+              m_recomposeScratch.size() == previousComposite.size() &&
+              m_recomposeScratch.cacheKey() == previousCleanKey;
+            if (!scratchHoldsComposite) {
+                copyPainter.drawPixmap(0, 0, previousComposite);
+            }
             copyPainter.setClipRect(clip);
             copyPainter.setCompositionMode(QPainter::CompositionMode_Source);
             copyPainter.drawPixmap(0, 0, m_context.origScreenshot);
@@ -2788,6 +2944,9 @@ QPoint CaptureWidget::snapToGrid(const QPoint& point) const
 
 QPointer<CaptureTool> CaptureWidget::activeToolObject()
 {
+    if (captureFailed() || !m_panel) {
+        return nullptr;
+    }
     return m_captureToolObjects.at(m_panel->activeLayerIndex());
 }
 
@@ -2812,7 +2971,7 @@ void CaptureWidget::restoreCircleCountState()
             largest = toolItem->count();
         }
     }
-    m_context.circleCount = largest + 1;
+    m_context.circleCount = qBound(1, largest + 1, 999);
 }
 
 /**
@@ -2914,6 +3073,9 @@ void CaptureWidget::activateCaptureWindow()
 
 void CaptureWidget::togglePanel()
 {
+    if (captureFailed() || !m_panel) {
+        return;
+    }
     m_panel->toggle();
 }
 
@@ -2939,6 +3101,9 @@ void CaptureWidget::childLeave()
 void CaptureWidget::setCaptureToolObjects(
   const CaptureToolObjects& captureToolObjects)
 {
+    if (captureFailed()) {
+        return;
+    }
     // Used for undo/redo. Recompose only the region the swap touches:
     // the union of the outgoing and incoming padded tool bounds,
     // captured BEFORE the assignment replaces the working list (the
@@ -3003,6 +3168,9 @@ void CaptureWidget::redo()
 
 void CaptureWidget::cancel()
 {
+    if (captureFailed()) {
+        return;
+    }
     if (m_activeButton != nullptr) {
         uncheckActiveTool();
     }

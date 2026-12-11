@@ -56,6 +56,7 @@
 #include "tools/arrow/arrowtool.h"
 #include "tools/capturecontext.h"
 #include "tools/capturetool.h"
+#include "tools/circlecount/circlecounttool.h"
 #include "tools/invert/inverttool.h"
 #include "tools/launcher/applauncherwidget.h"
 #include "tools/marker/markertool.h"
@@ -220,6 +221,13 @@ private slots:
     void testDirtyRectRecomposeMatchesFullRecompose();
     void testAbstractLoggerMoveTransfersStreams();
     void testGlobalShortcutSyncHotkeysRuns();
+    void testArrowToolReversedHeadDanglingRefAndCopy();
+    void testCircleCountClampAndCopyOutline();
+    void testLauncherBackslashDigitPath();
+    void testCaptureWidgetFailedGrabNoCrash();
+    void testCreatePinRejectsNullCapture();
+    void testHitTestDoesNotRepaintNearMissAtFarRadius();
+    void testEffectCacheIgnoresAboveLayerEdits();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
     void testSetShortcutDialogCloseEventDoesNotSelfDelete();
@@ -4325,6 +4333,288 @@ void SlickShotTests::testQtRuntimeDeployedForStandaloneLaunch()
                           .arg(releaseDll)));
 }
 #endif
+
+void SlickShotTests::testArrowToolReversedHeadDanglingRefAndCopy()
+{
+    // Regression (audit H1/M2/M8): points() returns by value, so binding
+    // const QPoint& to a subobject of that temporary dangled past the
+    // statement. The fix copies the pair once and takes values. Hammer the
+    // reversed path with stack churn between iterations; bounds must stay
+    // identical every time. copy() must also latch m_reverseArrow instead of
+    // re-reading live config.
+    ConfigHandler config;
+    const bool origReverse = config.reverseArrow();
+    config.setReverseArrow(true);
+
+    ArrowTool arrow;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    ctx.mousePos = QPoint(20, 20);
+    arrow.drawStart(ctx);
+    arrow.drawMove(QPoint(200, 160));
+    arrow.drawEnd(QPoint(200, 160));
+
+    QPixmap canvas(300, 300);
+    canvas.fill(Qt::white);
+    QRect expected;
+    for (int i = 0; i < 200; ++i) {
+        // Fill the stack where the old temporary lived.
+        volatile int sink = 0;
+        for (int j = 0; j < 64; ++j) {
+            sink += j * i;
+        }
+        Q_UNUSED(sink)
+        {
+            QPainter painter(&canvas);
+            arrow.process(painter, canvas);
+        }
+        const QRect bounds = arrow.boundingRect();
+        QVERIFY(bounds.isValid());
+        if (i == 0) {
+            expected = bounds;
+        } else {
+            QCOMPARE(bounds, expected);
+        }
+    }
+
+    config.setReverseArrow(false);
+    std::unique_ptr<CaptureTool> copy(arrow.copy());
+    QVERIFY(copy != nullptr);
+    QPixmap copyCanvas(300, 300);
+    copyCanvas.fill(Qt::white);
+    QPainter painter(&copyCanvas);
+    copy->process(painter, copyCanvas);
+    QCOMPARE(copy->boundingRect(), expected);
+
+    config.setReverseArrow(origReverse);
+}
+
+void SlickShotTests::testCircleCountClampAndCopyOutline()
+{
+    // Regression (audit M1/M2): the unsigned counter wrapped to UINT_MAX on
+    // a decrement at 1, drawStart assigned before clamping, and copy()
+    // lost the latched outline setting.
+    CircleCountTool tool;
+    tool.setCount(0);
+    QCOMPARE(tool.count(), 1);
+    tool.setCount(-5);
+    QCOMPARE(tool.count(), 1);
+    tool.setCount(1000);
+    QCOMPARE(tool.count(), 999);
+    tool.setCount(7);
+    QCOMPARE(tool.count(), 4 + 3);
+
+    ConfigHandler config;
+    const bool origOutline = config.drawCircleCounterOutline();
+    config.setDrawCircleCounterOutline(true);
+    CircleCountTool outlined;
+    config.setDrawCircleCounterOutline(false);
+
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(10, 10);
+    ctx.toolSize = 1;
+    ctx.circleCount = 3;
+    outlined.drawStart(ctx);
+    outlined.drawEnd(QPoint(11, 11));
+    QCOMPARE(outlined.count(), 3);
+
+    // copy() must latch the outline drawn by the source (true) instead of
+    // re-reading the live config (now false): paints must be identical.
+    std::unique_ptr<CaptureTool> copy(outlined.copy());
+    QVERIFY(copy != nullptr);
+    QCOMPARE(copy->count(), outlined.count());
+
+    QPixmap canvas(120, 120);
+    QPixmap copyCanvas(120, 120);
+    canvas.fill(Qt::white);
+    copyCanvas.fill(Qt::white);
+    {
+        QPainter p(&canvas);
+        outlined.process(p, canvas);
+    }
+    {
+        QPainter p(&copyCanvas);
+        copy->process(p, copyCanvas);
+    }
+    QVERIFY(outlined.boundingRect().isValid());
+    QCOMPARE(canvas.toImage(), copyCanvas.toImage());
+
+    config.setDrawCircleCounterOutline(origOutline);
+}
+
+void SlickShotTests::testLauncherBackslashDigitPath()
+{
+    // Regression (audit M3): QString::replace(regex, path) treats \1 in the
+    // replacement as a capture backref and mangles temp paths.
+    const QString path = QStringLiteral("C:\\Users\\1admin\\shot.png");
+    const QStringList args =
+      launcherutils::commandArguments(QStringLiteral("viewer %"), path);
+    QCOMPARE(args.size(), 2);
+    QCOMPARE(args.at(1), path);
+
+    const QStringList inlineArgs = launcherutils::commandArguments(
+      QStringLiteral("viewer --input=%1"), path);
+    QCOMPARE(inlineArgs.size(), 2);
+    QCOMPARE(inlineArgs.at(1), QStringLiteral("--input=") + path);
+}
+
+void SlickShotTests::testCaptureWidgetFailedGrabNoCrash()
+{
+    // Regression (audit H2): a CaptureWidget whose constructor grab failed
+    // is a live widget with null panel/selection/colorPicker members. Any
+    // event must be swallowed instead of dereferencing them.
+    CaptureRequest req(CaptureRequest::GRAPHICAL_MODE);
+    req.setSelectedMonitor(99999);
+    CaptureWidget* widget = new CaptureWidget(req, true, nullptr);
+    QVERIFY(!widget->isCaptureValid());
+    widget->showxywh();
+    widget->resize(10, 10);
+    widget->move(0, 0);
+    QTest::mousePress(widget, Qt::LeftButton, Qt::NoModifier, QPoint(1, 1));
+    QTest::mouseRelease(widget, Qt::LeftButton, Qt::NoModifier, QPoint(1, 1));
+    QTest::mouseMove(widget, QPoint(2, 2));
+    QTest::mouseDClick(widget, Qt::LeftButton, Qt::NoModifier, QPoint(1, 1));
+    QTest::keyPress(widget, Qt::Key_A);
+    QTest::keyRelease(widget, Qt::Key_A);
+    QTest::keyClick(widget, Qt::Key_Escape);
+    // Direct slot invocation (D2): cancel() dereferences m_selection, which
+    // is null on the stub -- it must be swallowed like every other slot.
+    // (cancel is a private slot; invoke it by name.)
+    QMetaObject::invokeMethod(widget, "cancel");
+    delete widget;
+}
+
+void SlickShotTests::testCreatePinRejectsNullCapture()
+{
+    // Regression (audit M5): pinning a null capture created a 14x14 empty
+    // window. createPin/createLocalPin/attachPin must refuse it.
+#if defined(Q_OS_WIN)
+    const bool hadPins = FlameshotDaemon::hasLocalPins();
+    FlameshotDaemon::createLocalPin(QPixmap(), QRect(0, 0, 8, 8));
+    QCOMPARE(FlameshotDaemon::hasLocalPins(), hadPins);
+#endif
+    FlameshotDaemon::createPin(QPixmap(), QRect(0, 0, 8, 8));
+#if defined(Q_OS_WIN)
+    QCOMPARE(FlameshotDaemon::hasLocalPins(), hadPins);
+#endif
+}
+
+void SlickShotTests::testHitTestDoesNotRepaintNearMissAtFarRadius()
+{
+    // Regression (audit L1 + review D4): find() must not repaint the near
+    // square when re-testing a candidate at the far radius, but must still
+    // test the ring outside it (pixels 4-5px from the click) and preserve
+    // top-down z-order. The rectangle below is filled by its thick stroke
+    // out to x46/y46 (drawStart 20,20 -> drawEnd 40,40, toolSize 12).
+    QObject owner;
+    CaptureToolObjects objects(&owner);
+    auto* rect = new RectangleTool(&owner);
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 12;
+    ctx.mousePos = QPoint(20, 20);
+    rect->drawStart(ctx);
+    rect->drawMove(QPoint(40, 40));
+    rect->drawEnd(QPoint(40, 40));
+    objects.append(rect);
+
+    // (48,48) sits inside bounds+3 (the stroke fill reaches 46, bounds+3
+    // contains the click), so the near pass paints it and misses; the far
+    // pass re-tests only the ring outside the near square. The ring at
+    // 4-5px from (48,48) (x43..44 / y43..44) is outside the fill (<=46
+    // boundary is x46 -- the ring columns 43..52 include x44..46 which are
+    // painted... the corner region is empty), so this is a miss with two
+    // paints, the second ring-only. The near square is never repainted.
+    const int miss = objects.find(QPoint(48, 48), QSize(300, 300));
+    QCOMPARE(miss, -1);
+    QCOMPARE(objects.hitTestPatchCount(), 2);
+
+    // D4 ring hit: (50,30) -- its near square (47..53, 27..33) misses the
+    // fill ending at x46, so the near pass paints and misses; the far ring
+    // (x45..46 are 4-5px out) hits. Under the old skip-near-tested bug this
+    // found nothing. Exactly two paints (near full + far ring-only).
+    const int ringHit = objects.find(QPoint(50, 30), QSize(300, 300));
+    QVERIFY(ringHit >= 0);
+    QCOMPARE(objects.hitTestPatchCount(), 2);
+
+    // A click on the stroke itself: found in the first pass that reaches it.
+    const int hit = objects.find(QPoint(21, 30), QSize(300, 300));
+    QVERIFY(hit >= 0);
+    QVERIFY(objects.hitTestPatchCount() <= 1);
+
+    // A click far outside every bounds: no candidate is ever painted.
+    const int farMiss = objects.find(QPoint(200, 200), QSize(300, 300));
+    QCOMPARE(farMiss, -1);
+    QCOMPARE(objects.hitTestPatchCount(), 0);
+}
+
+void SlickShotTests::testEffectCacheIgnoresAboveLayerEdits()
+{
+    // Regression (audit M7): effect tools keyed their cache on the global
+    // compose generation, so ANY recompose (undo, moving an unrelated
+    // above-layer, selection commit) recomputed the per-pixel noise /
+    // invert readback. The key is now the below-layer version.
+    QObject owner;
+    CaptureToolObjects objects(&owner);
+
+    auto* invert = new InvertTool(&owner);
+    CaptureContext ctx;
+    ctx.color = Qt::black;
+    ctx.toolSize = 1;
+    ctx.mousePos = QPoint(5, 5);
+    invert->drawStart(ctx);
+    invert->drawMove(QPoint(25, 25));
+    invert->drawEnd(QPoint(25, 25));
+    objects.append(invert);
+
+    auto* rectAbove = new RectangleTool(&owner);
+    ctx.mousePos = QPoint(30, 30);
+    rectAbove->drawStart(ctx);
+    rectAbove->drawMove(QPoint(50, 50));
+    rectAbove->drawEnd(QPoint(50, 50));
+    objects.append(rectAbove);
+
+    QPixmap canvas(80, 80);
+    canvas.fill(QColor(10, 20, 30));
+    QPixmap first = canvas;
+    objects.composeRange(first, 0, objects.size());
+    const QImage expected = first.toImage();
+
+    // The below-version must NOT advance when only the layer above changes,
+    // and MUST advance when a layer below (here: no layer below the invert,
+    // so touch its own position) changes content. This is the recompute-
+    // avoidance assertion (D1): pixel equality alone passed even when the
+    // optimization was inert.
+    const quint64 belowV1 = objects.belowLayerVersion(1);
+    QVERIFY(belowV1 != 0);
+
+    // Move only the layer ABOVE the invert and recompose: same pixels AND
+    // the invert's below-version is untouched (cache engages).
+    auto moved = objects.at(1);
+    QVERIFY(!moved.isNull());
+    moved->move(QPoint(70, 60));
+    objects.touchLayer(1);
+    QCOMPARE(objects.belowLayerVersion(1), belowV1);
+    QPixmap second = canvas;
+    objects.composeRange(second, 0, objects.size());
+    const QImage movedImage = second.toImage();
+    QVERIFY(movedImage.pixelColor(15, 15) == expected.pixelColor(15, 15));
+    QCOMPARE(objects.belowLayerVersion(1), belowV1);
+
+    // Editing the invert layer itself (content below every layer above it,
+    // and its own sampled region) must advance the version and recompute.
+    auto self = objects.at(0);
+    QVERIFY(!self.isNull());
+    self->move(QPoint(6, 6));
+    objects.touchLayer(0);
+    QVERIFY(objects.belowLayerVersion(1) != belowV1);
+    QPixmap third = canvas;
+    objects.composeRange(third, 0, objects.size());
+    const QImage belowImage = third.toImage();
+    QVERIFY(belowImage.pixelColor(15, 15) != expected.pixelColor(15, 15) ||
+            belowImage.pixelColor(26, 26) != expected.pixelColor(26, 26));
+}
 
 QTEST_MAIN(SlickShotTests)
 #include "tst_slickshot.moc"

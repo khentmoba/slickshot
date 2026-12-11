@@ -838,6 +838,14 @@ QPixmap ScreenGrabber::cropToMonitor(const QPixmap& fullScreenshot,
     // Linux (both X11 and Wayland via freedesktop portal):
     // Use logical coordinate-based cropping since portal returns full
     // desktop
+    if (totalLogicalWidth <= 0 || totalLogicalHeight <= 0) {
+        // Degenerate/offline screen geometry: dividing would give inf and
+        // qRound(inf) is UB. Fail the grab like the empty-crop check below.
+        if (ok != nullptr) {
+            *ok = false;
+        }
+        return QPixmap();
+    }
     qreal screenshotScaleX = (qreal)fullScreenshot.width() / totalLogicalWidth;
     qreal screenshotScaleY =
       (qreal)fullScreenshot.height() / totalLogicalHeight;

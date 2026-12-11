@@ -5,6 +5,8 @@
 
 #include <QPixmap>
 
+#include <windows.h>
+
 class QImage;
 class QScreen;
 
@@ -53,6 +55,20 @@ QPixmap grabScreen(QScreen* screen);
  * the monitor is not in HDR mode.
  */
 void warmUpScreen(QScreen* screen);
+
+/**
+ * @brief Warms the desktop duplication for a monitor handle.
+ *
+ * Same as warmUpScreen() but takes the POD HMONITOR, so the daemon can
+ * snapshot handles on the GUI thread and warm them on a worker thread
+ * without racing QScreen lifetimes (QPointer is not thread-safe).
+ */
+void warmUpMonitor(HMONITOR monitor);
+
+/**
+ * @brief Resolves @p screen's HMONITOR handle (POD, thread-safe to copy).
+ */
+HMONITOR monitorHandleFor(QScreen* screen);
 
 /**
  * @brief Drops the cached HDR verdicts (see grabScreen caching).

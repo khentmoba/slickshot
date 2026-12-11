@@ -312,11 +312,22 @@ ConfigHandler::ConfigHandler()
     if (firstInitialization && qApp != nullptr) {
         // check for error every time the file changes
         m_configWatcher.reset(new QFileSystemWatcher());
-        qAddPostRoutine([]() { ConfigHandler::m_configWatcher.reset(); });
+        // Re-arm firstInitialization at teardown: main() deletes the
+        // QCoreApplication and creates a QApplication for GUI modes, and the
+        // watcher/timer statics are reset here while the flag stayed latched,
+        // so fileChanged (hotkey re-registration, error re-check, cache
+        // invalidation) never fired again in that process.
+        qAddPostRoutine([]() {
+            ConfigHandler::m_configWatcher.reset();
+            firstInitialization = true;
+        });
         m_errorCheckTimer.reset(new QTimer());
         m_errorCheckTimer->setSingleShot(true);
         m_errorCheckTimer->setInterval(150);
-        qAddPostRoutine([]() { ConfigHandler::m_errorCheckTimer.reset(); });
+        qAddPostRoutine([]() {
+            ConfigHandler::m_errorCheckTimer.reset();
+            firstInitialization = true;
+        });
         connect(m_errorCheckTimer.data(),
                 &QTimer::timeout,
                 m_errorCheckTimer.data(),

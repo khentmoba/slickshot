@@ -888,6 +888,16 @@ void Flameshot::exportCapture(const QPixmap& capture,
     int tasks = req.tasks(), mode = req.captureMode();
     QString path = req.path();
 
+    // A null capture (e.g. selectedScreenshotArea() found the selection
+    // empty after clipping) can satisfy no task: pinning it would show an
+    // empty window and emitting captureTaken would report a false success.
+    if (capture.isNull()) {
+        AbstractLogger::error()
+          << QObject::tr("Capture is empty; nothing to export.");
+        emit captureFailed();
+        return;
+    }
+
     // The help text promises geometry output is suppressed when raw is set.
     if ((tasks & CR::PRINT_GEOMETRY) && !(tasks & CR::PRINT_RAW)) {
         // Negative-origin monitors print a signed coordinate ("WxH-X-Y") so

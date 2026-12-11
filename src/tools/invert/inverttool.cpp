@@ -131,7 +131,10 @@ void InvertTool::process(QPainter& painter, const QPixmap& pixmap)
     // invisible to the entry sample. The compose generation (bumped by
     // every composeRange) closes that hole by forcing a recompute on the
     // next compose.
-    const quint64 generation = CaptureToolObjects::composeGeneration();
+    // Key on the BELOW-layer version (see PixelateTool::process): edits above
+    // this invert cannot change its sampled pixels and must not force the
+    // copy+invert readback; edits at or below it advance the key.
+    const quint64 generation = CaptureToolObjects::currentBelowVersion();
     if (!m_hasEntrySourceKey || m_entryComposeGeneration != generation) {
         m_entrySourceKey = pixmap.cacheKey();
         m_entryComposeGeneration = generation;
