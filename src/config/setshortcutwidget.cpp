@@ -45,19 +45,14 @@ SetShortcutDialog::SetShortcutDialog(QDialog* parent,
       tr("Press Esc to cancel or Backspace to disable the keyboard shortcut.");
 #endif
 
-    auto restartMessageAdded = false;
-    if ((shortcutName == "TAKE_SCREENSHOT" ||
-         shortcutName == "TAKE_SCREENSHOT_INSTANT" ||
-         shortcutName == "TAKE_SCREENSHOT_NO_OVERLAY") &&
-        restartMessageAdded == false) {
+    const bool needsRestartMessage =
+      shortcutName == "TAKE_SCREENSHOT" ||
+      shortcutName == "TAKE_SCREENSHOT_INSTANT" ||
+      shortcutName == "TAKE_SCREENSHOT_NO_OVERLAY" ||
+      shortcutName == "SCREENSHOT_HISTORY";
+    if (needsRestartMessage) {
         msg +=
           "\n" + tr("SlickShot must be restarted for changes to take effect.");
-        restartMessageAdded = true;
-    }
-    if (shortcutName == "SCREENSHOT_HISTORY" && restartMessageAdded == false) {
-        msg +=
-          "\n" + tr("SlickShot must be restarted for changes to take effect.");
-        restartMessageAdded = true;
     }
 
     auto* infoBottom = new QLabel(msg);
