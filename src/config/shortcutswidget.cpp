@@ -140,7 +140,11 @@ void ShortcutsWidget::onShortcutCellClicked(int row, int col)
         // make the unconditional delete a double-free).
         QPointer<SetShortcutDialog> setShortcutDialog =
           new SetShortcutDialog(nullptr, shortcutName);
-        if (setShortcutDialog && 0 != setShortcutDialog->exec()) {
+        const int execResult =
+          setShortcutDialog ? setShortcutDialog->exec() : QDialog::Rejected;
+        // Re-check: a dialog that gained WA_DeleteOnClose self-deletes in
+        // accept()/close() before exec() returns, nulling the QPointer.
+        if (setShortcutDialog && 0 != execResult) {
             QKeySequence shortcutValue = setShortcutDialog->shortcut();
 
             // set no shortcut is Backspace

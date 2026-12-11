@@ -32,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
+#include <QTimer>
 #include <QVersionNumber>
 #include <QWheelEvent>
 #include <QWidget>
@@ -3592,16 +3593,26 @@ void SlickShotTests::testPinRotatePreservesDevicePixelRatio()
 void SlickShotTests::testSetShortcutDialogCloseEventDoesNotSelfDelete()
 {
     // Regression: the caller owns the dialog and deletes it after exec().
-    // If SetShortcutDialog ever gained WA_DeleteOnClose, a close() event
-    // (title-bar X) would self-delete it and the caller's unconditional
-    // delete would double-free. The dialog must survive close().
+    // If SetShortcutDialog ever gained WA_DeleteOnClose (or is destroyed
+    // during exec()), the caller's post-exec read/delete must not touch a
+    // dead pointer: the QPointer guards both, and close() must not
+    // self-delete the dialog today.
     QPointer<SetShortcutDialog> dialog =
       new SetShortcutDialog(nullptr, QStringLiteral("TAKE_SCREENSHOT"));
     QVERIFY(!dialog.isNull());
     dialog->close();
     QVERIFY(!dialog.isNull());
-    delete dialog;
+
+    // Simulate the caller sequence with the attribute force-set (as a
+    // future WA_DeleteOnClose would behave): exec() must reject on close,
+    // the dialog self-deletes, and the QPointer-guarded delete is a no-op.
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->show();
+    QCoreApplication::processEvents();
+    QTimer::singleShot(0, dialog.data(), &QDialog::reject);
+    QCOMPARE(dialog->exec(), static_cast<int>(QDialog::Rejected));
     QVERIFY(dialog.isNull());
+    delete dialog; // QPointer is null; must be a safe no-op
 }
 
 void SlickShotTests::testScaleThumbnailScalesToPreviewBox()
