@@ -161,7 +161,7 @@ void ShortcutsWidget::onShortcutCellClicked(int row, int col)
                 populateInfoTable();
             }
         }
-        delete setShortcutDialog; // no-op if already self-deleted
+        delete setShortcutDialog;
     }
 }
 
