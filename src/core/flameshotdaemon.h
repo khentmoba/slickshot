@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QObject>
 
+#include <thread>
+
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QtDBus/QDBusAbstractAdaptor>
 #endif
@@ -73,6 +75,7 @@ signals:
 
 private:
     FlameshotDaemon();
+    ~FlameshotDaemon() override;
     void quitIfIdle();
     bool ownsClipboard() const;
     void attachPin(const QPixmap& pixmap, QRect geometry);
@@ -104,6 +107,13 @@ private:
     bool m_hostingClipboard;
     QList<QWidget*> m_widgets;
     TrayIcon* m_trayIcon;
+#if defined(Q_OS_WIN)
+    // HDR duplication warm-up worker (see the ctor timer). The daemon is
+    // leaked and never destroyed on quit, so the join runs from a
+    // qAddPostRoutine registered in the ctor; this destructor only joins
+    // as a backstop.
+    std::thread m_hdrWarmThread;
+#endif
 
 #if !defined(DISABLE_UPDATE_CHECKER)
     QString m_appLatestUrl;

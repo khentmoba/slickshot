@@ -46,6 +46,9 @@ QString PixelateTool::description() const
 
 QRect PixelateTool::boundingRect() const
 {
+    if (!isValid()) {
+        return {};
+    }
     return QRect(points().first, points().second).normalized();
 }
 

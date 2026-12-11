@@ -112,8 +112,13 @@ bool coversWholeScreen(const QRect& region)
     return false;
 }
 
-QRect regionInDesktopPixmap(const QRect& region, const QPixmap& pixmap)
+// Extracts @p region from a desktop pixmap. Windows composes monitors at
+// physical sizes, so the region is built from per-monitor fragments:
+// the bounding-box union of a cross-monitor region would include gap
+// pixels belonging to no monitor (offset/stacked layouts).
+QPixmap extractRegionFromDesktop(const QRect& region, const QPixmap& pixmap)
 {
+#if defined(Q_OS_WIN)
     QList<QRect> logicalScreens;
     QList<qreal> screenDprs;
     const QList<QScreen*> screens = QGuiApplication::screens();
@@ -121,18 +126,17 @@ QRect regionInDesktopPixmap(const QRect& region, const QPixmap& pixmap)
         logicalScreens.append(screen->geometry());
         screenDprs.append(screen->devicePixelRatio());
     }
-
-#if defined(Q_OS_WIN)
     // windowsScreenshot() composes each monitor at its physical size.
-    return GeometryUtils::logicalToPhysicalDesktop(
+    const QList<QRect> parts = GeometryUtils::logicalToPhysicalDesktopParts(
       region,
       logicalScreens,
       ScreenGrabber::computePhysicalScreenRects(logicalScreens, screenDprs));
+    return GeometryUtils::extractRegionFromDesktopPixmap(pixmap, parts);
 #else
     // macOS and the Unix paths composite into one uniform-DPR pixmap.
     QRect desktopLogical;
-    for (const QRect& geometry : logicalScreens) {
-        desktopLogical = desktopLogical.united(geometry);
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktopLogical = desktopLogical.united(screen->geometry());
     }
     const QRect local =
       region.translated(-desktopLogical.topLeft())
@@ -144,8 +148,14 @@ QRect regionInDesktopPixmap(const QRect& region, const QPixmap& pixmap)
     // `local` is already 0-based in pixmap space; it must NOT be translated
     // back, or a secondary monitor left of the primary crops outside the
     // pixmap. The caller copies directly from the returned rect.
-    return GeometryUtils::logicalToPixmap(
+    const QRect crop = GeometryUtils::logicalToPixmap(
       local, GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical));
+    if (crop.isEmpty()) {
+        return {};
+    }
+    QPixmap result = pixmap.copy(crop);
+    result.setDevicePixelRatio(pixmap.devicePixelRatio());
+    return result;
 #endif
 }
 
@@ -590,12 +600,13 @@ void Flameshot::instantCapture(const CaptureRequest& req)
         if (!lastRegion.isNull() &&
             (!ConfigHandler().ignoreWholeScreenLastRegion() ||
              !coversWholeScreen(lastRegion))) {
-            const QRect crop = regionInDesktopPixmap(lastRegion, capture);
-            if (crop.isEmpty()) {
+            QPixmap regionCapture =
+              extractRegionFromDesktop(lastRegion, capture);
+            if (regionCapture.isNull()) {
                 emit captureFailed();
                 return;
             }
-            capture = capture.copy(crop);
+            capture = regionCapture;
             selection = lastRegion;
         }
     }
@@ -865,9 +876,18 @@ void Flameshot::exportCapture(const QPixmap& capture,
 
     // The help text promises geometry output is suppressed when raw is set.
     if ((tasks & CR::PRINT_GEOMETRY) && !(tasks & CR::PRINT_RAW)) {
-        QTextStream(stdout)
-          << selection.width() << "x" << selection.height() << "+"
-          << selection.x() << "+" << selection.y() << "\n";
+        // Negative-origin monitors print a signed coordinate ("WxH-X-Y") so
+        // the output matches the documented format instead of "WxH+-1920+100".
+        const QString xText =
+          selection.x() < 0 ? QString::number(selection.x())
+                            : QStringLiteral("+") +
+                                QString::number(selection.x());
+        const QString yText =
+          selection.y() < 0 ? QString::number(selection.y())
+                            : QStringLiteral("+") +
+                                QString::number(selection.y());
+        QTextStream(stdout) << selection.width() << "x" << selection.height()
+                            << xText << yText << "\n";
     }
 
     bool saveFailed = false;

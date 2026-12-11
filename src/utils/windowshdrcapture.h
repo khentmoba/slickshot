@@ -42,6 +42,19 @@ namespace WindowsHdrCapture {
 QPixmap grabScreen(QScreen* screen);
 
 /**
+ * @brief Warms the desktop duplication for the monitor behind @p screen
+ * without converting to a pixmap on the caller's thread.
+ *
+ * Resolves the DXGI output for @p screen's HMONITOR via DisplayConfig, then
+ * runs the acquisition (including the first-touch frame wait) off the GUI
+ * thread and discards the frame, so the first real capture reuses a ready
+ * duplication with a 0 ms frame wait instead of paying the wait on the
+ * activation path. Safe to call from a worker thread; returns quickly when
+ * the monitor is not in HDR mode.
+ */
+void warmUpScreen(QScreen* screen);
+
+/**
  * @brief Drops the cached HDR verdicts (see grabScreen caching).
  *
  * Call after display changes (e.g. on WM_DISPLAYCHANGE) so a monitor that
