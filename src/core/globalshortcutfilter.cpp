@@ -88,10 +88,8 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
         static bool prntScrSawUp = false;
         static bool intlBackslashSawUp = false;
         const bool sDownNow = (GetAsyncKeyState('S') & 0x8000) != 0;
-        const bool prntDownNow =
-          (GetAsyncKeyState(VK_SNAPSHOT) & 0x8000) != 0;
-        const bool intlDownNow =
-          (GetAsyncKeyState(VK_OEM_102) & 0x8000) != 0;
+        const bool prntDownNow = (GetAsyncKeyState(VK_SNAPSHOT) & 0x8000) != 0;
+        const bool intlDownNow = (GetAsyncKeyState(VK_OEM_102) & 0x8000) != 0;
         // vkCode is always uppercase; 's' would be VK_F4.
         const bool isSKey = (pKey->vkCode == 'S');
         if (!isSKey && !sDownNow) {

@@ -2475,8 +2475,7 @@ void CaptureWidget::drawObjectSelection()
             // in; never feed that back as the user-facing tool size, or every
             // select-then-adjust cycle drifts the persisted size up.
             if (toolItem->type() == CaptureTool::TYPE_MARKER) {
-                userSize =
-                  qMax(1, userSize - MarkerTool::kThicknessPadding);
+                userSize = qMax(1, userSize - MarkerTool::kThicknessPadding);
             }
             m_context.toolSize = userSize;
         }
