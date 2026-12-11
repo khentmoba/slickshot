@@ -4489,8 +4489,8 @@ void SlickShotTests::testCreatePinRejectsNullCapture()
 {
     // Regression (audit M5): pinning a null capture created a 14x14 empty
     // window. createPin/createLocalPin/attachPin must refuse it.
-    const bool hadPins = FlameshotDaemon::hasLocalPins();
 #if defined(Q_OS_WIN)
+    const bool hadPins = FlameshotDaemon::hasLocalPins();
     FlameshotDaemon::createLocalPin(QPixmap(), QRect(0, 0, 8, 8));
     QCOMPARE(FlameshotDaemon::hasLocalPins(), hadPins);
 #endif
