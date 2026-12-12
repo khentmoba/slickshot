@@ -244,7 +244,7 @@ void SelectionWidget::parentMouseReleaseEvent(QMouseEvent* e)
 
 void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
 {
-    updateCursor();
+    updateCursor(e->pos());
 
     if (e->buttons() != Qt::LeftButton) {
         return;
@@ -631,41 +631,56 @@ void SelectionWidget::updateAreas()
 
 void SelectionWidget::updateCursor()
 {
+    updateCursor(parentWidget()->mapFromGlobal(QCursor::pos()));
+}
+
+void SelectionWidget::updateCursor(const QPoint& localPos)
+{
     SideType mouseSide = m_activeSide;
     if (!m_activeSide) {
-        mouseSide = getMouseSide(parentWidget()->mapFromGlobal(QCursor::pos()));
+        mouseSide = getMouseSide(localPos);
     }
+
+    const auto applyCursor = [this](const QCursor& wanted) {
+        // updateCursor() runs per mouse-move; re-applying the same cursor
+        // is pure overhead (a QCursor is constructed and re-set to the
+        // window manager every time). Compare the full QCursor, not just
+        // shape, so a same-shape pixmap replacement is not skipped.
+        if (!(cursor() == wanted)) {
+            setCursor(wanted);
+        }
+    };
 
     switch (mouseSide) {
         case TOPLEFT_SIDE:
-            setCursor(Qt::SizeFDiagCursor);
+            applyCursor(Qt::SizeFDiagCursor);
             break;
         case BOTTOMRIGHT_SIDE:
-            setCursor(Qt::SizeFDiagCursor);
+            applyCursor(Qt::SizeFDiagCursor);
             break;
         case TOPRIGHT_SIDE:
-            setCursor(Qt::SizeBDiagCursor);
+            applyCursor(Qt::SizeBDiagCursor);
             break;
         case BOTTOMLEFT_SIDE:
-            setCursor(Qt::SizeBDiagCursor);
+            applyCursor(Qt::SizeBDiagCursor);
             break;
         case LEFT_SIDE:
-            setCursor(Qt::SizeHorCursor);
+            applyCursor(Qt::SizeHorCursor);
             break;
         case RIGHT_SIDE:
-            setCursor(Qt::SizeHorCursor);
+            applyCursor(Qt::SizeHorCursor);
             break;
         case TOP_SIDE:
-            setCursor(Qt::SizeVerCursor);
+            applyCursor(Qt::SizeVerCursor);
             break;
         case BOTTOM_SIDE:
-            setCursor(Qt::SizeVerCursor);
+            applyCursor(Qt::SizeVerCursor);
             break;
         default:
             if (m_activeSide) {
-                setCursor(Qt::ClosedHandCursor);
+                applyCursor(Qt::ClosedHandCursor);
             } else {
-                setCursor(m_idleCentralCursor);
+                applyCursor(m_idleCentralCursor);
                 return;
             }
             break;

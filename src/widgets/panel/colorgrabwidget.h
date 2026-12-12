@@ -3,6 +3,7 @@
 #include <QTimer>
 #include <QWidget>
 
+class QScreen;
 class SidePanelWidget;
 class OverlayMessage;
 
@@ -31,7 +32,12 @@ private:
     void showEvent(QShowEvent* event) override;
 
     QPoint cursorPos() const;
+    // Reused across the per-move queries in one event: resolve the current
+    // screen once (QGuiAppCurrentScreen does a cursor read + screen lookup)
+    // instead of once per cursorPos()/physicalPixelAt() call.
+    QScreen* currentScreen() const;
     QColor getColorAtPoint(const QPoint& point) const;
+    QColor getColorAtPoint(const QPoint& point, QScreen* screen) const;
     void setExtraZoomActive(bool active);
     void setMagnifierActive(bool active);
     void updateWidget();

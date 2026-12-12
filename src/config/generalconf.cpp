@@ -155,6 +155,20 @@ void GeneralConf::_updateComponents(bool allowEmptySavePath)
     m_undoLimit->setValue(config.undoLimit());
     m_arrowMoveStep->setValue(config.arrowMoveStep());
     m_arrowResizeStep->setValue(config.arrowResizeStep());
+    m_xywhTimeout->setValue(
+      config.value(QStringLiteral("showSelectionGeometryHideTime")).toInt());
+    m_jpegQuality->setValue(config.jpegQuality());
+    m_insecurePixelate->setChecked(config.insecurePixelate());
+    const int geoPos = m_selectGeometryLocation->findData(
+      config.value(QStringLiteral("showSelectionGeometry")).toInt());
+    if (geoPos >= 0) {
+        m_selectGeometryLocation->setCurrentIndex(geoPos);
+    }
+    m_setSaveAsFileExtension->setCurrentIndex(
+      m_setSaveAsFileExtension->findText(config.saveAsFileExtension()));
+#ifdef ENABLE_IMGUR
+    m_uploadClientKey->setText(config.uploadClientSecret());
+#endif
 
     if (allowEmptySavePath || !config.savePath().isEmpty()) {
         m_savePath->setText(config.savePath());

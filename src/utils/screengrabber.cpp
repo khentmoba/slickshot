@@ -635,7 +635,6 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
     }
     setHighlightedMonitorPreview(initialPreviewIndex);
 
-    monitorPreviews->setLayout(containerLayout);
     monitorPreviews->adjustSize();
 
     if (QScreen* primaryScreen = QGuiApplication::primaryScreen()) {

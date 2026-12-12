@@ -18,16 +18,21 @@ CaptureToolObjects::CaptureToolObjects(CaptureToolObjects&& other) noexcept
   , m_versionCounter(other.m_versionCounter)
 {}
 
-CaptureToolObjects& CaptureToolObjects::operator=(
-  CaptureToolObjects&& other) noexcept
+CaptureToolObjects::CaptureToolObjects(const CaptureToolObjects& other)
+  : QObject(other.parent())
 {
-    if (this != &other) {
-        clear();
-        m_captureToolObjects = std::exchange(other.m_captureToolObjects, {});
-        m_layerVersions = std::exchange(other.m_layerVersions, {});
-        m_versionCounter = other.m_versionCounter;
+    // Deep-copy the tools (same contract as copy assignment): the deleted
+    // QObject copy constructor cannot be used for the by-value undo
+    // parameter, but a plain copy would alias tool instances.
+    m_captureToolObjects.reserve(other.m_captureToolObjects.size());
+    for (const auto& item : other.m_captureToolObjects) {
+        if (item.isNull()) {
+            continue;
+        }
+        m_captureToolObjects.append(item->copy(item->parent()));
     }
-    return *this;
+    m_layerVersions = other.m_layerVersions;
+    m_versionCounter = other.m_versionCounter;
 }
 
 CaptureToolObjects::~CaptureToolObjects()
@@ -405,6 +410,18 @@ CaptureToolObjects& CaptureToolObjects::operator=(
     m_layerVersions.resize(m_captureToolObjects.size());
     for (int i = 0; i < m_layerVersions.size(); ++i) {
         m_layerVersions[i] = ++m_versionCounter;
+    }
+    return *this;
+}
+
+CaptureToolObjects& CaptureToolObjects::operator=(
+  CaptureToolObjects&& other) noexcept
+{
+    if (this != &other) {
+        clear();
+        m_captureToolObjects = std::exchange(other.m_captureToolObjects, {});
+        m_layerVersions = std::exchange(other.m_layerVersions, {});
+        m_versionCounter = other.m_versionCounter;
     }
     return *this;
 }

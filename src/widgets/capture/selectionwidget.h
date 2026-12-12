@@ -81,6 +81,7 @@ public slots:
 private:
     void updateAreas();
     void updateCursor();
+    void updateCursor(const QPoint& localPos);
     bool ensureVisibleForKeyboard();
     int acceleratedStep(int baseStep, int actionId);
     void moveByKeyboard(int dx, int dy);
