@@ -33,7 +33,8 @@ ColorGrabWidget::ColorGrabWidget(QPixmap* p, QWidget* parent)
     }
     // Keep a live pointer (not a copy) like the magnifier: the screenshot
     // is recomposed while annotating, and a by-value copy would sample
-    // colors from the pre-change plate.
+    // colors from the pre-change plate. Nulled by SidePanelWidget when the
+    // capture is torn down; all uses null-check it.
     m_pixmapPtr = p;
     m_pixmapKey = p->cacheKey();
     setAttribute(Qt::WA_DeleteOnClose);

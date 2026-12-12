@@ -9,19 +9,28 @@
 #define BASE_POINT_SIZE 8
 #define MAX_INFO_LENGTH 24
 
+namespace {
+// Audit D3: one namespace-scope flag shared by ctor and copy().
+thread_local bool s_skipConfigReads = false;
+} // namespace
+
 TextTool::TextTool(QObject* parent)
   : CaptureTool(parent)
   , m_size(1)
 {
     // Audit P7: read each setting once -- the old code read fontFamily
     // twice (two temporary ConfigHandler/QSettings constructions).
-    ConfigHandler config;
-    const QString fontFamily = config.fontFamily();
-    if (!fontFamily.isEmpty()) {
-        m_font.setFamily(fontFamily);
+    // Audit: copy() latches font/shadow via copyParams(); skip the reads
+    // on the undo-snapshot path (see copy()).
+    if (!s_skipConfigReads) {
+        ConfigHandler config;
+        const QString fontFamily = config.fontFamily();
+        if (!fontFamily.isEmpty()) {
+            m_font.setFamily(fontFamily);
+        }
+        m_shadow = config.drawTextShadow();
     }
     m_alignment = Qt::AlignLeft;
-    m_shadow = config.drawTextShadow();
 }
 
 TextTool::~TextTool()
@@ -204,7 +213,10 @@ QWidget* TextTool::configurationWidget()
 
 CaptureTool* TextTool::copy(QObject* parent)
 {
+    const bool prev = s_skipConfigReads;
+    s_skipConfigReads = true;
     auto* textTool = new TextTool(parent);
+    s_skipConfigReads = prev;
     // Do not wire the source's live config widget to the copy: undo snapshots
     // must stay frozen while the user keeps editing the live tool. A copy
     // builds its own configurationWidget() on demand when it needs one.

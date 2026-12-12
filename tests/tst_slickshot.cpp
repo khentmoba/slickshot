@@ -25,6 +25,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QSettings>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStandardPaths>
@@ -55,6 +56,7 @@
 #include "core/flameshotdaemon.h"
 #include "core/globalshortcutfilter.h"
 #include "core/qguiappcurrentscreen.h"
+#include "tools/accept/accepttool.h"
 #include "tools/arrow/arrowtool.h"
 #include "tools/capturecontext.h"
 #include "tools/capturetool.h"
@@ -243,6 +245,12 @@ private slots:
     void testFolderPickerStartDirUsesConfiguredPath();
     void testShortcutDialogEscRejectsAndModifierOnlyStaysOpen();
     void testCaptureWidgetPreviewGhostCleared();
+    void testAcceptToolClearsSelectionBeforeExport();
+    void testSizeChangeIsUndoable();
+    void testSidePanelColorChangeIsUndoable();
+    void testPinWidgetClampsOversizedAndOffscreenGeometry();
+    void testSymmetricalResizeGuards();
+    void testCaptureShortcutSuppressedWhileEditorFocused();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testWindowsHdrConvertParallelMatchesSerial();
@@ -2461,6 +2469,310 @@ void SlickShotTests::testArrowStepConfigAndSelectionWidget()
 
     config.setArrowMoveStep(origMove);
     config.setArrowResizeStep(origResize);
+}
+
+void SlickShotTests::testSymmetricalResizeGuards()
+{
+    // Audit: symResizeRight/Up must collapse at the center like Left/Down
+    // instead of teleporting to a 1x1 rect at the origin. m_resizeStep is
+    // latched at construction, so set the config BEFORE constructing.
+    // The widget must be visible for keyboard resize (hidden -> first call
+    // only re-shows at the existing bounds via ensureVisibleForKeyboard).
+    const int oldResize = ConfigHandler().arrowResizeStep();
+    ConfigHandler().setArrowResizeStep(10);
+
+    QWidget parent;
+    parent.resize(800, 600);
+    parent.show();
+    SelectionWidget selection(Qt::red, &parent);
+    selection.show();
+    QCoreApplication::processEvents();
+    QVERIFY(selection.isVisible());
+
+    // Normal symmetric growth still works (step 10 -> +-20px).
+    selection.setGeometry(QRect(100, 100, 40, 40));
+    selection.symResizeRight();
+    QCOMPARE(selection.geometry(), QRect(90, 100, 60, 40));
+
+    // Collapse past the center: width 12 with step 10 (12 - 20 < 1) must
+    // pin a 1px column at the center (QRect::center().x() = 105 for
+    // 100..111), never (0,0).
+    selection.setGeometry(QRect(100, 100, 12, 12));
+    selection.symResizeRight();
+    QCOMPARE(selection.geometry().width(), 1);
+    QCOMPARE(selection.geometry().left(), 105);
+    QCOMPARE(selection.geometry().top(), 100);
+    QCOMPARE(selection.geometry().height(), 12);
+    QVERIFY(selection.geometry().left() != 0);
+
+    selection.setGeometry(QRect(100, 100, 12, 12));
+    selection.symResizeUp();
+    QCOMPARE(selection.geometry().height(), 1);
+    QCOMPARE(selection.geometry().top(), 105);
+    QCOMPARE(selection.geometry().left(), 100);
+    QCOMPARE(selection.geometry().width(), 12);
+    QVERIFY(selection.geometry().top() != 0);
+
+    ConfigHandler().setArrowResizeStep(oldResize);
+}
+
+void SlickShotTests::testAcceptToolClearsSelectionBeforeExport()
+{
+    // Audit: Accept must clear selection handles before REQ_CAPTURE_DONE_OK,
+    // like Copy/Save/Pin, or handles get exported into the screenshot.
+    AcceptTool tool;
+    QSignalSpy spy(&tool, &CaptureTool::requestAction);
+    CaptureContext ctx;
+    QVERIFY(spy.isValid());
+    tool.pressed(ctx);
+    QCOMPARE(spy.count(), 3);
+    QCOMPARE(spy.at(0).at(0).value<CaptureTool::Request>(),
+             CaptureTool::REQ_CLEAR_SELECTION);
+    QCOMPARE(spy.at(1).at(0).value<CaptureTool::Request>(),
+             CaptureTool::REQ_CAPTURE_DONE_OK);
+    QCOMPARE(spy.at(2).at(0).value<CaptureTool::Request>(),
+             CaptureTool::REQ_CLOSE_GUI);
+}
+
+void SlickShotTests::testSizeChangeIsUndoable()
+{
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    CaptureToolObjects objects;
+    auto* arrow = new ArrowTool();
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(100, 100);
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    arrow->drawStart(ctx);
+    arrow->drawMove(QPoint(240, 160));
+    arrow->drawEnd(QPoint(240, 160));
+    objects.append(arrow);
+    delete arrow;
+    capture.setCaptureToolObjects(objects);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.captureToolObjects().first()->size(), 4);
+
+    panel->setActiveLayer(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), 0);
+
+    // '+' grows the selected object's size (snapshot-before-mutate path);
+    // leaving the layer pushes the undo entry.
+    QTest::keyClick(&capture, Qt::Key_Plus);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().first()->size(), 5);
+
+    panel->setActiveLayer(-1);
+    QCoreApplication::processEvents();
+    QTest::keyClick(&capture, Qt::Key_Z, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().first()->size(), 4);
+
+    capture.close();
+}
+
+void SlickShotTests::testSidePanelColorChangeIsUndoable()
+{
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    CaptureToolObjects objects;
+    auto* arrow = new ArrowTool();
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(100, 100);
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    arrow->drawStart(ctx);
+    arrow->drawMove(QPoint(240, 160));
+    arrow->drawEnd(QPoint(240, 160));
+    objects.append(arrow);
+    delete arrow;
+    capture.setCaptureToolObjects(objects);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    auto* twoPoint =
+      qobject_cast<AbstractTwoPointTool*>(capture.captureToolObjects().first());
+    QVERIFY(twoPoint != nullptr);
+    QCOMPARE(twoPoint->color(), QColor(Qt::red));
+
+    panel->setActiveLayer(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->activeLayerIndex(), 0);
+
+    // Side-panel color edits go through setDrawColor (snapshot path).
+    // Emit the side panel's colorChanged signal so CaptureWidget::setDrawColor
+    // runs exactly as it would from the color wheel.
+    bool invoked = false;
+    for (QObject* obj : capture.findChildren<QWidget*>()) {
+        if (obj->metaObject()->className() ==
+            QLatin1String("SidePanelWidget")) {
+            const int idx = obj->metaObject()->indexOfSignal(
+              QMetaObject::normalizedSignature("colorChanged(QColor)"));
+            QVERIFY(idx >= 0);
+            invoked = obj->metaObject()->method(idx).invoke(
+              obj, Qt::QueuedConnection, Q_ARG(QColor, QColor(Qt::blue)));
+            if (invoked) {
+                QCoreApplication::processEvents();
+            }
+            break;
+        }
+    }
+    QVERIFY2(invoked, "SidePanelWidget not found in capture widget");
+    QCOMPARE(twoPoint->color(), QColor(Qt::blue));
+
+    panel->setActiveLayer(-1);
+    QCoreApplication::processEvents();
+    QTest::keyClick(&capture, Qt::Key_Z, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    auto* restored =
+      qobject_cast<AbstractTwoPointTool*>(capture.captureToolObjects().first());
+    QVERIFY(restored != nullptr);
+    QCOMPARE(restored->color(), QColor(Qt::red));
+
+    capture.close();
+}
+
+void SlickShotTests::testCaptureShortcutSuppressedWhileEditorFocused()
+{
+    // Audit D1: capture QShortcuts must not fire while a text editor owns
+    // focus (typing tool letters / Ctrl+Z / Ctrl+W must stay text). The
+    // filter lives on each QShortcut object (QEvent::Shortcut is delivered
+    // there), so send the Shortcut event directly to the shortcut.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.resize(800, 600);
+    capture.show();
+    QCoreApplication::processEvents();
+    auto* panel = capture.findChild<UtilityPanel*>();
+    QVERIFY(panel != nullptr);
+
+    // Seed one arrow so Ctrl+Z would have something to undo if it fired.
+    CaptureToolObjects objects;
+    auto* arrow = new ArrowTool();
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(100, 100);
+    ctx.color = Qt::red;
+    ctx.toolSize = 4;
+    arrow->drawStart(ctx);
+    arrow->drawMove(QPoint(240, 160));
+    arrow->drawEnd(QPoint(240, 160));
+    objects.append(arrow);
+    delete arrow;
+    capture.setCaptureToolObjects(objects);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+
+    // Open the text editor and give it focus.
+    QTest::keyClick(&capture, Qt::Key_T);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+      &capture, Qt::LeftButton, Qt::NoModifier, QPoint(300, 250));
+    QCoreApplication::processEvents();
+    auto* editor = capture.findChild<TextWidget*>();
+    QVERIFY(editor != nullptr);
+    editor->setFocus(Qt::OtherFocusReason);
+    QCoreApplication::processEvents();
+    QCOMPARE(QApplication::focusWidget(), editor);
+
+    // Find the Ctrl+Z (undo) and 'A' (arrow tool) shortcuts and deliver
+    // their Shortcut events as Qt would while the editor is focused.
+    QShortcut* undoSc = nullptr;
+    QShortcut* arrowSc = nullptr;
+    for (QShortcut* sc : capture.findChildren<QShortcut*>()) {
+        if (sc->key() == QKeySequence(Qt::CTRL | Qt::Key_Z)) {
+            undoSc = sc;
+        }
+        if (sc->key() == QKeySequence(Qt::Key_A)) {
+            arrowSc = sc;
+        }
+    }
+    QVERIFY2(undoSc != nullptr, "undo shortcut not found");
+    QVERIFY2(arrowSc != nullptr, "arrow shortcut not found");
+
+    const QRect before = capture.captureToolObjects().first()->boundingRect();
+    for (QShortcut* sc : { undoSc, arrowSc }) {
+        QShortcutEvent ev(sc->key());
+        QCoreApplication::sendEvent(sc, &ev);
+        QCoreApplication::processEvents();
+    }
+    // No tool switch, no undo: the annotation is untouched and the editor
+    // still owns focus.
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.captureToolObjects().first()->boundingRect(), before);
+    QCOMPARE(QApplication::focusWidget(), editor);
+
+    // Audit N2: the commit shortcut (TYPE_COMMIT_CURRENT_TOOL, default
+    // Ctrl+Return with a Ctrl+Enter alias) must still fire while the editor
+    // is focused -- delivering either variant commits the text.
+    editor->setPlainText(QStringLiteral("Hello"));
+    const QString commitStr =
+      ConfigHandler().shortcut(QStringLiteral("TYPE_COMMIT_CURRENT_TOOL"));
+    QVERIFY2(!commitStr.isEmpty(), "commit shortcut not configured");
+    QShortcut* commitSc = nullptr;
+    for (QShortcut* sc : capture.findChildren<QShortcut*>()) {
+        const QString key = sc->key().toString().replace(
+          QStringLiteral("Enter"), QStringLiteral("Return"));
+        const QString want = QKeySequence(commitStr).toString().replace(
+          QStringLiteral("Enter"), QStringLiteral("Return"));
+        if (key == want) {
+            commitSc = sc;
+            break;
+        }
+    }
+    QVERIFY2(commitSc != nullptr, "commit shortcut not found");
+    {
+        QShortcutEvent ev(commitSc->key());
+        QCoreApplication::sendEvent(commitSc, &ev);
+        QCoreApplication::processEvents();
+    }
+    // The text committed: one more object on the stack (arrow + text).
+    QCOMPARE(capture.captureToolObjects().size(), 2);
+
+    capture.close();
+}
+
+void SlickShotTests::testPinWidgetClampsOversizedAndOffscreenGeometry()
+{
+    QPixmap pixmap(200, 100);
+    pixmap.fill(Qt::red);
+    QRect desktop;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktop |= screen->geometry();
+    }
+    if (desktop.isEmpty()) {
+        QSKIP("no screens offscreen");
+    }
+    // Oversized + off-screen advertised geometry must be pulled on-screen
+    // and bounded to the desktop (audit D6). The window frame adds MARGIN
+    // on each side, hence +14 tolerance.
+    PinWidget oversized(
+      pixmap, QRect(desktop.right() - 10, desktop.top() - 10, 5000, 5000));
+    QVERIFY(oversized.geometry().width() <= desktop.width() + 14);
+    QVERIFY(oversized.geometry().height() <= desktop.height() + 14);
+    QVERIFY(oversized.geometry().left() >= desktop.left() - 7);
+    QVERIFY(oversized.geometry().top() >= desktop.top() - 7);
+    QVERIFY(oversized.geometry().right() <= desktop.right() + 7);
+    QVERIFY(oversized.geometry().bottom() <= desktop.bottom() + 7);
+
+    // DPR-1.0 composite fallback sizes by effective desktop ratio.
+    QPixmap big(800, 400);
+    big.fill(Qt::blue);
+    big.setDevicePixelRatio(1.0);
+    PinWidget fallback(big, QRect());
+    QVERIFY(fallback.geometry().width() <= desktop.width() + 14);
 }
 
 void SlickShotTests::testGeneralConfArrowStepControls()

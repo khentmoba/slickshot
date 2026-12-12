@@ -49,6 +49,9 @@ CaptureTool* AcceptTool::copy(QObject* parent)
 void AcceptTool::pressed(CaptureContext& context)
 {
     Q_UNUSED(context)
+    // Audit: mirror Copy/Save/Pin -- exported screenshots must never contain
+    // the selection handles painted into m_context.screenshot.
+    emit requestAction(REQ_CLEAR_SELECTION);
     emit requestAction(REQ_CAPTURE_DONE_OK);
     emit requestAction(REQ_CLOSE_GUI);
 }

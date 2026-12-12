@@ -122,18 +122,28 @@ QLineF getCurvedArrowShaft(QPointF p1, QPointF p2, const int thickness)
 
 } // unnamed namespace
 
+namespace {
+// Audit D3: one namespace-scope flag shared by ctor and copy() --
+// function-local thread_locals in each would be distinct variables and
+// the skip would never reach the ctor.
+thread_local bool s_skipConfigReads = false;
+} // namespace
+
 ArrowTool::ArrowTool(QObject* parent)
   : AbstractTwoPointTool(parent)
 {
     // Audit P7: one ConfigHandler for both reads instead of two
     // temporaries (each constructs a QSettings on the activation path).
-    ConfigHandler config;
-    const int configuredArrowStyle = config.arrowStyle();
-    if (isValidArrowStyle(configuredArrowStyle)) {
-        m_arrowStyle = static_cast<ArrowStyle>(configuredArrowStyle);
+    // Audit: copy() constructs this then latches source state in
+    // copyParams(); re-reading config on every undo snapshot is wasted IO.
+    if (!s_skipConfigReads) {
+        ConfigHandler config;
+        const int configuredArrowStyle = config.arrowStyle();
+        if (isValidArrowStyle(configuredArrowStyle)) {
+            m_arrowStyle = static_cast<ArrowStyle>(configuredArrowStyle);
+        }
+        m_reverseArrow = config.reverseArrow();
     }
-
-    m_reverseArrow = config.reverseArrow();
     setPadding(ArrowWidth / 2);
     m_supportsOrthogonalAdj = true;
     m_supportsDiagonalAdj = true;
@@ -281,7 +291,12 @@ QWidget* ArrowTool::configurationWidget()
 
 CaptureTool* ArrowTool::copy(QObject* parent)
 {
+    // The ctor would re-read live config (style/reverse) that copyParams
+    // overwrites anyway; skip the QSettings read on this hot snapshot path.
+    const bool prev = s_skipConfigReads;
+    s_skipConfigReads = true;
     auto* tool = new ArrowTool(parent);
+    s_skipConfigReads = prev;
     copyParams(this, tool);
     return tool;
 }
