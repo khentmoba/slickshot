@@ -713,7 +713,6 @@ void FlameshotDaemon::editPin(PinWidget& existing)
 bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
                                                   bool remoteReceiver)
 {
-    m_hostingClipboard = true;
     QClipboard* clipboard = QApplication::clipboard();
     clipboard->blockSignals(true);
     // Tail ownership (notification + save-after-copy file) by caller origin:
@@ -726,6 +725,13 @@ bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
     const bool ok = remoteReceiver ? writeCaptureToClipboard(pixmap)
                                    : saveToClipboard(pixmap);
     clipboard->blockSignals(false);
+    // Claim ownership only when the copy actually landed; otherwise the
+    // idle-auto-close daemon would linger believing it hosts the clipboard.
+    // A failed re-copy must not drop a previous claim either: the clipboard
+    // still holds the earlier, still-owned image.
+    if (ok) {
+        m_hostingClipboard = true;
+    }
     return ok;
 }
 
@@ -997,7 +1003,9 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
         QPixmap capture;
         QRect geometry;
         if (readPin(stream, capture, geometry)) {
-            FlameshotDaemon::instance()->attachPin(capture, geometry);
+            if (auto* daemon = FlameshotDaemon::instance()) {
+                daemon->attachPin(capture, geometry);
+            }
         } else {
             qWarning()
               << "Received invalid \"attachPin\" from second instance.";
@@ -1018,7 +1026,9 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
             }
         }
         if (stream.status() == QDataStream::Ok && !capture.isNull()) {
-            FlameshotDaemon::instance()->attachScreenshotToClipboard(capture);
+            if (auto* daemon = FlameshotDaemon::instance()) {
+                daemon->attachScreenshotToClipboard(capture);
+            }
         } else {
             qWarning() << "Received \"attachScreenshotToClipboard\" from "
                           "second instance, but pixmap is empty or corrupt!";
@@ -1028,8 +1038,9 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
         QString notification;
         stream >> text >> notification;
         if (stream.status() == QDataStream::Ok && !text.isEmpty()) {
-            FlameshotDaemon::instance()->attachTextToClipboard(text,
-                                                               notification);
+            if (auto* daemon = FlameshotDaemon::instance()) {
+                daemon->attachTextToClipboard(text, notification);
+            }
         } else {
             qWarning() << "Received \"attachTextToClipboard\" from second "
                           "instance, but text is empty or corrupt!";

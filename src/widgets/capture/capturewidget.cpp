@@ -520,6 +520,23 @@ void CaptureWidget::handleButtonLeftClick(CaptureToolButton* b)
     setState(b);
 }
 
+QRect CaptureWidget::xywhRepaintRect() const
+{
+    if (!m_selection) {
+        return rect();
+    }
+    // Expansion around the selection covering the readout box: the box
+    // is drawn at the selection's corners/center, so union the painted
+    // trail with the box the current selection would produce now (font
+    // metrics included -- exact at any text scaling, no fixed margin
+    // guess). Still far cheaper than repainting the whole desktop.
+    const QRect selection = m_selection->geometry().normalized();
+    return selection.united(m_xywhPaintedRect)
+      .united(xywhBoxRectForSelection(m_context.screenshot.devicePixelRatio(),
+                                      QFontMetrics(font())))
+      .intersected(rect());
+}
+
 void CaptureWidget::xywhTick()
 {
     if (captureFailed()) {
@@ -535,7 +552,7 @@ void CaptureWidget::xywhTick()
         m_xywhBoxRect = QRect();
         m_xywhPaintedRect = QRect();
     } else {
-        update();
+        update(xywhRepaintRect());
     }
 }
 
@@ -1187,7 +1204,7 @@ void CaptureWidget::pushObjectsStateToUndoStack()
     // Snapshot the live list into the command by copy (the widget keeps
     // its working list), but MOVE the already-made backup snapshot in:
     // the old code passed both by const& and the command deep-copied
-    // both again â€” up to three full-list clones per commit. The backup
+    // both again -- up to three full-list clones per commit. The backup
     // member is cleared by the move, so the explicit clear() is gone.
     CaptureToolObjects liveSnapshot;
     liveSnapshot = m_captureToolObjects;
@@ -1234,7 +1251,7 @@ void CaptureWidget::mousePressEvent(QMouseEvent* e)
     invalidateDragBase();
     m_activeToolOffsetToMouseOnStart = QPoint();
     if (m_colorPicker->isVisible()) {
-        updateCursor();
+        updateCursor(e->pos());
         return;
     }
     // reset object selection if capture area selection is active
@@ -1268,7 +1285,7 @@ void CaptureWidget::mousePressEvent(QMouseEvent* e)
 
     selectToolItemAtPos(m_mousePressedPos);
     updateSelectionState();
-    updateCursor();
+    updateCursor(e->pos());
 }
 
 void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
@@ -1338,7 +1355,7 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
     }
     if (e->buttons() != Qt::LeftButton) {
         updateTool(activeButtonTool());
-        updateCursor();
+        updateCursor(e->pos());
         return;
     }
 
@@ -1406,7 +1423,7 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
             }
         }
     }
-    updateCursor();
+    updateCursor(e->pos());
 }
 
 void CaptureWidget::mouseReleaseEvent(QMouseEvent* e)
@@ -1458,7 +1475,7 @@ void CaptureWidget::mouseReleaseEvent(QMouseEvent* e)
     m_startMove = false;
 
     updateSelectionState();
-    updateCursor();
+    updateCursor(e->pos());
 }
 
 void CaptureWidget::selectWindowAt(const QPoint& pos)
@@ -2447,35 +2464,53 @@ void CaptureWidget::updateSizeIndicator()
     }
 }
 
+void CaptureWidget::setCursorIfChanged(const QCursor& newCursor)
+{
+    // setCursor() constructs and applies the cursor even when unchanged;
+    // updateCursor() runs per mouse-move, so skip the round-trip. Compare
+    // the full QCursor (not just shape): a shape-only check would skip a
+    // same-shape replacement cursor with a different pixmap.
+    if (!(cursor() == newCursor)) {
+        setCursor(newCursor);
+    }
+}
+
 void CaptureWidget::updateCursor()
 {
     if (captureFailed()) {
         return;
     }
+    updateCursor(mapFromGlobal(QCursor::pos()));
+}
+
+void CaptureWidget::updateCursor(const QPoint& localPos)
+{
+    if (captureFailed()) {
+        return;
+    }
     if (m_colorPicker && m_colorPicker->isVisible()) {
-        setCursor(Qt::ArrowCursor);
+        setCursorIfChanged(Qt::ArrowCursor);
     } else if (activeButtonToolType() == CaptureTool::TYPE_SELECT) {
         if (m_startMove) {
-            setCursor(Qt::ClosedHandCursor);
+            setCursorIfChanged(Qt::ClosedHandCursor);
         } else if (m_captureToolObjects.size() > 0 &&
-                   m_captureToolObjects.anyNear(
-                     mapFromGlobal(QCursor::pos()))) {
+                   m_captureToolObjects.anyNear(localPos)) {
             // Hover only needs a cheap bounds test; the exact pixel-precise
             // find() stays for press/release selection.
-            setCursor(Qt::OpenHandCursor);
+            setCursorIfChanged(Qt::OpenHandCursor);
         } else {
-            setCursor(Qt::ArrowCursor);
+            setCursorIfChanged(Qt::ArrowCursor);
         }
     } else if (m_activeButton != nullptr &&
                activeButtonToolType() != CaptureTool::TYPE_MOVESELECTION) {
-        setCursor(Qt::CrossCursor);
-    } else if (m_selection->getMouseSide(mapFromGlobal(QCursor::pos())) !=
+        setCursorIfChanged(Qt::CrossCursor);
+    } else if (m_selection->getMouseSide(localPos) !=
                SelectionWidget::NO_SIDE) {
-        setCursor(m_selection->cursor());
+        setCursorIfChanged(m_selection->cursor());
     } else if (activeButtonToolType() == CaptureTool::TYPE_MOVESELECTION) {
-        setCursor(Qt::OpenHandCursor);
+        setCursorIfChanged(Qt::OpenHandCursor);
     } else {
-        setCursor(Qt::CrossCursor);
+        setCursorIfChanged(Qt::CrossCursor);
     }
 }
 
@@ -3396,8 +3431,12 @@ void CaptureWidget::drawErrorMessage(const QString& msg, QPainter* painter)
         size().width() - w - 10, size().height() - h - 5, w + 100, h + 100
     };
     QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
+    // QCursor::pos(QScreen*) tolerates a null screen at best as an
+    // undocumented convenience; ask for the cursor without one instead.
+    const QPoint cursorGlobal =
+      currentScreen ? QCursor::pos(currentScreen) : QCursor::pos();
 
-    if (!textRect.contains(mapFromGlobal(QCursor::pos(currentScreen)))) {
+    if (!textRect.contains(mapFromGlobal(cursorGlobal))) {
         QColor textColor(Qt::white);
         painter->setPen(textColor);
         painter->drawText(textRect, msg);

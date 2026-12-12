@@ -2,6 +2,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCursor>
@@ -27,6 +28,7 @@
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTemporaryDir>
@@ -88,6 +90,7 @@
 #include "widgets/capture/capturetoolobjects.h"
 #include "widgets/capture/capturewidget.h"
 #include "widgets/capture/magnifierwidget.h"
+#include "widgets/capture/modificationcommand.h"
 #include "widgets/capture/overlaymessage.h"
 #include "widgets/capture/selectionwidget.h"
 #include "widgets/panel/colorgrabwidget.h"
@@ -174,6 +177,10 @@ private slots:
     void testScreenGrabberNullScreenGuard();
     void testArrowStepConfigAndSelectionWidget();
     void testGeneralConfArrowStepControls();
+    void testGeneralConfRefreshesExternalConfigChanges();
+    void testCaptureToolObjectsMoveAssignmentSteals();
+    void testAppLauncherReturnWithNoAppsDoesNotCrash();
+    void testModificationCommandMoveAdoptsBackup();
     void testEditPinRequestAndLifecycle();
     void testPixelateToolThinSelectionNoDivideByZero();
     void testPixelateToolCopyRetainsCachedEffect();
@@ -2492,6 +2499,172 @@ void SlickShotTests::testGeneralConfArrowStepControls()
 
     config.setArrowMoveStep(origMove);
     config.setArrowResizeStep(origResize);
+}
+
+void SlickShotTests::testGeneralConfRefreshesExternalConfigChanges()
+{
+    ConfigHandler config;
+    const int origTimeout =
+      config.value(QStringLiteral("showSelectionGeometryHideTime")).toInt();
+    const int origJpeg = config.jpegQuality();
+    const bool origInsecure = config.insecurePixelate();
+    const int origGeometry =
+      config.value(QStringLiteral("showSelectionGeometry")).toInt();
+
+    // Construct FIRST (init reads the original values), then make external
+    // edits while Settings is open: only the refresh path can pick them up,
+    // so this test fails without the _updateComponents lines.
+    GeneralConf conf;
+
+    config.setValue(QStringLiteral("showSelectionGeometryHideTime"), 1234);
+    config.setJpegQuality(42);
+    config.setInsecurePixelate(!origInsecure);
+    config.setValue(QStringLiteral("showSelectionGeometry"), 1);
+    conf.updateComponents();
+    QSpinBox* timeoutSpin = nullptr;
+    QSpinBox* jpegSpin = nullptr;
+    QComboBox* geoCombo = nullptr;
+    for (QSpinBox* spin : conf.findChildren<QSpinBox*>()) {
+        if (spin->toolTip().contains(
+              QStringLiteral("geometry display hides"))) {
+            timeoutSpin = spin;
+        } else if (spin->toolTip().contains(
+                     QStringLiteral("Quality range of 0-100"))) {
+            jpegSpin = spin;
+        }
+    }
+    for (QComboBox* combo : conf.findChildren<QComboBox*>()) {
+        if (combo->findData(1) >= 0 && combo->findData(5) >= 0) {
+            geoCombo = combo;
+        }
+    }
+    QCheckBox* insecureBox = nullptr;
+    for (QCheckBox* box : conf.findChildren<QCheckBox*>()) {
+        if (box->text() == QStringLiteral("Insecure Pixelate")) {
+            insecureBox = box;
+        }
+    }
+
+    QVERIFY(timeoutSpin != nullptr);
+    QVERIFY(jpegSpin != nullptr);
+    QVERIFY(geoCombo != nullptr);
+    QVERIFY(insecureBox != nullptr);
+    QCOMPARE(timeoutSpin->value(), 1234);
+    QCOMPARE(jpegSpin->value(), 42);
+    QCOMPARE(insecureBox->isChecked(), !origInsecure);
+    QCOMPARE(geoCombo->currentData().toInt(), 1);
+
+    config.setValue(QStringLiteral("showSelectionGeometryHideTime"),
+                    origTimeout);
+    config.setJpegQuality(origJpeg);
+    config.setInsecurePixelate(origInsecure);
+    config.setValue(QStringLiteral("showSelectionGeometry"), origGeometry);
+}
+
+void SlickShotTests::testCaptureToolObjectsMoveAssignmentSteals()
+{
+    QObject owner;
+    CaptureToolObjects objects(&owner);
+    {
+        auto* first = new RectangleTool(&owner);
+        auto* second = new ArrowTool(&owner);
+        objects.append(first);
+        objects.append(second);
+    }
+    const QPointer<CaptureTool> stolen0 = objects.at(0);
+    const QPointer<CaptureTool> stolen1 = objects.at(1);
+    QVERIFY(!stolen0.isNull());
+    QVERIFY(!stolen1.isNull());
+
+    CaptureToolObjects target(&owner);
+    target = std::move(objects);
+    // Intentional moved-from read: the steal contract under test is
+    // exactly that the source is left empty (valid-but-unspecified state
+    // is well-defined for this type -- clear() on an empty list is a
+    // no-op, and destructor safety is the point being verified).
+    // NOLINTBEGIN(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
+    const int sourceSizeAfterMove =
+      static_cast<int>(objects.captureToolObjects().size());
+    // NOLINTEND(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
+
+    // The move adopts the same tool instances (no copies are made) and the
+    // source is left empty, so its destructor/clear() cannot delete them.
+    QCOMPARE(sourceSizeAfterMove, 0);
+    QCOMPARE(target.size(), 2);
+    QCOMPARE(target.at(0), stolen0);
+    QCOMPARE(target.at(1), stolen1);
+    QVERIFY(!stolen0.isNull());
+    QVERIFY(!stolen1.isNull());
+}
+
+void SlickShotTests::testAppLauncherReturnWithNoAppsDoesNotCrash()
+{
+    // Regression: keyPressEvent dereferenced currentWidget() and the
+    // current/first item without null checks -- a crash when no app
+    // category/tab exists (zero apps found) or when the active list is
+    // empty. Driving Return on a machine WITH apps would launch one
+    // (QProcess::startDetached in launch()) and could block on a modal
+    // QMessageBox offscreen, so this test removes the launch target:
+    // every app list is emptied, so the handler's fallback item(0) is
+    // null and it must return cleanly. Removing the guards crashes here.
+    AppLauncherWidget launcher(QPixmap(1, 1));
+    for (QListWidget* list : launcher.findChildren<QListWidget*>()) {
+        list->clear();
+    }
+    QTest::keyClick(&launcher, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    QVERIFY(true); // reaching here without launching/crashing is the proof
+}
+
+void SlickShotTests::testModificationCommandMoveAdoptsBackup()
+{
+    QObject owner;
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.setCaptureToolObjects(CaptureToolObjects());
+    // Build a backup snapshot with one object, then let the command adopt
+    // it by move: undo must restore the empty state, redo the snapshot,
+    // with the tool instances adopted (not copied or deleted early).
+    CaptureToolObjects backup(&owner);
+    {
+        auto* tool = new RectangleTool(&owner);
+        backup.append(tool);
+    }
+    const QPointer<CaptureTool> backedUp = backup.at(0);
+    QVERIFY(!backedUp.isNull());
+
+    // The adoption must be a STEAL, not a copy: the move constructor
+    // empties the source. (With only a deep-copy constructor declared,
+    // std::move(...) would silently copy and this size check would fail --
+    // the regression this test guards against.)
+    ModificationCommand command(
+      &capture, CaptureToolObjects(&owner), std::move(backup));
+    // Intentional moved-from read (see the move-assignment test above):
+    // the adoption contract is that the source is left empty.
+    // NOLINTBEGIN(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
+    const int backupSizeAfterMove =
+      static_cast<int>(backup.captureToolObjects().size());
+    // NOLINTEND(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
+    QCOMPARE(backupSizeAfterMove, 0);
+    QVERIFY(!backedUp.isNull());
+
+    // undo() restores the command's stored BEFORE state (the adopted
+    // backup), so clear the capture first to prove undo actually applied
+    // it. The first redo() is a no-op in QUndoCommand semantics (the
+    // command is created already-applied, see m_skipFirstRedo), so redo
+    // twice: the second must restore the AFTER state (empty). Note that
+    // setCaptureToolObjects() deep-copies on assignment, so assert
+    // type/count and that the adopted instance stays alive throughout.
+    capture.setCaptureToolObjects(CaptureToolObjects());
+    command.undo();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.captureToolObjects().at(0)->type(),
+             CaptureTool::TYPE_RECTANGLE);
+    QVERIFY(!backedUp.isNull());
+    command.redo(); // skipped first redo (no-op)
+    command.redo(); // applies the AFTER state
+    QVERIFY(!backedUp.isNull());
+    QCOMPARE(capture.captureToolObjects().size(), 0);
 }
 
 void SlickShotTests::testEditPinRequestAndLifecycle()

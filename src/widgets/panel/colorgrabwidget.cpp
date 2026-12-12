@@ -112,7 +112,12 @@ bool ColorGrabWidget::eventFilter(QObject*, QEvent* event)
     } else if (event->type() == QEvent::MouseMove) {
         // NOTE: This relies on the fact that CaptureWidget tracks mouse moves
 
-        if (m_extraZoomActive && !geometry().contains(cursorPos())) {
+        // Resolve the cursor/screen once for this event: the checks below
+        // would otherwise re-query the OS several times per move.
+        const QPoint cursor = cursorPos();
+        QScreen* screen = currentScreen();
+
+        if (m_extraZoomActive && !geometry().contains(cursor)) {
             setExtraZoomActive(false);
             return true;
         }
@@ -130,11 +135,11 @@ bool ColorGrabWidget::eventFilter(QObject*, QEvent* event)
         // Hide overlay message when cursor is over it
         OverlayMessage* overlayMsg = OverlayMessage::instance();
         if (overlayMsg != nullptr) {
-            overlayMsg->setVisibility(!overlayMsg->rect().contains(
-              overlayMsg->mapFromGlobal(cursorPos())));
+            overlayMsg->setVisibility(
+              !overlayMsg->rect().contains(overlayMsg->mapFromGlobal(cursor)));
         }
 
-        m_color = getColorAtPoint(cursorPos());
+        m_color = getColorAtPoint(cursor, screen);
         emit colorUpdated(m_color);
         return true;
     } else if (event->type() == QEvent::MouseButtonPress) {
@@ -156,7 +161,7 @@ bool ColorGrabWidget::eventFilter(QObject*, QEvent* event)
         }
         auto* e = static_cast<QMouseEvent*>(event);
         if (e->button() == Qt::LeftButton && m_extraZoomActive) {
-            m_color = getColorAtPoint(cursorPos());
+            m_color = getColorAtPoint(cursorPos(), currentScreen());
             emit colorGrabbed(m_color);
             finalize();
         }
@@ -182,7 +187,10 @@ void ColorGrabWidget::showEvent(QShowEvent*)
 
 QPoint ColorGrabWidget::cursorPos() const
 {
-    return QCursor::pos(QGuiAppCurrentScreen().currentScreen());
+    QScreen* screen = currentScreen();
+    // QCursor::pos(QScreen*) tolerates a null screen; fall back to the
+    // plain call rather than relying on that (headless/no-monitor edge).
+    return screen ? QCursor::pos(screen) : QCursor::pos();
 }
 
 /// @note The screenshot is in device pixels while the cursor is in logical
@@ -191,7 +199,7 @@ QPoint ColorGrabWidget::cursorPos() const
 QPoint ColorGrabWidget::physicalPixelAt(const QPoint& globalPos) const
 {
     QPoint point = globalPos;
-    if (QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen()) {
+    if (QScreen* currentScreen = this->currentScreen()) {
         const qreal dpr = currentScreen->devicePixelRatio();
         if (dpr > 0.0) {
             // Round, don't truncate: matches MagnifierWidget::physicalPixelAt
@@ -262,9 +270,17 @@ const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
     return m_cachedImage;
 }
 
-/// @note The point is in screen coordinates.
+/// @note The point is in screen coordinates. The single-argument overload
+/// exists for callers that did not resolve the screen for this event; the
+/// two-argument one lets eventFilter reuse its already-resolved screen.
 QColor ColorGrabWidget::getColorAtPoint(const QPoint& p) const
 {
+    return getColorAtPoint(p, currentScreen());
+}
+
+QColor ColorGrabWidget::getColorAtPoint(const QPoint& p, QScreen* screen) const
+{
+    Q_UNUSED(screen);
     if (m_extraZoomActive && geometry().contains(p)) {
         const QPoint point = mapFromGlobal(p);
         // we divide coordinate-wise to avoid rounding to nearest
@@ -303,6 +319,11 @@ void ColorGrabWidget::setMagnifierActive(bool active)
     setVisible(active);
 }
 
+QScreen* ColorGrabWidget::currentScreen() const
+{
+    return QGuiAppCurrentScreen().currentScreen();
+}
+
 void ColorGrabWidget::updateWidget()
 {
     int width = m_extraZoomActive ? WIDTH2 : WIDTH1;
@@ -310,12 +331,12 @@ void ColorGrabWidget::updateWidget()
     // Set window size and move its center to the mouse cursor
     QRect rect(0, 0, width, width);
 
-    auto realCursorPos = cursorPos();
-    auto adjustedCursorPos = physicalPixelAt(realCursorPos);
+    const QPoint realCursorPos = cursorPos();
+    const QPoint adjustedCursorPos = physicalPixelAt(realCursorPos);
 
     // DPR conversion is handled by physicalPixelAt() on all platforms.
 
-    rect.moveCenter(cursorPos());
+    rect.moveCenter(realCursorPos);
     setGeometry(rect);
     // Store a zoomed-in section around the cursor from the cached CPU image
     // (windowed copy in screenshot coordinates, translated to image-local).

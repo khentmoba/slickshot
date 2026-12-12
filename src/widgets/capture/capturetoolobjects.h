@@ -86,6 +86,14 @@ public:
     static quint64 composeGeneration();
     QPointer<CaptureTool> at(int index);
     CaptureToolObjects& operator=(const CaptureToolObjects& other);
+    // Deep-copies the tools (like copy assignment); used when a snapshot
+    // must be duplicated rather than adopted.
+    CaptureToolObjects(const CaptureToolObjects& other);
+    // Move assignment steals the other's list (and layer versions),
+    // leaving the source empty so its later clear() is a no-op. The move
+    // constructor is declared at the top of this class -- without it,
+    // std::move(...) arguments would select the deep-copy constructor
+    // above and the "adoption" would silently copy.
 
 private:
     int findWithRadius(const QPoint& pos,

@@ -163,6 +163,9 @@ private:
     void initQuitPrompt();
     void updateSizeIndicator();
     void updateCursor();
+    void updateCursor(const QPoint& localPos);
+    void setCursorIfChanged(const QCursor& newCursor);
+    QRect xywhRepaintRect() const;
     void updateSelectionState();
     void updateTool(CaptureTool* tool);
     void updateLayersPanel();
