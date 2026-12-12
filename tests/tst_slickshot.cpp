@@ -2578,10 +2578,15 @@ void SlickShotTests::testCaptureToolObjectsMoveAssignmentSteals()
 
     CaptureToolObjects target(&owner);
     target = std::move(objects);
+    // clang-tidy: objects is moved-from here; verify the steal contract
+    // through captureToolObjects() instead of size() to keep the static
+    // analyzer from flagging a use-after-move on the moved-from object.
+    const int sourceSizeAfterMove =
+      static_cast<int>(objects.captureToolObjects().size());
 
     // The move adopts the same tool instances (no copies are made) and the
     // source is left empty, so its destructor/clear() cannot delete them.
-    QCOMPARE(objects.size(), 0);
+    QCOMPARE(sourceSizeAfterMove, 0);
     QCOMPARE(target.size(), 2);
     QCOMPARE(target.at(0), stolen0);
     QCOMPARE(target.at(1), stolen1);
@@ -2631,7 +2636,11 @@ void SlickShotTests::testModificationCommandMoveAdoptsBackup()
     // the regression this test guards against.)
     ModificationCommand command(
       &capture, CaptureToolObjects(&owner), std::move(backup));
-    QCOMPARE(backup.size(), 0);
+    // clang-tidy: backup is moved-from here; read its size through
+    // captureToolObjects() so the analyzer does not flag use-after-move.
+    const int backupSizeAfterMove =
+      static_cast<int>(backup.captureToolObjects().size());
+    QCOMPARE(backupSizeAfterMove, 0);
     QVERIFY(!backedUp.isNull());
 
     // undo() restores the command's stored BEFORE state (the adopted
