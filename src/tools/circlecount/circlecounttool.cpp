@@ -15,11 +15,20 @@ int const MIN_COUNTER = 1;
 int const MAX_COUNTER = 999;
 }
 
+namespace {
+// Audit D3: one namespace-scope flag shared by ctor and copy().
+thread_local bool s_skipConfigReads = false;
+} // namespace
+
 CircleCountTool::CircleCountTool(QObject* parent)
   : AbstractTwoPointTool(parent)
   , m_valid(false)
 {
-    m_drawOutline = ConfigHandler().drawCircleCounterOutline();
+    // Audit: copyParams latches m_drawOutline from the source; skip the
+    // config read on the undo-snapshot path.
+    if (!s_skipConfigReads) {
+        m_drawOutline = ConfigHandler().drawCircleCounterOutline();
+    }
 }
 
 QIcon CircleCountTool::icon(const QColor& background, bool inEditor) const
@@ -102,7 +111,10 @@ QString CircleCountTool::description() const
 
 CaptureTool* CircleCountTool::copy(QObject* parent)
 {
+    const bool prev = s_skipConfigReads;
+    s_skipConfigReads = true;
     auto* tool = new CircleCountTool(parent);
+    s_skipConfigReads = prev;
     copyParams(this, tool);
     return tool;
 }

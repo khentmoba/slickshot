@@ -175,8 +175,16 @@ void SidePanelWidget::onToolSizeChanged(int t)
 
 SidePanelWidget::~SidePanelWidget()
 {
+    invalidateGrabberPixmap();
     if (m_colorGrabber) {
         m_colorGrabber->close();
+    }
+}
+
+void SidePanelWidget::invalidateGrabberPixmap()
+{
+    if (m_colorGrabber) {
+        m_colorGrabber->setPixmapPtr(nullptr);
     }
 }
 
@@ -186,7 +194,11 @@ void SidePanelWidget::startColorGrab()
         m_colorGrabber->close();
     }
     m_revertColor = m_color;
-    m_colorGrabber = new ColorGrabWidget(m_pixmap);
+    // Audit: parent the grabber to the panel (itself a capture child) so it
+    // is destroyed with the capture instead of outliving it as an orphan
+    // top-level event filter holding a dangling pixmap pointer. The
+    // WA_DeleteOnClose attribute still handles normal close.
+    m_colorGrabber = new ColorGrabWidget(m_pixmap, this);
     connect(m_colorGrabber,
             &ColorGrabWidget::colorUpdated,
             this,

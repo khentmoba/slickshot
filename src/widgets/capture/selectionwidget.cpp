@@ -580,7 +580,15 @@ void SelectionWidget::symResizeRight()
         return;
     }
     const int step = acceleratedStep(m_resizeStep, 10);
-    setGeometryByKeyboard(geometry().adjusted(-step, 0, step, 0));
+    const QRect g = geometry();
+    // Symmetric shrink past the center must collapse at the center, like
+    // symResizeLeft/Down -- adjusted() alone inverts the rect and
+    // setGeometryByKeyboard() would pin it to 1x1 at the origin.
+    if (g.width() - 2 * step >= 1) {
+        setGeometryByKeyboard(g.adjusted(-step, 0, step, 0));
+    } else {
+        setGeometryByKeyboard(QRect(g.center().x(), g.top(), 1, g.height()));
+    }
 }
 
 void SelectionWidget::symResizeUp()
@@ -589,7 +597,12 @@ void SelectionWidget::symResizeUp()
         return;
     }
     const int step = acceleratedStep(m_resizeStep, 11);
-    setGeometryByKeyboard(geometry().adjusted(0, -step, 0, step));
+    const QRect g = geometry();
+    if (g.height() - 2 * step >= 1) {
+        setGeometryByKeyboard(g.adjusted(0, -step, 0, step));
+    } else {
+        setGeometryByKeyboard(QRect(g.left(), g.center().y(), g.width(), 1));
+    }
 }
 
 void SelectionWidget::symResizeDown()

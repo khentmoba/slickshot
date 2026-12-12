@@ -16,6 +16,11 @@ public:
 
     void startGrabbing();
 
+    // Audit: called by the owning side panel when the capture (and its
+    // screenshot pixmap) is destroyed mid-grab, so the app-wide event
+    // filter stops dereferencing freed memory.
+    void setPixmapPtr(const QPixmap* p) { m_pixmapPtr = p; }
+
     QColor color();
 
     // Maps a global logical cursor position to a pixel in the screenshot.
@@ -48,10 +53,13 @@ private:
     // toImage() conversion on the UI thread.
     const QImage& cachedImage(const QPoint& physicalCenter) const;
 
-    // Not owned: points at CaptureWidget's m_context.screenshot member,
-    // which is recomposed live while the user annotates. Holding a copy
-    // would pin the pre-change plate, so sample colors could go stale;
-    // the cache key records which version the cache was built from.
+    // Not owned (audit: guarded): points at CaptureWidget's
+    // m_context.screenshot member, which is recomposed live while the user
+    // annotates. Holding a copy would pin the pre-change plate, so sample
+    // colors could go stale; the cache key records which version the cache
+    // was built from. The grabber is parented to the side panel (a capture
+    // child) and SidePanelWidget nulls this pointer on destruction, so the
+    // app-wide event filter can never dereference freed memory.
     const QPixmap* m_pixmapPtr = nullptr;
     mutable qint64 m_pixmapKey = 0;
     mutable QImage m_cachedImage;

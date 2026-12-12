@@ -728,7 +728,10 @@ bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
     // Claim ownership only when the copy actually landed; otherwise the
     // idle-auto-close daemon would linger believing it hosts the clipboard.
     // A failed re-copy must not drop a previous claim either: the clipboard
-    // still holds the earlier, still-owned image.
+    // still holds the earlier, still-owned image. (Merged with the audit
+    // fix that cleared the flag on failure: claim-on-success subsumes it --
+    // on failure the flag keeps its previous value, and quitIfIdle() runs
+    // through the dataChanged path when ownership is actually lost.)
     if (ok) {
         m_hostingClipboard = true;
     }

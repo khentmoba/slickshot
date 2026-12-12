@@ -177,11 +177,17 @@ private:
     QList<QShortcut*> newShortcut(const QKeySequence& key,
                                   QWidget* parent,
                                   const char* slot);
+    void tagShortcut(QShortcut* shortcut);
     bool isShortcutInUse(const QKeySequence& key) const;
     void addFallbackShortcut(const QKeySequence& key,
                              const std::function<void()>& handler);
     void triggerToolButton(CaptureTool::Type type);
     bool isTextInputFocused() const;
+    // Installed on each tagged QShortcut (see tagShortcut): drops its
+    // activated() while a text input owns keyboard focus, so typing in the
+    // text tool / side-panel editors never switches tools, except the
+    // commit-current-tool shortcut which must still commit the editor.
+    bool eventFilter(QObject* obj, QEvent* event) override;
 
     void setToolSize(int size);
     void selectWindowAt(const QPoint& pos);

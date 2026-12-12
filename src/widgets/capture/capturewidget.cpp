@@ -611,12 +611,17 @@ QRect CaptureWidget::xywhBoxRectForSelection(qreal scale,
         return QRect();
     }
     const QRect& selection = m_selection->geometry().normalized();
+    // Audit: the readout is global coordinates; widget-local geometry must
+    // first be translated by the widget offset (wrong on monitors left of /
+    // above the primary, where the offset is negative).
     const QString xy =
       QString("%1x%2+%3+%4")
         .arg(QString::number(qRound(selection.width() * scale)),
              QString::number(qRound(selection.height() * scale)),
-             QString::number(qRound(selection.left() * scale)),
-             QString::number(qRound(selection.top() * scale)));
+             QString::number(
+               qRound((selection.left() + m_context.widgetOffset.x()) * scale)),
+             QString::number(
+               qRound((selection.top() + m_context.widgetOffset.y()) * scale)));
     QRect xybox = fm.boundingRect(xy);
     xybox.adjust(0, 0, 10, 12);
     int x0;
@@ -660,17 +665,27 @@ void CaptureWidget::showxywh()
     // extend outside the selection rect (same position switch paintEvent
     // uses), and those overflow pixels must be repainted now, not only when
     // a later tick discovers them in m_xywhPaintedRect.
-    const QRect selection =
-      m_selection ? m_selection->geometry().normalized() : m_context.selection;
+    // Audit D5: when m_selection is null the fallback m_context.selection is
+    // already physical pixmap coordinates, so the widget offset must not be
+    // added (it would double-transform). The widget-local branch translates
+    // by the offset to present global coordinates.
+    const bool hasWidgetSelection = m_selection != nullptr;
+    const QRect selection = hasWidgetSelection
+                              ? m_selection->geometry().normalized()
+                              : m_context.selection;
     QRect area = m_xywhPaintedRect.united(selection);
     {
         const qreal scale = m_context.screenshot.devicePixelRatio();
+        const QPoint originOffset =
+          hasWidgetSelection ? m_context.widgetOffset : QPoint();
         const QString xy =
           QString("%1x%2+%3+%4")
             .arg(QString::number(qRound(selection.width() * scale)),
                  QString::number(qRound(selection.height() * scale)),
-                 QString::number(qRound(selection.left() * scale)),
-                 QString::number(qRound(selection.top() * scale)));
+                 QString::number(
+                   qRound((selection.left() + originOffset.x()) * scale)),
+                 QString::number(
+                   qRound((selection.top() + originOffset.y()) * scale)));
         QRect xybox = QFontMetrics(font()).boundingRect(xy);
         xybox.adjust(0, 0, 10, 12);
         int x0 = 0, y0 = 0;
@@ -1045,11 +1060,15 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
 
         // Round like logicalToPixmap() does for the exported region, so the
         // readout matches the pixmap the user actually gets at fractional DPR.
-        QString xy = QString("%1x%2+%3+%4")
-                       .arg(QString::number(qRound(selection.width() * scale)),
-                            QString::number(qRound(selection.height() * scale)),
-                            QString::number(qRound(selection.left() * scale)),
-                            QString::number(qRound(selection.top() * scale)));
+        // Audit: translate by the widget offset first (global coordinates).
+        QString xy =
+          QString("%1x%2+%3+%4")
+            .arg(QString::number(qRound(selection.width() * scale)),
+                 QString::number(qRound(selection.height() * scale)),
+                 QString::number(qRound(
+                   (selection.left() + m_context.widgetOffset.x()) * scale)),
+                 QString::number(qRound(
+                   (selection.top() + m_context.widgetOffset.y()) * scale)));
 
         xybox = fm.boundingRect(xy);
         // the small numbers here are just margins so the text doesn't
@@ -1534,6 +1553,15 @@ void CaptureWidget::setToolSize(int size)
 void CaptureWidget::keyPressEvent(QKeyEvent* e)
 {
     if (captureFailed()) {
+        return;
+    }
+    // Audit: digits typed into the text tool / side-panel editors must not
+    // resize the active tool (typing "200" would set size 200). NOTE: while
+    // an editor owns focus the capture widget receives no key events at all,
+    // so this guard only fires when focus is inside the capture hierarchy;
+    // the shortcut filter (tagShortcut/eventFilter) covers the editor case.
+    if (isTextInputFocused()) {
+        m_toolSizeByKeyboard = 0;
         return;
     }
     // If the key is a digit, change the tool size
@@ -2097,13 +2125,15 @@ void CaptureWidget::onToolSizeChanged(int t)
     auto toolItem = activeToolObject();
     if (toolItem) {
         const QRect oldRect = paddedUpdateRect(toolItem->boundingRect());
-        // Change thickness; effects above this layer must recompute.
-        toolItem->onSizeChanged(t);
-        m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
+        // Audit: snapshot BEFORE mutating -- copy() reads live tool state,
+        // so a post-mutation backup made undo of a size change a no-op.
         if (!m_existingObjectIsChanged) {
             m_captureToolObjectsBackup = m_captureToolObjects;
             m_existingObjectIsChanged = true;
         }
+        // Change thickness; effects above this layer must recompute.
+        toolItem->onSizeChanged(t);
+        m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
         redrawFromLayer(m_panel->activeLayerIndex());
         update(oldRect);
         updateTool(toolItem);
@@ -2160,6 +2190,13 @@ void CaptureWidget::setDrawColor(const QColor& c)
         // change color for the active tool
         auto toolItem = activeToolObject();
         if (toolItem) {
+            // Audit: snapshot before mutating, mirroring onToolSizeChanged
+            // and the color-picker path, so side-panel color edits are
+            // undoable instead of silently permanent.
+            if (!m_existingObjectIsChanged) {
+                m_captureToolObjectsBackup = m_captureToolObjects;
+                m_existingObjectIsChanged = true;
+            }
             // Change color; effects above this layer must recompute.
             toolItem->onColorChanged(c);
             m_captureToolObjects.touchLayer(m_panel->activeLayerIndex());
@@ -2416,6 +2453,9 @@ void CaptureWidget::initShortcuts()
                QKeySequence(Qt::Key_BracketRight),
                QKeySequence(Qt::CTRL | Qt::Key_Plus),
                QKeySequence(Qt::CTRL | Qt::Key_Equal) }) {
+            // Audit N1: suppression while an editor is focused is handled
+            // once, by the QShortcut event filter (tagShortcut) -- no
+            // per-lambda focus check needed here.
             addFallbackShortcut(
               seq, [this]() { setToolSize(m_context.toolSize + 1); });
         }
@@ -3199,7 +3239,57 @@ QList<QShortcut*> CaptureWidget::newShortcut(const QKeySequence& key,
     } else {
         shortcuts << new QShortcut(key, parent, slot);
     }
+    // Audit: main capture bindings must not fire while a text editor has
+    // focus (single letters / Space / Return would be swallowed mid-typing).
+    // They keep WindowShortcut context but activations are filtered below.
+    // Escape stays unfiltered here so it can reach the text widget and the
+    // side-panel focus-clearing path.
+    for (QShortcut* sc : shortcuts) {
+        if (sc->key() != QKeySequence(Qt::Key_Escape)) {
+            tagShortcut(sc);
+        }
+    }
     return shortcuts;
+}
+
+void CaptureWidget::tagShortcut(QShortcut* shortcut)
+{
+    shortcut->setProperty("slickshot.editorSafe", true);
+    // Audit D1: QEvent::Shortcut is delivered to the QShortcut object, so
+    // the filter must be installed on the shortcut itself -- installing it
+    // on the capture widget (installEventFilter(this)) never receives them.
+    shortcut->installEventFilter(this);
+}
+
+bool CaptureWidget::eventFilter(QObject* obj, QEvent* event)
+{
+    if (event != nullptr && event->type() == QEvent::Shortcut) {
+        if (auto* sc = qobject_cast<QShortcut*>(obj)) {
+            // Audit: while a text editor has focus, drop editor-safe
+            // shortcuts (tool switches, size keys, undo, ...) so typing is
+            // never swallowed -- EXCEPT the commit-current-tool shortcut
+            // (Enter by default, configured as TYPE_COMMIT_CURRENT_TOOL),
+            // which must reach the editor to commit the text. Everything
+            // else still reaches plain key handling in the editor.
+            if (sc->property("slickshot.editorSafe").toBool() &&
+                isTextInputFocused()) {
+                const QString commit =
+                  m_config.shortcut(QStringLiteral("TYPE_COMMIT_CURRENT_TOOL"));
+                // Audit D2: newShortcut creates both Return and Enter
+                // variants; normalize both sides so the numpad Enter form
+                // of the commit key is exempted too.
+                const QString scKey = sc->key().toString().replace(
+                  QStringLiteral("Enter"), QStringLiteral("Return"));
+                const QString commitKey =
+                  QKeySequence(commit).toString().replace(
+                    QStringLiteral("Enter"), QStringLiteral("Return"));
+                if (commit.isEmpty() || scKey != commitKey) {
+                    return true;
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, event);
 }
 
 bool CaptureWidget::isShortcutInUse(const QKeySequence& key) const
@@ -3398,7 +3488,9 @@ void CaptureWidget::cancel()
 
 QRect CaptureWidget::extendedSelection() const
 {
-    if (m_selection == nullptr) {
+    // Audit: cancel() hides the selection but keeps its geometry; a hidden
+    // stale rect must not satisfy the export gate in setState().
+    if (m_selection == nullptr || m_selection->isHidden()) {
         return {};
     }
     QRect r = m_selection->geometry();

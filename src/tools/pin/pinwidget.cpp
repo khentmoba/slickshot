@@ -12,6 +12,7 @@
 
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsOpacityEffect>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QMenu>
 #include <QPinchGesture>
@@ -37,8 +38,19 @@ PinWidget::PinWidget(const QPixmap& pixmap,
   : QWidget(parent)
   , m_originalPixmap(pixmap)
   , m_pixmap(pixmap)
-  , m_displaySize(
-      GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio()))
+  // Audit: DPR-1.0 multi-monitor composites must size by the effective
+  // desktop ratio, not the tag -- otherwise the pin opens at physical size.
+  , m_displaySize(GeometryUtils::logicalSize(
+      pixmap.size(),
+      [pixmap]() {
+          QRect desktop;
+          for (const QScreen* screen : QGuiApplication::screens()) {
+              desktop |= screen->geometry();
+          }
+          return !desktop.isEmpty()
+                   ? GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktop)
+                   : pixmap.devicePixelRatio();
+      }()))
   , m_layout(new QVBoxLayout(this))
   , m_label(new QLabel())
   , m_shadowEffect(new QGraphicsDropShadowEffect(this))
@@ -88,14 +100,47 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     // daemon path has no readPin fix-up, so fall back to the pixmap size
     // (mirroring readPin) instead of a 14x14 window at (-7,-7).
     QRect pinGeometry = geometry;
+    // Audit: sanitize every path (direct instance + IPC) here, mirroring
+    // readPin: derive logical size from the effective desktop ratio so a
+    // DPR-1.0 multi-monitor composite is not sized in physical pixels, and
+    // clamp to the virtual desktop so no gigantic/off-screen pin window.
+    QRect desktop;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktop |= screen->geometry();
+    }
+    const qreal effectiveDpr =
+      !desktop.isEmpty()
+        ? GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktop)
+        : pixmap.devicePixelRatio();
+    const QSize logical =
+      GeometryUtils::logicalSize(pixmap.size(), effectiveDpr);
     if (!pinGeometry.isValid() || pinGeometry.width() <= 0 ||
         pinGeometry.height() <= 0) {
-        const QSize logical =
-          GeometryUtils::logicalSize(pixmap.size(), pixmap.devicePixelRatio());
         QScreen* screen = QGuiAppCurrentScreen().currentScreen();
         const QPoint cursorScreenOrigin =
           screen ? screen->geometry().topLeft() : QPoint(0, 0);
         pinGeometry = QRect(cursorScreenOrigin, logical);
+    }
+    if (!desktop.isEmpty() && !logical.isEmpty()) {
+        // Bound the size to the desktop (and the logical pixmap size for
+        // oversized advertised geometry) and keep the pin fully on-screen
+        // instead of a gigantic/clipped window. Partially off-screen pins
+        // with a valid origin are pulled in from the offending edge.
+        const int width = qBound(
+          1, qMin(pinGeometry.width(), logical.width()), desktop.width());
+        const int height = qBound(
+          1, qMin(pinGeometry.height(), logical.height()), desktop.height());
+        pinGeometry.setSize(QSize(width, height));
+        if (pinGeometry.x() < desktop.left() ||
+            pinGeometry.x() + width > desktop.right() + 1) {
+            pinGeometry.moveLeft(qBound(
+              desktop.left(), pinGeometry.x(), desktop.right() + 1 - width));
+        }
+        if (pinGeometry.y() < desktop.top() ||
+            pinGeometry.y() + height > desktop.bottom() + 1) {
+            pinGeometry.moveTop(qBound(
+              desktop.top(), pinGeometry.y(), desktop.bottom() + 1 - height));
+        }
     }
     setGeometry(pinGeometry.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN));
 

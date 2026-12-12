@@ -17,10 +17,19 @@
 #include <array>
 #include <random>
 
+namespace {
+// Audit D3: one namespace-scope flag shared by ctor and copy().
+thread_local bool s_skipConfigReads = false;
+} // namespace
+
 PixelateTool::PixelateTool(QObject* parent)
   : AbstractTwoPointTool(parent)
 {
-    m_insecurePixelate = ConfigHandler().insecurePixelate();
+    // Audit: copy() copies m_insecurePixelate from the source; skip the
+    // config read on the snapshot path.
+    if (!s_skipConfigReads) {
+        m_insecurePixelate = ConfigHandler().insecurePixelate();
+    }
 }
 
 QIcon PixelateTool::icon(const QColor& background, bool inEditor) const
@@ -54,7 +63,10 @@ QRect PixelateTool::boundingRect() const
 
 CaptureTool* PixelateTool::copy(QObject* parent)
 {
+    const bool prev = s_skipConfigReads;
+    s_skipConfigReads = true;
     auto* tool = new PixelateTool(parent);
+    s_skipConfigReads = prev;
     copyParams(this, tool);
     tool->m_insecurePixelate = m_insecurePixelate;
     tool->m_dragging = m_dragging;
