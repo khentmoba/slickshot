@@ -2578,9 +2578,11 @@ void SlickShotTests::testCaptureToolObjectsMoveAssignmentSteals()
 
     CaptureToolObjects target(&owner);
     target = std::move(objects);
-    // clang-tidy: objects is moved-from here; verify the steal contract
-    // through captureToolObjects() instead of size() to keep the static
-    // analyzer from flagging a use-after-move on the moved-from object.
+    // Intentional moved-from read: the steal contract under test is
+    // exactly that the source is left empty (valid-but-unspecified state
+    // is well-defined for this type -- clear() on an empty list is a
+    // no-op, and destructor safety is the point being verified).
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     const int sourceSizeAfterMove =
       static_cast<int>(objects.captureToolObjects().size());
 
@@ -2636,8 +2638,9 @@ void SlickShotTests::testModificationCommandMoveAdoptsBackup()
     // the regression this test guards against.)
     ModificationCommand command(
       &capture, CaptureToolObjects(&owner), std::move(backup));
-    // clang-tidy: backup is moved-from here; read its size through
-    // captureToolObjects() so the analyzer does not flag use-after-move.
+    // Intentional moved-from read (see the move-assignment test above):
+    // the adoption contract is that the source is left empty.
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     const int backupSizeAfterMove =
       static_cast<int>(backup.captureToolObjects().size());
     QCOMPARE(backupSizeAfterMove, 0);
