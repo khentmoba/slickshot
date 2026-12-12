@@ -1,6 +1,6 @@
 ; SlickShot per-user installer for Windows.
 ;
-; Built by .github/workflows/Windows-pack.yml with:
+; Built by .github/workflows/release.yml with:
 ;   makensis /DVERSION=<x.y.z> /DSTAGING=<cmake --install prefix> ^
 ;            /DOUTFILE=<setup.exe> packaging\win-installer\SlickShot.nsi
 ;

@@ -28,9 +28,9 @@ Every feature, interaction, and performance optimization should be evaluated aga
 
 - Build (Windows): `cmake --preset windows && cmake --build --preset windows` (or `cmake -S . -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.9.3/msvc2022_64" -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build --config RelWithDebInfo`).
 - Test: `ctest --preset windows` (or `ctest --test-dir build -C RelWithDebInfo --output-on-failure --no-tests=error`). C++ suite: `tests/tst_slickshot.cpp` (also runs on Ubuntu 24.04 CI with a Qt 6.4 API floor).
-- Format & Lint: CI checks `src/` and `tests/` with `clang-format 11` (`.github/workflows/clang-format.yml`), changed `.cpp` files with `clang-tidy` (`.clang-tidy`), workflows with `actionlint`, and SVGs/`graphics.qrc` with `python3 scripts/build_logo_assets.py --check`.
+- Format & Lint: CI checks `src/` and `tests/` with `clang-format 11` (`.github/workflows/ci.yml`), changed `.cpp` files with `clang-tidy` (`.clang-tidy`), workflows with `actionlint`, and SVGs/`graphics.qrc` with `python3 scripts/build_logo_assets.py --check`.
 - GitHub & Git: Repo is `khentmoba/slickshot` (default branch `master`; `upstream` is `flameshot-org/flameshot`). Pass `-R khentmoba/slickshot` to `gh`, use `git fetch upstream --no-tags`, and set `GIT_EDITOR=true` for non-interactive `git rebase --continue`.
-- Release & Packaging: See `docs/Releasing.md` for SlickShot's tag-driven release flow and `packaging/win-installer/smoke-test.ps1` (run by `.github/workflows/Windows-pack.yml`).
+- Release & Packaging: See `docs/Releasing.md` for SlickShot's tag-driven release flow and `packaging/win-installer/smoke-test.ps1` (run by `.github/workflows/release.yml` on `v*` tags).
 - Code Review: Read `CODING_STANDARDS.md` during review for recurring Qt6, Windows HiDPI, and fork-specific invariants.
 
 ## Conventions
@@ -39,7 +39,7 @@ Every feature, interaction, and performance optimization should be evaluated aga
 - **Static analysis:** `.clang-tidy` holds a curated Qt-safe check set run on changed `.cpp` files in Linux CI.
 - **Qt:** build against Qt 6, the default in `CMakeLists.txt`. Keep tests and cross-platform code compatible with Ubuntu 24.04's Qt 6.4 API floor.
 - **Tests:** add cases to `tests/tst_slickshot.cpp`. ctest sets `QT_QPA_PLATFORM=offscreen`, so tests run without a visible screen.
-- **Verification:** agents verify headless (`ctest` with `QT_QPA_PLATFORM=offscreen` and CI `Windows-pack.yml` smoke tests). Live-screen capture and UI checks are handoff items for the user unless explicitly requested.
+- **Verification:** agents verify headless (`ctest` with `QT_QPA_PLATFORM=offscreen` and CI `release.yml` smoke tests). Live-screen capture and UI checks are handoff items for the user unless explicitly requested.
 
 ## Notes
 

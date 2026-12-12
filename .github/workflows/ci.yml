@@ -1,51 +1,38 @@
-name: Building(CMake)
+name: CI
+
+# Build + test on every push/PR. The Windows installer/portable packaging
+# lives in release.yml (v* tags only) -- building it here as well used to
+# compile Windows twice per PR. Keep the job names below stable: they are
+# the check names shown on pull requests.
 
 on:
   push:
-    branches: [ master ]
-    paths-ignore:
-      - '*.md'
-      - 'LICENSE'
-      - 'docs/**'
-  pull_request:
-    branches: [ master ]
+    branches: [master]
     paths-ignore:
       - '*.md'
       - 'LICENSE'
       - 'docs/**'
       - 'data/translations/*.ts'
-
+  pull_request:
+    branches: [master]
+    paths-ignore:
+      - '*.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'data/translations/*.ts'
   workflow_dispatch:
 
 env:
-  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: RelWithDebInfo
 
 jobs:
   linux-build:
-    name: ${{ matrix.os}}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-24.04]
-
+    name: linux-build
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Source code
-        if: github.event_name == 'push'
-        uses: actions/checkout@v6
-
-      - name: Checkout Source code
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-
-      - name: Checkout Source code
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
 
       - name: Install Dependencies
         run: |
@@ -57,38 +44,29 @@ jobs:
             clang-tidy \
             qt6-base-dev \
             qt6-svg-dev \
-            qt6-tools-dev \
+            qt6-tools-dev
 
       - name: Create Build Environment
-        # Some projects don't allow in-source building, so create a separate build directory
-        # We'll use this as our working directory for all subsequent commands
         run: cmake -E make_directory "${{ runner.temp }}/build"
 
       - name: Configure CMake
-        # Use a bash shell so we can use the same syntax for environment variable
-        # access regardless of the host operating system
         shell: bash
         working-directory: ${{ runner.temp }}/build
-        # Note the current convention is to use the -S and -B options here to specify source
-        # and build directories. We need to source the profile file to make sure conan is in PATH
-        # ENABLE_IMGUR=ON: uploadhistory/uploadlineitem/imguploaddialog are
-        # only compiled then, so the compile DB (and clang-tidy below) needs
-        # the flag to cover them -- otherwise any change touching those
-        # files fails tidy with a missing ui_*.h include.
+        # ENABLE_IMGUR=ON so the compile DB covers the imgur-only sources
+        # for clang-tidy below (otherwise changes touching them fail tidy
+        # with a missing ui_*.h include).
         run: |
           cmake "$GITHUB_WORKSPACE" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DENABLE_IMGUR=ON
+
       - name: Build
         working-directory: ${{ runner.temp }}/build
         shell: bash
-        # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: cmake --build . --config "$BUILD_TYPE"
 
       - name: Test
         working-directory: ${{ runner.temp }}/build
         shell: bash
-        # Execute tests defined by the CMake configuration.
         # --no-tests=error fails the job if Qt Test found no tests to register.
-        # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
         run: ctest -C "$BUILD_TYPE" --output-on-failure --no-tests=error
 
       - name: Clang-Tidy (changed files)
@@ -114,20 +92,8 @@ jobs:
           clang-tidy -p "${{ runner.temp }}/build" "${changed_files[@]}"
 
   windows-build:
-    runs-on: ${{ matrix.config.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-        - {
-            name: "Windows 2022 MSVC",
-            artifact: "Windows-MSVC.tar.xz",
-            os: windows-2022,
-            cc: "cl", cxx: "cl",
-            environment_script: "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat",
-            qt_ver: '6.9.3'
-          }
-
+    name: windows-build
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v6
 
@@ -139,27 +105,53 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: ${{ matrix.config.qt_ver }}
+          version: '6.9.3'
           cache: 'true'
-          cache-key-prefix: install-qt-action-${{ matrix.config.qt_ver }}
-          target:  desktop
+          cache-key-prefix: install-qt-action-6.9.3
+          target: desktop
           dir: '${{ github.workspace }}/build/'
 
       - name: Configure
         working-directory: build
-        shell: powershell
+        shell: pwsh
         run: |
           cmake -DCMAKE_BUILD_TYPE=$env:BUILD_TYPE ../
 
       - name: Build
         working-directory: build
-        shell: powershell
-        run: |
-          cmake --build . --config $env:BUILD_TYPE
+        shell: pwsh
+        run: cmake --build . --config $env:BUILD_TYPE
 
       - name: Test
         working-directory: build
-        shell: powershell
+        shell: pwsh
         # --no-tests=error fails the job if no test was configured.
+        run: ctest -C $env:BUILD_TYPE --output-on-failure --no-tests=error
+
+  format:
+    name: format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: DoozyX/clang-format-lint-action@v0.18
+        with:
+          source: './src ./tests'
+          extensions: 'h,cpp'
+          clangFormatVersion: 11
+          style: file
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Run actionlint
+        shell: bash
         run: |
-          ctest -C $env:BUILD_TYPE --output-on-failure --no-tests=error
+          curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest
+          ./actionlint -shellcheck=
+
+      - name: Validate SVG and QRC assets
+        shell: bash
+        run: python3 scripts/build_logo_assets.py --check

@@ -1,16 +1,16 @@
-name: Packaging(Windows)
+name: Release (Windows)
+
+# Tag-driven Windows release. Pushing a v* tag that matches
+# FLAMESHOT_VERSION in CMakeLists.txt builds the portable ZIP and the NSIS
+# installer, smoke-tests both, publishes a GitHub release, and attaches the
+# files with their .sha256sum sidecars. Day-to-day build/test on pushes and
+# PRs lives in ci.yml; this workflow deliberately does not run there.
 
 on:
-  # Build and smoke-test on normal development. Only v* tags publish artifacts
-  # and a GitHub release (see the gates on the upload/release steps below).
   push:
-    branches: [ master ]
     tags:
       - 'v*'
-  pull_request:
-    branches: [ master ]
   workflow_dispatch:
-
 
 env:
   PRODUCT: slickshot
@@ -41,25 +41,9 @@ jobs:
           }
         type: [portable, installer]
     steps:
-      - name: Checkout Source code
-        if: github.event_name == 'push'
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-#          ref: master
-
-      - name: Checkout Source code
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - name: Checkout Source code
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
 
       - name: Fix Python path
         shell: pwsh
@@ -122,8 +106,6 @@ jobs:
         working-directory: build
         shell: pwsh
         run: |
-          # Chocolately made their own package called cpack and its first in the path. This is a hack since we are only using cmake's cpack, doesn't seem to be required after a CI update
-          #Remove-Item C:\ProgramData\Chocolatey\bin\cpack.exe
           If ($env:TYPE -eq "portable")
           {
             cpack -G ZIP -B "$env:GITHUB_WORKSPACE\build\Package"
@@ -147,7 +129,6 @@ jobs:
       - name: Package Clean
         shell: pwsh
         run: |
-          # Remove-Item $env:GITHUB_WORKSPACE\build\Package\_CPack_Packages -Recurse
           New-Item -Path $env:GITHUB_WORKSPACE\build\Package\installer -ItemType Directory
           New-Item -Path $env:GITHUB_WORKSPACE\build\Package\portable -ItemType Directory
 
@@ -241,8 +222,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout Source code
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
       - name: Check tag matches FLAMESHOT_VERSION
         shell: bash
