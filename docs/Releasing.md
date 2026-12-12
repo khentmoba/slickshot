@@ -1,15 +1,14 @@
 # Checklist for making a SlickShot release
 
 Releases are tag-driven. Pushing a `v*` tag runs
-`.github/workflows/Windows-pack.yml`, which builds the portable ZIP and the
+`.github/workflows/release.yml`, which builds the portable ZIP and the
 installer, runs both smoke tests, uploads the build artifacts, creates the
 GitHub release, and attaches the installer/portable files with their checksums.
 There are no manual release-upload steps.
 
 ## Before the tag
 
-- [ ] Confirm CI is green on `master` (`Building(CMake)` and
-      `test-clang-format`).
+- [ ] Confirm CI is green on `master` (the `CI` workflow).
 - [ ] Confirm the update-check URL in `CMakeLists.txt` (`GIT_API_URL`) still
       points at `https://api.github.com/repos/khentmoba/slickshot/releases/latest`.
 - [ ] Update `FLAMESHOT_VERSION` in `CMakeLists.txt` to the new version. The
@@ -23,9 +22,9 @@ There are no manual release-upload steps.
       version exactly: `v<FLAMESHOT_VERSION>` (for example, tag `v0.1.3` for
       `FLAMESHOT_VERSION 0.1.3`). The `Publish GitHub release` job verifies
       that the tag and `CMakeLists.txt` agree.
-- [ ] Wait for the `Packaging(Windows)` workflow to finish. On non-tag pushes
-      and pull requests it only builds and smoke-tests; only a `v*` tag uploads
-      artifacts and publishes the release.
+- [ ] Wait for the `Release (Windows)` workflow to finish. It only runs on
+      `v*` tags (and manual dispatches); pushes and pull requests are covered
+      by the `CI` workflow, which no longer builds the installer.
 
 ## After the workflow finishes
 
