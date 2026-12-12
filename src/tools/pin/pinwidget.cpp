@@ -12,6 +12,7 @@
 
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsOpacityEffect>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QMenu>
 #include <QPinchGesture>
