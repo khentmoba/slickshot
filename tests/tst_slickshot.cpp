@@ -2704,7 +2704,9 @@ void SlickShotTests::testCaptureShortcutSuppressedWhileEditorFocused()
 
     const QRect before = capture.captureToolObjects().first()->boundingRect();
     for (QShortcut* sc : { undoSc, arrowSc }) {
-        QShortcutEvent ev(sc->key(), sc);
+        // Qt 6.4 floor: QShortcutEvent(key, id) is the only public ctor
+        // (the QShortcut* overload and the 1-arg ctor are newer).
+        QShortcutEvent ev(sc->key(), sc->id());
         QCoreApplication::sendEvent(sc, &ev);
         QCoreApplication::processEvents();
     }
@@ -2734,7 +2736,7 @@ void SlickShotTests::testCaptureShortcutSuppressedWhileEditorFocused()
     }
     QVERIFY2(commitSc != nullptr, "commit shortcut not found");
     {
-        QShortcutEvent ev(commitSc->key(), commitSc);
+        QShortcutEvent ev(commitSc->key(), commitSc->id());
         QCoreApplication::sendEvent(commitSc, &ev);
         QCoreApplication::processEvents();
     }
