@@ -2582,9 +2582,10 @@ void SlickShotTests::testCaptureToolObjectsMoveAssignmentSteals()
     // exactly that the source is left empty (valid-but-unspecified state
     // is well-defined for this type -- clear() on an empty list is a
     // no-op, and destructor safety is the point being verified).
-    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    // NOLINTBEGIN(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
     const int sourceSizeAfterMove =
       static_cast<int>(objects.captureToolObjects().size());
+    // NOLINTEND(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
 
     // The move adopts the same tool instances (no copies are made) and the
     // source is left empty, so its destructor/clear() cannot delete them.
@@ -2640,9 +2641,10 @@ void SlickShotTests::testModificationCommandMoveAdoptsBackup()
       &capture, CaptureToolObjects(&owner), std::move(backup));
     // Intentional moved-from read (see the move-assignment test above):
     // the adoption contract is that the source is left empty.
-    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    // NOLINTBEGIN(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
     const int backupSizeAfterMove =
       static_cast<int>(backup.captureToolObjects().size());
+    // NOLINTEND(bugprone-use-after-move, clang-analyzer-cplusplus.Move)
     QCOMPARE(backupSizeAfterMove, 0);
     QVERIFY(!backedUp.isNull());
 
