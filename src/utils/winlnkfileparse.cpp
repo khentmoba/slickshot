@@ -7,11 +7,13 @@
 #include <QDirIterator>
 #include <QFileIconProvider>
 #include <QImageWriter>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QThread>
+#include <QTimer>
 
 // Windows-only (this TU is only built on WIN32): guard the include so the
 // Linux clang-tidy compile database can parse the file -- the CI lint step
@@ -55,27 +57,38 @@ WinLnkFileParser::~WinLnkFileParser()
     // close-after-scan dereferenced freed memory, and a rescan was
     // permanently blocked).
     //
-    // Audit: do NOT wait() unbounded. runScan() is a synchronous slot that
-    // quit() cannot interrupt, so destroying the parser mid-scan (closing
-    // Open With) froze the UI for the whole Start Menu walk. Wait briefly
-    // for a cooperative finish, then abandon the thread: disconnect the
-    // finish handler and leak the worker/thread pair (the scan owns no
-    // GUI state and its result is discarded) rather than blocking the UI.
+    // Audit: on destruction mid-scan (closing Open With) the scan is
+    // cancelled cooperatively via the worker's atomic flag; runScan()
+    // checks it between .lnk entries and unwinds almost immediately.
+    // The worker/thread pair is handed to a finished handler that frees
+    // it once the thread actually exits -- nothing is leaked and the UI
+    // never waits unbounded. The scan result is discarded (the receiver
+    // is this dying parser, already disconnected).
     if (m_scanThread != nullptr) {
-        disconnect(m_scanThread, &QThread::finished, this, nullptr);
-        m_scanThread->quit();
-        if (m_scanThread->wait(250)) {
-            delete m_scanWorker;
-            delete m_scanThread;
+        QThread* thread = m_scanThread;
+        WinLnkScanWorker* worker = m_scanWorker;
+        // Disconnect the parser-facing handlers so neither the finished
+        // lambda nor scanFinished can touch this dying object.
+        disconnect(thread, &QThread::finished, this, nullptr);
+        disconnect(worker, &WinLnkScanWorker::scanFinished, this, nullptr);
+        // Cancel first (atomic store, safe cross-thread), then quit.
+        if (worker != nullptr) {
+            worker->requestCancel();
+        }
+        thread->quit();
+        if (thread->wait(250)) {
+            // Finished promptly: still on the GUI thread, safe to free.
+            delete worker;
+            delete thread;
         } else {
-            // Scan still running: abandon it. The worker emits
-            // scanFinished into a dead receiver (disconnected above) and
-            // the thread exits; the leaked pair is reclaimed at process
-            // exit. Deliberately NOT deleted here -- the worker is still
-            // executing on it.
-            qWarning() << "WinLnkFileParser: abandoning in-progress scan "
-                          "thread on destruction";
-            m_scanThread->setParent(nullptr);
+            // Still unwinding: detach and free the pair from a finished
+            // handler held only by the thread itself. `thread` is the
+            // receiver; once finished fires, the slot deletes both.
+            thread->setParent(nullptr);
+            connect(thread, &QThread::finished, thread, [thread, worker]() {
+                delete worker;
+                delete thread;
+            });
         }
         m_scanWorker = nullptr;
         m_scanThread = nullptr;
@@ -144,6 +157,19 @@ void WinLnkFileParser::handleScanFinished(
     // queued). Shell-icon extraction happens here: QIcon creation is
     // GUI-thread work (audit D2). Icons come from the path-keyed cache so
     // repeats across folders/scans cost a hash lookup, not an extraction.
+    //
+    // Audit: populate m_appList with empty icons immediately and fill the
+    // real icons progressively (fillNextIconBatch, 25 per event-loop
+    // turn). Extracting hundreds of shell icons in one pass froze the
+    // Open With dialog just after it appeared -- the very stall the
+    // async scan was added to avoid. QPointer guards the queued batches
+    // against parser destruction mid-fill.
+    //
+    // The scanFinished emission is deferred until the fill completes:
+    // the caller copies getAppsByCategory() into its app map (and the
+    // process cache) on scanFinished, so emitting after the first batch
+    // would snapshot blank-icon entries past batch one with no later
+    // refresh. The pending result is emitted by the final batch turn.
     m_appList.clear();
     m_appList.reserve(apps.size());
     for (const auto& scanned : apps) {
@@ -151,10 +177,36 @@ void WinLnkFileParser::handleScanFinished(
         app.name = scanned.name;
         app.exec = scanned.exec;
         app.categories = scanned.categories;
-        app.icon = iconForExecutable(scanned.exec);
         m_appList.append(app);
     }
-    emit scanFinished(apps);
+    m_pendingScanResult = apps;
+    m_iconFillIndex = 0;
+    fillNextIconBatch();
+}
+
+void WinLnkFileParser::fillNextIconBatch()
+{
+    constexpr int kIconsPerBatch = 25;
+    const int end = qMin(m_iconFillIndex + kIconsPerBatch, m_appList.size());
+    for (; m_iconFillIndex < end; ++m_iconFillIndex) {
+        m_appList[m_iconFillIndex].icon =
+          iconForExecutable(m_appList[m_iconFillIndex].exec);
+    }
+    if (m_iconFillIndex < m_appList.size()) {
+        QPointer<WinLnkFileParser> guard(this);
+        QTimer::singleShot(0, [guard]() {
+            if (guard != nullptr) {
+                guard->fillNextIconBatch();
+            }
+        });
+        return;
+    }
+    // Fill complete (also the empty-list case): now emit the deferred
+    // scanFinished so callers snapshot only fully-iconed entries.
+    const QVector<slickshot::openwith::ScannedApp> result =
+      std::move(m_pendingScanResult);
+    m_pendingScanResult.clear();
+    emit scanFinished(result);
 }
 
 WinLnkScanWorker::WinLnkScanWorker(QObject* parent)
@@ -210,12 +262,20 @@ void WinLnkScanWorker::runScan()
     static const QRegularExpression regexfilter(sMenuFilter);
 
     QVector<slickshot::openwith::ScannedApp> apps;
+    auto cancelled = [this]() {
+        return m_cancelled.load(std::memory_order_relaxed);
+    };
     auto processDir = [&](const QDir& dir) {
         QDirIterator it(dir.absolutePath(),
                         { QStringLiteral("*.lnk") },
                         QDir::NoFilter,
                         QDirIterator::Subdirectories);
         while (it.hasNext()) {
+            // Audit: cooperative cancellation -- the parser may be
+            // destroyed mid-walk (Open With closed); unwind promptly.
+            if (cancelled()) {
+                return;
+            }
             const QFileInfo fiLnk(it.next());
             if (regexfilter.match(fiLnk.absoluteFilePath()).hasMatch()) {
                 continue;
@@ -253,13 +313,20 @@ void WinLnkScanWorker::runScan()
     const QStringList locations =
       QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
     for (const QString& location : locations) {
+        if (cancelled()) {
+            break;
+        }
         processDir(QDir(location));
     }
     const QString dir(WinLnkFileParser::getAllUsersStartMenuPath());
-    if (!dir.isEmpty()) {
+    if (!dir.isEmpty() && !cancelled()) {
         processDir(QDir(dir));
     }
-    emit scanFinished(apps);
+    // Cancelled scans emit nothing: the result would be discarded by a
+    // dead (parser) or absent receiver anyway.
+    if (!cancelled()) {
+        emit scanFinished(apps);
+    }
 }
 
 DesktopAppData WinLnkFileParser::parseLnkFile(const QFileInfo& fiLnk,

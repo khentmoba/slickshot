@@ -4544,6 +4544,16 @@ void SlickShotTests::testRegionRejectsJunkWrappedAndNegativeSize()
     QVERIFY(!region.check(QStringLiteral("100x100+5+5bar")));
     QVERIFY(!region.check(QStringLiteral("-100x100+5+5")));
     QVERIFY(!region.check(QStringLiteral("100x-100+5+5")));
+    // Audit: unbounded magnitudes overflowed QRect x+width math (UB).
+    // Oversized dimensions/origins are rejected; values exactly at the
+    // caps (65536 / 1000000) are accepted.
+    QVERIFY(!region.check(QStringLiteral("65537x100+0+0")));
+    QVERIFY(!region.check(QStringLiteral("100x65537+0+0")));
+    QVERIFY(!region.check(QStringLiteral("100x100+1000001+0")));
+    QVERIFY(!region.check(QStringLiteral("100x100+0-1000001")));
+    QVERIFY(!region.check(QStringLiteral("2147483647x1+2147483647+0")));
+    QVERIFY(region.check(QStringLiteral("65536x65536+1000000+1000000")));
+    QVERIFY(region.check(QStringLiteral("100x100-1000000-1000000")));
 }
 
 void SlickShotTests::testVersionNumberStripsOnlyLeadingV()

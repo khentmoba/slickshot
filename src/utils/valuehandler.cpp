@@ -658,6 +658,17 @@ QVariant Region::process(const QVariant& val)
     if (w < 0 || h < 0) {
         return {};
     }
+    // Audit: reject values that cannot describe a desktop region.
+    // Unbounded magnitudes overflow QRect's x + width / y + height math
+    // (signed UB) and the DPR scaling downstream. 65536 px covers any
+    // real display axis (32K UHD); the origin cap keeps x + w safely
+    // inside int range.
+    constexpr int kMaxRegionDim = 65536;
+    constexpr int kMaxRegionOrigin = 1000000;
+    if (w > kMaxRegionDim || h > kMaxRegionDim || x < -kMaxRegionOrigin ||
+        x > kMaxRegionOrigin || y < -kMaxRegionOrigin || y > kMaxRegionOrigin) {
+        return {};
+    }
 
     return QRect(x, y, w, h);
 }
