@@ -43,6 +43,9 @@ public slots:
     void onToolSizeChanged(int tool);
     void onColorChanged(const QColor& color);
     void startColorGrab();
+    // Audit: called by CaptureWidget at the top of its destructor while
+    // m_context is still alive (see invalidateGrabberPixmap).
+    void invalidateGrabberPixmap();
 
 private slots:
     void onColorGrabFinished(const QColor& color);
@@ -54,10 +57,6 @@ private:
     void updateColorNoWheel(const QColor& color);
     void clearEditorFocus(bool restoreParentFocus = false);
     bool hasEditorFocus() const;
-    // Audit: null the eyedropper's dangling pixmap pointer when the panel
-    // (and thus the capture) is destroyed, before any app-wide event can
-    // dereference it.
-    void invalidateGrabberPixmap();
 
     bool eventFilter(QObject* obj, QEvent* event) override;
     void hideEvent(QHideEvent* event) override;

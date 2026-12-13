@@ -23,6 +23,10 @@ public:
 private:
     Ui::CaptureLauncher* ui;
     QTimer* m_countdownTimer;
+    // Audit: watchdog that re-enables the Launch button if a requested
+    // capture never reports taken/failed (duplicate suppression in
+    // Flameshot::requestCapture() silent-returns).
+    QTimer* m_captureWatchdog{ nullptr };
     int m_remainingSeconds;
     void connectCaptureSlots() const;
     void disconnectCaptureSlots() const;

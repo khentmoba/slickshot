@@ -186,10 +186,18 @@ void SidePanelWidget::invalidateGrabberPixmap()
     if (m_colorGrabber) {
         m_colorGrabber->setPixmapPtr(nullptr);
     }
+    // Audit D10: null our own pointer too, so the invalidation is complete
+    // by construction (startColorGrab() dereferences it).
+    m_pixmap = nullptr;
 }
 
 void SidePanelWidget::startColorGrab()
 {
+    // Audit D10: the grabber constructor throws on a null pixmap; after
+    // teardown invalidation there is nothing to sample.
+    if (m_pixmap == nullptr) {
+        return;
+    }
     if (m_colorGrabber) {
         m_colorGrabber->close();
     }

@@ -20,6 +20,7 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
   : QDialog(parent)
   , ui(new Ui::CaptureLauncher)
   , m_countdownTimer(new QTimer(this))
+  , m_captureWatchdog(new QTimer(this))
   , m_remainingSeconds(0)
 {
     ui->setupUi(this);
@@ -80,6 +81,26 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
             &QTimer::timeout,
             this,
             &CaptureLauncher::updateCountdown);
+
+    // Audit: if requestCapture() silent-returns (a capture is already in
+    // flight), neither captureTaken nor captureFailed ever fires and the
+    // Launch button would stay disabled forever. The watchdog re-enables
+    // it and re-shows the window so the launcher can never wedge.
+    // Audit D6: a slow but legitimate capture (user annotating for >30 s)
+    // must not trip the watchdog -- re-arm while a capture is running and
+    // only give up (recover the button) when no capture is in flight.
+    m_captureWatchdog->setSingleShot(true);
+    connect(m_captureWatchdog, &QTimer::timeout, this, [this]() {
+        if (Flameshot::instance()->isCaptureInProgress()) {
+            m_captureWatchdog->start(10000);
+            return;
+        }
+        disconnectCaptureSlots();
+        m_countdownTimer->stop();
+        ui->countdownLabel->setVisible(false);
+        show();
+        ui->launchButton->setEnabled(true);
+    });
 
     // Function to add or remove plural to seconds
     connect(ui->delayTime,
@@ -143,9 +164,19 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
 // https://github.com/KDE/spectacle/blob/fa1e780b8bf3df3ac36c410b9ece4ace041f401b/src/Gui/KSMainWindow.cpp#L70
 void CaptureLauncher::startCapture()
 {
+    // Audit: never disable the button when a capture is already running --
+    // requestCapture() would silent-return and no signal would ever
+    // re-enable it.
+    if (Flameshot::instance()->isCaptureInProgress()) {
+        return;
+    }
     ui->launchButton->setEnabled(false);
-
-    int delaySeconds = ui->delayTime->value();
+    // Audit D4: clamp to the same 600 s bound CaptureRequest saturates at,
+    // so the countdown, the request, and the watchdog always agree.
+    const int delaySeconds = qBound(0, ui->delayTime->value(), 600);
+    // Arm before dispatch: user delay + hide-UI delay + generous grace
+    // for the overlay. Stopped by onCaptureTaken/onCaptureFailed.
+    m_captureWatchdog->start(delaySeconds * 1000 + 600 + 30000);
 
     if (delaySeconds > 0) {
         m_remainingSeconds = delaySeconds;
@@ -223,6 +254,7 @@ void CaptureLauncher::onCaptureTaken(QPixmap const& screenshot)
 {
     // MacOS specific, more details in the function disconnectCaptureSlots()
     disconnectCaptureSlots();
+    m_captureWatchdog->stop();
     m_countdownTimer->stop();
     ui->countdownLabel->setVisible(false);
 
@@ -239,6 +271,7 @@ void CaptureLauncher::onCaptureFailed()
 {
     // MacOS specific, more details in the function disconnectCaptureSlots()
     disconnectCaptureSlots();
+    m_captureWatchdog->stop();
     m_countdownTimer->stop();
     ui->countdownLabel->setVisible(false);
     show();

@@ -53,6 +53,9 @@ signals:
     void scanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
 
 private:
+    // Audit: registry sweep moved here so it runs on the worker thread
+    // (runScan), not in the constructor on the GUI thread.
+    void loadGraphicAssociates();
     QStringList m_GraphicAppsList;
 };
 

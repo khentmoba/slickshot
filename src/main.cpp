@@ -462,17 +462,21 @@ int main(int argc, char* argv[])
                   "- Named colors like 'blue' or 'red'\n"
                   "You may need to escape the '#' sign as in '\\#FFF'");
 
-    const QString delayErr =
-      QObject::tr("Invalid delay, it must be a number greater than 0");
+    const QString delayErr = QObject::tr(
+      "Invalid delay, it must be a number between 0 and 600000 "
+      "(milliseconds)");
     const QString numberErr =
       QObject::tr("Invalid screen number, it must be -1 (cursor screen) or "
                   "a non-negative number");
     const QString regionErr = QObject::tr(
       "Invalid region, use 'WxH+X+Y' or 'all' or 'screen0/screen1/...'.");
+    // Audit: bound the delay so a huge value cannot park a one-shot
+    // process in exec() (and block further captures) for days. 600000 ms
+    // (10 minutes) is far beyond any sane capture delay.
     auto numericChecker = [](const QString& delayValue) -> bool {
         bool ok;
         int value = delayValue.toInt(&ok);
-        return ok && value >= 0;
+        return ok && value >= 0 && value <= 600000;
     };
     // -1 is the documented "screen containing the cursor" sentinel (it is
     // also the option's default value); accept it explicitly so it works

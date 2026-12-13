@@ -288,7 +288,7 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
         }
 
         QGuiAppCurrentScreen screenFinder;
-        QScreen* cursorScreen = screenFinder.currentScreen();
+        QScreen* cursorScreen = screenFinder.currentScreenOrNull();
         int monitorIndex = screens.indexOf(cursorScreen);
         if (monitorIndex >= 0) {
             m_selectedMonitor = monitorIndex;
@@ -398,7 +398,7 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
     } else if (screens.size() == 1) {
         targetMonitor = 0;
     } else if (ConfigHandler().captureActiveMonitor()) {
-        QScreen* cursorScreen = QGuiAppCurrentScreen().currentScreen();
+        QScreen* cursorScreen = QGuiAppCurrentScreen().currentScreenOrNull();
         targetMonitor = screens.indexOf(cursorScreen);
         if (targetMonitor < 0) {
             // Fail fast like the macOS path instead of silently capturing
@@ -627,7 +627,7 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
     }
 
     int initialPreviewIndex = 0;
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
+    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreenOrNull();
     int currentMonitorIndex = screens.indexOf(currentScreen);
     int currentPreviewIndex = previewIndexForMonitor(currentMonitorIndex);
     if (currentPreviewIndex >= 0) {

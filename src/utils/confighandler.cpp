@@ -725,7 +725,12 @@ QString ConfigHandler::shortcut(const QString& actionName)
         // (not set explicitly by user)
         m_settings.beginGroup(CONFIG_GROUP_SHORTCUTS);
         for (auto& otherAction : m_settings.allKeys()) {
-            if (m_settings.value(otherAction) == shortcut) {
+            // Audit: compare processed values on both sides. The stored
+            // spelling ("Enter") differs from the processed default
+            // ("Return"), so a raw comparison missed Enter/Return
+            // duplicates and left two actions bound to the same chord.
+            if (KeySequence().value(m_settings.value(otherAction))
+                  .toString() == shortcut) {
                 // We found an explicit shortcut - it will take precedence
                 m_settings.endGroup();
                 return {};

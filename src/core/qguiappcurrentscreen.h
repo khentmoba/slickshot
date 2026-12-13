@@ -13,6 +13,11 @@ public:
     explicit QGuiAppCurrentScreen();
     QScreen* currentScreen();
     QScreen* currentScreen(const QPoint& pos);
+    // Audit: no primary-screen fallback and no logging. For sampling and
+    // targeting checks that must distinguish "cursor on no screen" from
+    // the primary screen (and must not spam the log on every mouse move).
+    QScreen* currentScreenOrNull();
+    QScreen* currentScreenOrNull(const QPoint& pos);
 
 private:
     QScreen* screenAt(const QPoint& pos);

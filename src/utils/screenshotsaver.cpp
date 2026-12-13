@@ -28,6 +28,7 @@
 #include <QClipboard>
 #include <QFileDialog>
 #include <QGuiApplication>
+#include <QDateTime>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -111,6 +112,30 @@ bool createParentDirectories(const QString& filePath)
       << QObject::tr("Error trying to save as ") + filePath + ": " +
            QObject::tr("Unable to create directory ") + dirPath;
     return false;
+}
+
+// Audit D8: move a failed-save partial file off its final user-visible
+// name. QFile::rename does not overwrite an existing file on Windows, so
+// probe for a free hidden name instead of using a fixed one (a second
+// failure for the same target would otherwise leave the partial behind).
+void demotePartialFile(const QString& targetPath)
+{
+    const QFileInfo info(targetPath);
+    const QString dir = info.absolutePath();
+    const QString base = info.fileName();
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const QString suffix =
+          attempt == 0 ? QString() : QStringLiteral("-%1").arg(attempt);
+        const QString hidden = dir + QStringLiteral("/.slickshot-") + base +
+                               suffix + QStringLiteral(".tmp");
+        if (QFile::exists(hidden)) {
+            continue;
+        }
+        if (QFile::rename(targetPath, hidden)) {
+            return;
+        }
+    }
+    qWarning() << "ScreenshotSaver: partial file remains at" << targetPath;
 }
 
 bool saveCaptureAtomically(const QPixmap& capture,
@@ -240,8 +265,11 @@ bool saveCaptureAtomically(const QPixmap& capture,
         bool dismissed = false;
         ~TempFileGuard()
         {
-            if (!dismissed) {
-                QFile::remove(path);
+            if (!dismissed && !QFile::remove(path)) {
+                // Audit: a locked temp would accumulate silently; the
+                // stale-temp sweep at startup reclaims it later.
+                qWarning() << "ScreenshotSaver: could not remove stale temp"
+                           << path;
             }
         }
     } tempGuard{ tempPath, false };
@@ -272,7 +300,9 @@ bool saveCaptureAtomically(const QPixmap& capture,
         if (!tempFile.open(QIODevice::ReadOnly)) {
             errorString = tempFile.errorString();
             claimed.close();
-            QFile::remove(targetPath);
+            if (!QFile::remove(targetPath)) {
+                demotePartialFile(targetPath);
+            }
             return false;
         }
         bool copied = true;
@@ -301,7 +331,9 @@ bool saveCaptureAtomically(const QPixmap& capture,
             } else {
                 errorString = QObject::tr("Failed to encode screenshot");
             }
-            QFile::remove(targetPath);
+            if (!QFile::remove(targetPath)) {
+                demotePartialFile(targetPath);
+            }
             return false;
         }
         tempGuard.dismissed = QFile::remove(tempPath);
@@ -312,6 +344,29 @@ bool saveCaptureAtomically(const QPixmap& capture,
     }
     errorString = QObject::tr("Unable to reserve a unique filename");
     return false;
+}
+} // namespace
+
+namespace {
+// Audit: sweep stale ".slickshot-*.tmp" leftovers from failed/interrupted
+// saves (locked files, crashes). Only files older than an hour are
+// removed, so a concurrent save in another process is never disturbed.
+void sweepStaleScreenshotTemps(const QString& dirPath)
+{
+    const QDir dir(dirPath);
+    if (!dir.exists()) {
+        return;
+    }
+    const QDateTime cutoff =
+      QDateTime::currentDateTimeUtc().addSecs(-3600);
+    const QFileInfoList entries = dir.entryInfoList(
+      QStringList{ QStringLiteral(".slickshot-*.tmp") },
+      QDir::Files | QDir::Hidden | QDir::NoSymLinks);
+    for (const QFileInfo& entry : entries) {
+        if (entry.lastModified().toUTC() <= cutoff) {
+            QFile::remove(entry.absoluteFilePath());
+        }
+    }
 }
 } // namespace
 
@@ -330,6 +385,7 @@ bool saveToFilesystem(const QPixmap& capture,
     if (QFileInfo(path).isDir() && !createParentDirectories(completePath)) {
         return false;
     }
+    sweepStaleScreenshotTemps(QFileInfo(completePath).absolutePath());
 
     // Audit (D2): the existence check in properScreenshotPath() above
     // raced the actual save - two captures in the same pattern-second
@@ -474,7 +530,34 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     mimeData->setData("image/" + imageType, array);
     QApplication::clipboard()->setMimeData(mimeData);
 #endif
-    return true;
+    // Audit D3: setMimeData has no failure return either, so verify the
+    // clipboard actually holds image data. Without this a locked clipboard
+    // turned the mime fallback (and the JPEG/Wayland/macOS paths) into the
+    // same false success the setPixmap verification was added to prevent.
+#if defined(USE_WAYLAND_CLIPBOARD)
+    if (QGuiApplication::platformName() == "wayland") {
+        const QMimeData* held = KSystemClipboard::instance()->mimeData(
+          QClipboard::Clipboard);
+        if (held == nullptr) {
+            return false;
+        }
+        const QString mime = QStringLiteral("image/") + imageType;
+        return held->hasFormat(mime) &&
+               !QImage::fromData(held->data(mime)).isNull();
+    }
+#endif
+    // Audit D3 (continued): verify by decoding, not hasImage() -- the
+    // offscreen platform (and lazy clipboard providers) can report
+    // hasImage()==false despite holding valid image/png data.
+    const QMimeData* held = QApplication::clipboard()->mimeData();
+    if (held == nullptr) {
+        return false;
+    }
+    const QString mime = QStringLiteral("image/") + imageType;
+    if (!held->hasFormat(mime)) {
+        return false;
+    }
+    return !QImage::fromData(held->data(mime)).isNull();
 }
 
 bool writeCaptureToClipboard(const QPixmap& capture)
@@ -507,7 +590,25 @@ bool writeCaptureToClipboard(const QPixmap& capture)
         return false;
     } else {
         QApplication::clipboard()->setPixmap(capture);
-        copied = true;
+        // Audit: setPixmap has no failure return, so verify the clipboard
+        // actually holds an image and retry once via serialized bytes.
+        // Without this a locked/hung clipboard owner turned a failed copy
+        // into a false captureTaken success. (Decode-based check, not
+        // hasImage() -- see saveToClipboardMime.)
+        const QMimeData* held = QApplication::clipboard()->mimeData();
+        const bool holdsImage =
+          held != nullptr &&
+          ((held->hasFormat(QStringLiteral("image/png")) &&
+            !QImage::fromData(held->data(QStringLiteral("image/png")))
+               .isNull()) ||
+           (held->hasFormat(QStringLiteral("image/jpeg")) &&
+            !QImage::fromData(held->data(QStringLiteral("image/jpeg")))
+               .isNull()));
+        if (holdsImage) {
+            copied = true;
+        } else {
+            copied = saveToClipboardMime(capture, "png");
+        }
     }
 #endif
     if (!copied) {
@@ -664,6 +765,10 @@ bool saveToFilesystemGUI(
     if (savePath == "") {
         return okay;
     }
+
+    // Audit D8: the dialog path shares saveCaptureAtomically's temp
+    // machinery, so sweep its directory too (not just auto-save's).
+    sweepStaleScreenshotTemps(QFileInfo(savePath).absolutePath());
 
     QString errorString;
     QString resolvedPath;

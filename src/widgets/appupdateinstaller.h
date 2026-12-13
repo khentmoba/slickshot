@@ -41,7 +41,8 @@ private:
     void install();
     void cleanupInstallerFile();
     void fail(const QString& message);
-    QNetworkReply* get(const QUrl& url);
+    QNetworkReply* get(const QUrl& url,
+                       const QString& expectedFileName = QString());
 
     AppUpdateInfo m_info;
     QNetworkAccessManager* m_network;

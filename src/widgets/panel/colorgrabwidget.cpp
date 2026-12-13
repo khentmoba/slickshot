@@ -322,7 +322,9 @@ void ColorGrabWidget::setMagnifierActive(bool active)
 
 QScreen* ColorGrabWidget::currentScreen() const
 {
-    return QGuiAppCurrentScreen().currentScreen();
+    // Sampling path: a miss must not fall back to the primary screen (its
+    // geometry/DPR would sample the wrong pixel) nor log per mouse move.
+    return QGuiAppCurrentScreen().currentScreenOrNull();
 }
 
 void ColorGrabWidget::updateWidget()

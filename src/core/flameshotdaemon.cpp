@@ -66,6 +66,29 @@ namespace {
 constexpr QDataStream::Version kIpcStreamVersion = QDataStream::Qt_6_0;
 constexpr int kMaxIpcMessageBytes = 128 * 1024 * 1024;
 
+// Audit: lower-bound estimate of a QPixmap's QDataStream size (uncompressed
+// RGBA bytes plus a small header allowance). Checked BEFORE serializing so
+// an oversize capture never pays a second full-image-sized allocation that
+// is then thrown away (the receiver drops it at kMaxIpcMessageBytes anyway).
+inline qint64 estimatedIpcPixmapBytes(const QPixmap& pixmap)
+{
+    if (pixmap.isNull()) {
+        return 0;
+    }
+    // Division-based overflow check (portable; no __int128 on MSVC x64).
+    const qint64 bytesPerPixel = 4;
+    const qint64 limit = kMaxIpcMessageBytes;
+    const qint64 width = pixmap.width();
+    const qint64 height = pixmap.height();
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    if (height > limit / bytesPerPixel / width) {
+        return limit + 1;
+    }
+    return width * height * bytesPerPixel + 4096;
+}
+
 #if defined(Q_OS_WIN)
 // qAddPostRoutine takes a plain function pointer, so the HDR warm-up thread
 // to join at teardown is reached through these statics (see the ctor).
@@ -280,6 +303,14 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
 
 #if defined(USE_KDSINGLEAPPLICATION) &&                                        \
   (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+    if (estimatedIpcPixmapBytes(capture) > kMaxIpcMessageBytes) {
+        // Audit: guard before serializing (see estimatedIpcPixmapBytes).
+        qWarning()
+          << "FlameshotDaemon: attachPin message exceeds IPC size limit - "
+             "falling back to local pin";
+        createLocalPin(capture, geometry);
+        return;
+    }
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
@@ -320,6 +351,13 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
 
 #if defined(USE_KDSINGLEAPPLICATION) &&                                        \
   (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+    if (estimatedIpcPixmapBytes(capture) > kMaxIpcMessageBytes) {
+        // Audit: guard before serializing (see estimatedIpcPixmapBytes);
+        // fall through to the local clipboard write below.
+        qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
+                      "limit - falling back to local clipboard";
+        return saveToClipboard(capture);
+    }
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
@@ -389,7 +427,8 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
             }
         }
     }
-    if (daemonRegistered) {
+    if (daemonRegistered &&
+        estimatedIpcPixmapBytes(capture) <= kMaxIpcMessageBytes) {
         QByteArray data;
         QDataStream stream(&data, QIODevice::WriteOnly);
         stream.setVersion(kIpcStreamVersion);
@@ -800,12 +839,21 @@ void FlameshotDaemon::attachTextToClipboard(const QString& text,
         AbstractLogger::info() << notification;
     }
 
-    m_hostingClipboard = true;
     QClipboard* clipboard = QApplication::clipboard();
 
     clipboard->blockSignals(true);
     clipboard->setText(text);
     clipboard->blockSignals(false);
+    // Audit: claim ownership only after verifying the text landed (mirrors
+    // the image path). The old code set the flag before setText, so a
+    // rejected write left the daemon believing it hosted a clipboard it
+    // never owned.
+    if (clipboard->text() == text) {
+        m_hostingClipboard = true;
+    } else {
+        qWarning() << "FlameshotDaemon: attachTextToClipboard could not "
+                      "verify clipboard text was set";
+    }
 }
 
 void FlameshotDaemon::initTrayIcon()

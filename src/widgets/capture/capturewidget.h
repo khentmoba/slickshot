@@ -327,6 +327,11 @@ private:
 
     bool m_existingObjectIsChanged;
 
+    // Audit: invalidated at the top of ~CaptureWidget() while m_context is
+    // still alive, so the eyedropper/magnifier raw pixmap pointers never
+    // dangle across the QObject-child destruction order.
+    bool m_teardownInvalidated{ false };
+
     // For start moving after more than X offset
     QPoint m_startMovePos;
     bool m_startMove;
