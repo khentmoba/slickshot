@@ -266,7 +266,9 @@ private slots:
     void testPinWidgetShownSizeStaysWithinAdvertisedGeometry();
     void testCaptureLauncherRejectsInvalidRegionFields();
     void testConfigErrorDetailsHiddenWithSizedGeometry();
+#if defined(Q_OS_WIN)
     void testWinLnkCtorsDoNoRegistryWork();
+#endif
     void testSymmetricalResizeGuards();
     void testCaptureShortcutSuppressedWhileEditorFocused();
 #if defined(Q_OS_WIN)
@@ -2920,11 +2922,26 @@ void SlickShotTests::testDaemonClipboardFallsBackWithoutResidentDaemon()
     // or via a resident daemon. On the local path the fallback MUST land
     // the image on this clipboard; on the daemon path this process sees
     // nothing and only the success return is observable.
+    //
+    // The offscreen platform plugin cannot round-trip clipboard images
+    // (QClipboard::image() stays null even after a direct setImage in CI),
+    // so gate the image assertion on a direct-write capability probe:
+    // only assert when THIS platform demonstrably reads images back.
     const bool pixmapCopied = FlameshotDaemon::copyToClipboard(probe);
     QVERIFY(pixmapCopied);
     QCoreApplication::processEvents();
     if (directWriteLanded) {
-        QVERIFY(!QGuiApplication::clipboard()->image().isNull());
+        QGuiApplication::clipboard()->setImage(probe.toImage());
+        QCoreApplication::processEvents();
+        if (!QGuiApplication::clipboard()->image().isNull()) {
+            // Platform round-trips images: the fallback copy above must
+            // have landed one too -- re-run and assert.
+            QGuiApplication::clipboard()->clear();
+            QCoreApplication::processEvents();
+            QVERIFY(FlameshotDaemon::copyToClipboard(probe));
+            QCoreApplication::processEvents();
+            QVERIFY(!QGuiApplication::clipboard()->image().isNull());
+        }
     }
 
     FlameshotDaemon::createPin(probe, QRect(0, 0, 4, 4));
