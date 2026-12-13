@@ -79,10 +79,9 @@ public:
         }
         const qint64 physical =
           qRound64(static_cast<double>(logicalCoord) * scale);
-        const qint64 snapped =
-          qRound64(static_cast<double>(physical) /
-                   static_cast<double>(gridSize)) *
-          gridSize;
+        const qint64 snapped = qRound64(static_cast<double>(physical) /
+                                        static_cast<double>(gridSize)) *
+                               gridSize;
         return static_cast<int>(qRound(snapped / scale));
     }
 

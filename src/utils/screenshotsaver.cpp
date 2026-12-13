@@ -26,9 +26,9 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
+#include <QDateTime>
 #include <QFileDialog>
 #include <QGuiApplication>
-#include <QDateTime>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -357,11 +357,10 @@ void sweepStaleScreenshotTemps(const QString& dirPath)
     if (!dir.exists()) {
         return;
     }
-    const QDateTime cutoff =
-      QDateTime::currentDateTimeUtc().addSecs(-3600);
-    const QFileInfoList entries = dir.entryInfoList(
-      QStringList{ QStringLiteral(".slickshot-*.tmp") },
-      QDir::Files | QDir::Hidden | QDir::NoSymLinks);
+    const QDateTime cutoff = QDateTime::currentDateTimeUtc().addSecs(-3600);
+    const QFileInfoList entries =
+      dir.entryInfoList(QStringList{ QStringLiteral(".slickshot-*.tmp") },
+                        QDir::Files | QDir::Hidden | QDir::NoSymLinks);
     for (const QFileInfo& entry : entries) {
         if (entry.lastModified().toUTC() <= cutoff) {
             QFile::remove(entry.absoluteFilePath());
@@ -536,8 +535,8 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     // same false success the setPixmap verification was added to prevent.
 #if defined(USE_WAYLAND_CLIPBOARD)
     if (QGuiApplication::platformName() == "wayland") {
-        const QMimeData* held = KSystemClipboard::instance()->mimeData(
-          QClipboard::Clipboard);
+        const QMimeData* held =
+          KSystemClipboard::instance()->mimeData(QClipboard::Clipboard);
         if (held == nullptr) {
             return false;
         }

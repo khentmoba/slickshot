@@ -95,9 +95,10 @@ bool AppUpdate::isTrustedAssetUrl(const QString& value,
         trusted = hasRepoReleasePath(url);
     } else {
         // GitHub redirects release asset downloads to these CDN hosts.
-        trusted = host == QLatin1String("objects.githubusercontent.com") ||
-                  host == QLatin1String("github-releases.githubusercontent.com") ||
-                  host == QLatin1String("release-assets.githubusercontent.com");
+        trusted =
+          host == QLatin1String("objects.githubusercontent.com") ||
+          host == QLatin1String("github-releases.githubusercontent.com") ||
+          host == QLatin1String("release-assets.githubusercontent.com");
     }
     if (!trusted) {
         return false;
@@ -109,10 +110,10 @@ bool AppUpdate::isTrustedAssetUrl(const QString& value,
     // the response-content-disposition query item), so a path check there
     // would reject every legitimate download; content is authenticated by
     // the sha256 verification instead.
-    if (!expectedFileName.isEmpty() &&
-        host == QLatin1String("github.com")) {
+    if (!expectedFileName.isEmpty() && host == QLatin1String("github.com")) {
         const QString path = url.path(QUrl::FullyDecoded);
-        const QString fileName = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        const QString fileName =
+          path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
         if (fileName.compare(expectedFileName, Qt::CaseInsensitive) != 0) {
             return false;
         }

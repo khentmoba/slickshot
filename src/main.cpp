@@ -462,9 +462,9 @@ int main(int argc, char* argv[])
                   "- Named colors like 'blue' or 'red'\n"
                   "You may need to escape the '#' sign as in '\\#FFF'");
 
-    const QString delayErr = QObject::tr(
-      "Invalid delay, it must be a number between 0 and 600000 "
-      "(milliseconds)");
+    const QString delayErr =
+      QObject::tr("Invalid delay, it must be a number between 0 and 600000 "
+                  "(milliseconds)");
     const QString numberErr =
       QObject::tr("Invalid screen number, it must be -1 (cursor screen) or "
                   "a non-negative number");

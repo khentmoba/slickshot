@@ -285,8 +285,8 @@ bool GlobalShortcutFilter::registerOneHotkey(int id,
     if (!ok && !s_hotkeyWarned[id - 1]) {
         s_hotkeyWarned[id - 1] = true;
         qWarning() << "Flameshot:" << label
-                   << "hotkey could not be registered (error "
-                   << GetLastError() << ")";
+                   << "hotkey could not be registered (error " << GetLastError()
+                   << ")";
     }
     if (ok) {
         s_hotkeyWarned[id - 1] = false;
@@ -360,8 +360,7 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
             registerOneHotkey(1, 0, VK_SNAPSHOT, "PrintScreen");
         }
         if (!s_hotkeyRegistered[1]) {
-            registerOneHotkey(
-              2, MOD_SHIFT, VK_SNAPSHOT, "Shift+PrintScreen");
+            registerOneHotkey(2, MOD_SHIFT, VK_SNAPSHOT, "Shift+PrintScreen");
         }
         if (!s_hotkeyRegistered[2]) {
             registerOneHotkey(3, MOD_WIN | MOD_SHIFT, 'S', "Win+Shift+S");
@@ -370,8 +369,8 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
         UnregisterHotKey(NULL, 1);
         UnregisterHotKey(NULL, 2);
         UnregisterHotKey(NULL, 3);
-        s_hotkeyRegistered[0] = s_hotkeyRegistered[1] =
-          s_hotkeyRegistered[2] = false;
+        s_hotkeyRegistered[0] = s_hotkeyRegistered[1] = s_hotkeyRegistered[2] =
+          false;
         s_hotkeyWarned[0] = s_hotkeyWarned[1] = s_hotkeyWarned[2] = false;
     }
 }

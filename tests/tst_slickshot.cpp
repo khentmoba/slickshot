@@ -494,16 +494,14 @@ void SlickShotTests::testAppUpdateTrustedHosts()
         "other.exe"),
       QStringLiteral("SlickShot-setup.exe")));
     QVERIFY(AppUpdate::isTrustedAssetUrl(
-      QStringLiteral(
-        "https://release-assets.githubusercontent.com/"
-        "github-production-release-asset/1450471138/"
-        "d5a461c7-0000-4000-8000-000000000000"
-        "?response-content-disposition=attachment%3B%20filename%3D"
-        "SlickShot-setup.exe"),
+      QStringLiteral("https://release-assets.githubusercontent.com/"
+                     "github-production-release-asset/1450471138/"
+                     "d5a461c7-0000-4000-8000-000000000000"
+                     "?response-content-disposition=attachment%3B%20filename%3D"
+                     "SlickShot-setup.exe"),
       QStringLiteral("SlickShot-setup.exe")));
     QVERIFY(AppUpdate::isTrustedAssetUrl(
-      QStringLiteral(
-        "https://objects.githubusercontent.com/some-uuid-path"),
+      QStringLiteral("https://objects.githubusercontent.com/some-uuid-path"),
       QStringLiteral("SlickShot-setup.exe")));
     // No expected filename: host policy only (existing callers/tests).
     QVERIFY(AppUpdate::isTrustedAssetUrl(
@@ -1960,8 +1958,8 @@ void SlickShotTests::testSaveToClipboardMimeRoundTrip()
         const QMimeData* held = QGuiApplication::clipboard()->mimeData();
         QVERIFY(held != nullptr);
         QVERIFY(held->hasFormat(QStringLiteral("image/png")));
-        QVERIFY(!QImage::fromData(held->data(QStringLiteral("image/png")))
-                   .isNull());
+        QVERIFY(
+          !QImage::fromData(held->data(QStringLiteral("image/png"))).isNull());
     }
     QPixmap capture(64, 48);
     capture.fill(QColor(12, 34, 56));
@@ -4332,15 +4330,16 @@ void SlickShotTests::testGridSnapLandsOnPhysicalLattice()
                 logical, dpr, grid);
             const int snappedPhysical = qRound(snappedLogical * dpr);
             const int dist = latticeDistance(snappedPhysical);
-            QVERIFY2(dist <= (dpr + 1.0) / 2.0 + 0.5,
-                     qPrintable(QStringLiteral(
-                       "dpr=%1 logical=%2 snappedLogical=%3 physical=%4 "
-                       "latticeDistance=%5")
-                         .arg(dpr)
-                         .arg(logical)
-                         .arg(snappedLogical)
-                         .arg(snappedPhysical)
-                         .arg(dist)));
+            QVERIFY2(
+              dist <= (dpr + 1.0) / 2.0 + 0.5,
+              qPrintable(QStringLiteral(
+                           "dpr=%1 logical=%2 snappedLogical=%3 physical=%4 "
+                           "latticeDistance=%5")
+                           .arg(dpr)
+                           .arg(logical)
+                           .arg(snappedLogical)
+                           .arg(snappedPhysical)
+                           .arg(dist)));
             // The old logical snap could coincidentally land on the lattice
             // at isolated points (logical 0 is on-lattice at any DPR), so
             // per-point dominance is not guaranteed; the half-logical-pixel

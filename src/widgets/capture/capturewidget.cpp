@@ -2895,12 +2895,10 @@ void CaptureWidget::drawGrid(QPainter& painter)
     const int gs = m_gridSize;
     const int physX = qRound(topLeft.x() * scale);
     const int physY = qRound(topLeft.y() * scale);
-    topLeft.setX(
-      qRound((physX - CaptureGridTileCache::floorPhysicalModulo(physX, gs)) /
-             scale));
-    topLeft.setY(
-      qRound((physY - CaptureGridTileCache::floorPhysicalModulo(physY, gs)) /
-             scale));
+    topLeft.setX(qRound(
+      (physX - CaptureGridTileCache::floorPhysicalModulo(physX, gs)) / scale));
+    topLeft.setY(qRound(
+      (physY - CaptureGridTileCache::floorPhysicalModulo(physY, gs)) / scale));
     topLeft = mapFromGlobal(topLeft);
 
     // Dots run from the grid origin up to the selection's far edge. The tile

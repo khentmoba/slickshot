@@ -37,10 +37,9 @@ ConfigErrorDetails::ConfigErrorDetails(QWidget* parent)
     // modal nesting is established, letting clicks re-enter the resolver
     // while this dialog is mid-construction. Center on the parent/screen
     // geometry without pumping the event loop.
-    const QPoint center =
-      parentWidget() != nullptr
-        ? parentWidget()->geometry().center()
-        : geometry().center();
+    const QPoint center = parentWidget() != nullptr
+                            ? parentWidget()->geometry().center()
+                            : geometry().center();
     QRect dialogRect(0, 0, 600, 400);
     dialogRect.moveCenter(center);
     setGeometry(dialogRect);
