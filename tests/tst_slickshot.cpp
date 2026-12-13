@@ -1279,7 +1279,7 @@ void SlickShotTests::testTextConfigSeedingDoesNotResetFont()
     // A valid reseed (a family present in the combo) must still emit.
     const QStringList families = QFontDatabase::families();
     if (!families.isEmpty()) {
-        const QString known = families.first();
+        const QString& known = families.first();
         if (combo->currentText() != known) {
             conf->setFontFamily(known);
             QCoreApplication::processEvents();
