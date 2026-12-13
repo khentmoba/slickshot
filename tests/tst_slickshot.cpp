@@ -168,6 +168,7 @@ private slots:
     void testInstantCaptureConfig();
     void testOpenWithCommandArguments();
     void testEffectiveDesktopPixelRatio();
+    void testEffectiveDesktopPixelRatioXYMixedAxis();
     void testLogicalToPhysicalDesktopMixedDpi();
     void testLogicalToPhysicalDesktopPartsOffsetMonitors();
     void testExtractRegionFromOffsetDesktop();
@@ -259,6 +260,8 @@ private slots:
     void testLauncherBackslashDigitPath();
     void testCaptureWidgetFailedGrabNoCrash();
     void testCaptureWidgetActionToolCloseDoesNotCrash();
+    void testCaptureWidgetPresetSelectionAcceptsOnShow();
+    void testPendingExportSuppressesDuplicateShow();
     void testColorGrabberTeardownServesNoStaleColor();
     void testCreatePinRejectsNullCapture();
     void testHitTestDoesNotRepaintNearMissAtFarRadius();
@@ -1608,6 +1611,29 @@ void SlickShotTests::testEffectiveDesktopPixelRatio()
     QCOMPARE(GeometryUtils::effectiveDesktopPixelRatio(oneToOne,
                                                        QRect(0, 0, 800, 600)),
              qreal(1.0));
+}
+
+void SlickShotTests::testEffectiveDesktopPixelRatioXYMixedAxis()
+{
+    // Audit 5: a DPR-1.0-tagged composite on a mixed-axis desktop (e.g.
+    // a rotated secondary) scales X and Y differently. The per-axis
+    // variant must report each axis instead of collapsing to qMax.
+    QPixmap mixed(1600, 600);
+    const QSizeF xy =
+      GeometryUtils::effectiveDesktopPixelRatioXY(mixed, QRect(0, 0, 800, 600));
+    QCOMPARE(xy.width(), qreal(2.0));
+    QCOMPARE(xy.height(), qreal(1.0));
+    // The uniform helper stays the qMax of the pair (back-compat).
+    QCOMPARE(
+      GeometryUtils::effectiveDesktopPixelRatio(mixed, QRect(0, 0, 800, 600)),
+      qreal(2.0));
+    // A DPR-tagged pixmap reports its tag on both axes.
+    QPixmap tagged(1600, 1200);
+    tagged.setDevicePixelRatio(2.0);
+    const QSizeF taggedXY = GeometryUtils::effectiveDesktopPixelRatioXY(
+      tagged, QRect(0, 0, 800, 600));
+    QCOMPARE(taggedXY.width(), qreal(2.0));
+    QCOMPARE(taggedXY.height(), qreal(2.0));
 }
 
 void SlickShotTests::testLogicalToPhysicalDesktopMixedDpi()
@@ -5825,6 +5851,77 @@ void SlickShotTests::testCaptureWidgetActionToolCloseDoesNotCrash()
     QTest::keyClick(widget2, Qt::Key_C, Qt::ControlModifier);
     QCoreApplication::processEvents();
     QVERIFY(guard2.isNull());
+}
+
+void SlickShotTests::testCaptureWidgetPresetSelectionAcceptsOnShow()
+{
+    // Regression (audit 1): a preset initialSelection (--region, last
+    // region, edit-pin) with ACCEPT_ON_SELECT must settle and close on
+    // show, not hang in the overlay. initSelection() defers the settle
+    // emit to showEvent (m_pendingPresetSettle).
+    CaptureRequest req(CaptureRequest::GRAPHICAL_MODE);
+    req.addTask(CaptureRequest::ACCEPT_ON_SELECT);
+    req.setInitialSelection(QRect(10, 10, 100, 80));
+    auto* widget = new CaptureWidget(req, false, nullptr);
+    QVERIFY(widget->isCaptureValid());
+    widget->resize(400, 300);
+    QPointer<CaptureWidget> guard(widget);
+    widget->show();
+    QCoreApplication::processEvents();
+    // ACCEPT_ON_SELECT closed the widget on show -> WA_DeleteOnClose.
+    QVERIFY(guard.isNull());
+
+    // Review D9 (toolbar path): a preset WITHOUT ACCEPT_ON_SELECT -- the
+    // real --region/edit-pin use -- must stay open on show with the
+    // button toolbar visible (the settle handler's show branch), not
+    // hang hidden behind the guard. The toolbar is a child widget of
+    // the capture widget; visibility of the first ButtonHandler child
+    // is the observable proof.
+    CaptureRequest req2(CaptureRequest::GRAPHICAL_MODE);
+    req2.addTask(CaptureRequest::COPY);
+    req2.setInitialSelection(QRect(20, 20, 120, 90));
+    auto* widget2 = new CaptureWidget(req2, false, nullptr);
+    QVERIFY(widget2->isCaptureValid());
+    widget2->resize(400, 300);
+    widget2->show();
+    QCoreApplication::processEvents();
+    QVERIFY(widget2->isVisible());
+    bool toolbarVisible = false;
+    for (ButtonHandler* child : widget2->findChildren<ButtonHandler*>()) {
+        if (child->isVisible()) {
+            toolbarVisible = true;
+            break;
+        }
+    }
+    QVERIFY(toolbarVisible);
+    delete widget2;
+}
+
+void SlickShotTests::testPendingExportSuppressesDuplicateShow()
+{
+    // Review D10/D15: drive the real path. Obtain the window via gui()
+    // (claims m_captureInProgress, sets m_captureWindow), hide it,
+    // markPendingExport(it), then a duplicate gui() must return the same
+    // window WITHOUT re-showing it (flameshot.cpp:426-432 gate). Clean
+    // up: close the window (WA_DeleteOnClose -> destroyed releases the
+    // singleton flag) and process events so no state leaks to later
+    // tests in this process.
+    CaptureWidget* window = Flameshot::instance()->gui(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE));
+    QVERIFY(window != nullptr);
+    QVERIFY(window->isCaptureValid());
+    window->hide();
+    QVERIFY(!window->isVisible());
+    Flameshot::instance()->markPendingExport(window);
+
+    CaptureWidget* dup = Flameshot::instance()->gui(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE));
+    QCOMPARE(dup, window);
+    QVERIFY(!window->isVisible());
+
+    window->close();
+    QCoreApplication::processEvents();
+    QVERIFY(window == nullptr || !window->isVisible());
 }
 
 void SlickShotTests::testColorGrabberTeardownServesNoStaleColor()

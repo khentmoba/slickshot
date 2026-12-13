@@ -356,6 +356,26 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
     // need it.
 
     updateCursor();
+    // Live-screen guard: if the captured monitor is unplugged or its
+    // devicePixelRatio changes while this overlay is open, the frozen
+    // screenshot/geometry below would export at a stale scale. Cancel
+    // instead (see handleScreenChanged).
+    connect(
+      qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen* removed) {
+          // Review D4: only our captured screen's removal cancels;
+          // an unplugged secondary monitor must not abort a capture
+          // on the primary. m_selectedScreen is a QPointer, so a
+          // null/dead pointer never matches the removed argument.
+          if (removed == m_selectedScreen) {
+              handleScreenChanged();
+          }
+      });
+    m_exportPollTimer.setInterval(8);
+    m_exportPollTimer.setSingleShot(true);
+    connect(&m_exportPollTimer,
+            &QTimer::timeout,
+            this,
+            &CaptureWidget::pollPendingEffects);
 }
 
 CaptureWidget::~CaptureWidget()
@@ -395,11 +415,13 @@ CaptureWidget::~CaptureWidget()
     // case). All accept paths route through closeEvent(); this fallback
     // only keeps the last-region bookkeeping and warns.
     if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundDone) {
-        // Never export from the destructor: a SAVE-without-path task would
-        // open a modal QFileDialog::exec() re-entrantly while this widget
-        // is being torn down (the R6 hazard the closeEvent export fixed).
-        // All accept paths route through closeEvent(); if this fallback
-        // ever fired, warn and keep only the last-region bookkeeping.
+        // Never run the full export from the destructor: a SAVE-without-path
+        // task would open a modal QFileDialog::exec() re-entrantly while
+        // this widget is being torn down (the R6 hazard). But a completed
+        // COPY task must not be silently dropped either -- write the
+        // clipboard non-modally (writeCaptureToClipboard is a plain
+        // setPixmap, safe here) and warn. pixmap() is still safe: members
+        // are alive at this point of the destructor body.
         const QRect selection =
           m_selection
             ? m_selection->geometry().translated(m_context.widgetOffset)
@@ -407,9 +429,28 @@ CaptureWidget::~CaptureWidget()
         if (m_selection) {
             setLastRegion(selection);
         }
-        qWarning() << "CaptureWidget: capture finished without closeEvent; "
-                      "export skipped (would open a modal dialog from the "
-                      "destructor).";
+        if (m_context.request.tasks() & CaptureRequest::COPY) {
+            // Review D7: use only the already-composed screenshot -- no
+            // flushPendingEffects() (waitForFinished blocks teardown) and
+            // no pixmap() recompose/paint on a dying widget.
+            // selectedScreenshotArea() is a plain crop of the composed
+            // m_context.screenshot, safe here. A still-pending effect is
+            // dropped with the warning (the composed pixels are the
+            // placeholder-free last frame the user saw).
+            const QPixmap done = m_context.selectedScreenshotArea();
+            if (!done.isNull() && !writeCaptureToClipboard(done)) {
+                qWarning() << "CaptureWidget: capture finished without "
+                              "closeEvent; clipboard fallback write failed.";
+            } else {
+                qWarning() << "CaptureWidget: capture finished without "
+                              "closeEvent; written to clipboard only "
+                              "(full export skipped to avoid a modal dialog).";
+            }
+        } else {
+            qWarning() << "CaptureWidget: capture finished without closeEvent; "
+                          "export skipped (would open a modal dialog from the "
+                          "destructor).";
+        }
         m_captureExported = true;
     } else if (!m_captureDone) {
         // Optionally keep the region the user had selected even though the
@@ -837,6 +878,31 @@ QPixmap CaptureWidget::pixmap()
     return m_context.selectedScreenshotArea();
 }
 
+bool CaptureWidget::hasPendingEffects() const
+{
+    for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
+        if (!toolItem.isNull() && toolItem->hasPendingCompute()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CaptureWidget::handleScreenChanged()
+{
+    if (captureFailed() || m_captureDone || !isVisible()) {
+        return;
+    }
+    // Cancel rather than export from a stale geometry/DPR: the frozen
+    // screenshot was grabbed at the old scale, so a continued drag would
+    // produce a clipped/wrongly-scaled result with no error. Closing
+    // without m_captureDone routes through the destructor's captureFailed
+    // emit, same as Esc.
+    qWarning() << "CaptureWidget: screen removed or scale changed during "
+                  "capture; cancelling capture.";
+    close();
+}
+
 // Finish whatever the current tool is doing, if there is a current active
 // tool.
 bool CaptureWidget::commitCurrentTool()
@@ -1008,10 +1074,103 @@ void CaptureWidget::uncheckActiveTool()
     updateCursor();
 }
 
+void CaptureWidget::pollPendingEffects()
+{
+    if (hasPendingEffects()) {
+        m_exportPollTimer.start();
+        return;
+    }
+    flushPendingEffects();
+    if (hasPendingEffects()) {
+        m_exportPollTimer.start();
+        return;
+    }
+    // Effects landed: flush is a no-ready-check (already finished) in the
+    // watcher branch, so non-blocking here. pixmap() re-flushes as a
+    // belt-and-suspenders; no placeholder can export.
+    finishExport(pixmap());
+}
+
+void CaptureWidget::finishExport(const QPixmap& capture)
+{
+    m_captureExported = true;
+    m_exportInProgress = false;
+    m_exportPollTimer.stop();
+    const QRect selection =
+      m_selection ? m_selection->geometry().translated(m_context.widgetOffset)
+                  : m_context.selection;
+    if (m_selection) {
+        setLastRegion(selection);
+    }
+    // Dispatch through the async-PNG export: PNG-encoded tasks (raw
+    // output, PNG-path save, save-after-copy) encode on the thread pool
+    // (capture kept alive by value) and land back on this thread as
+    // captureTaken/captureFailed, so no PNG encode blocks here. Non-PNG
+    // tasks dispatch immediately. The widget stayed alive because it was
+    // hidden (no close ran while m_exportInProgress deferred
+    // destruction); close for real now -- a delivered close re-enters
+    // closeEvent, but m_captureExported already guards a second export.
+    // Review D3: when the encode is still running, Flameshot keeps this
+    // widget alive (pending-capture ownership) and closes it from the
+    // completion callback, so beginCapture is not released mid-export.
+    Flameshot::instance()->exportCaptureWithPng(
+      capture, {}, selection, m_context.request, this);
+    close();
+}
+
 void CaptureWidget::closeEvent(QCloseEvent* event)
 {
     if (captureFailed()) {
         QWidget::closeEvent(event);
+        return;
+    }
+    // Async export deferral: the first close with a completed capture and
+    // pending background effect work (pixelate/invert watcher) hides the
+    // overlay and polls the watchers off the completion click instead of
+    // blocking the GUI thread in waitForFinished(). While
+    // m_exportInProgress the widget is hidden, so no further close is
+    // delivered and WA_DeleteOnClose cannot delete it mid-poll;
+    // finishExport() closes for real once the effects land. GNOME owns
+    // its COPY close (below), so it must never defer: the workaround's
+    // second pass expects the synchronous first-close contract.
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+    bool gnomeOwnsCloseUpFront = false;
+    if (m_context.request.tasks() & CaptureRequest::COPY) {
+        DesktopInfo desktopInfo;
+        gnomeOwnsCloseUpFront =
+          desktopInfo.waylandDetected() &&
+          desktopInfo.windowManager() == DesktopInfo::GNOME;
+    }
+#endif
+    // Review D2/D10: a close delivered while an export is already
+    // deferring (any path that closes this widget -- re-showed duplicate
+    // hotkey, macOS reopen) must not fall through to a second
+    // finishExport. Ignore it; the running poll finishes the one export.
+    // (The widget is hidden mid-export, so a delivered close can only
+    // come from those paths.)
+    if (m_exportInProgress) {
+        event->ignore();
+        return;
+    }
+    if (m_captureDone && !m_captureExported && hasPendingEffects()
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+        && !gnomeOwnsCloseUpFront
+#endif
+    ) {
+        event->ignore();
+        m_exportInProgress = true;
+        // Review D10: mark finishing BEFORE hiding, so a duplicate
+        // hotkey during the effect poll sees the pending flag (set
+        // earlier than the PNG encode's) and never re-shows this widget.
+        Flameshot::instance()->markPendingExport(this);
+        hide();
+        // Poll each event-loop turn (8 ms) without blocking via the
+        // widget-owned timer (review D1): no stack-captured callable
+        // outlives this frame. flushPendingEffects() in the watcher
+        // branch uses waitForFinished() as a no-op (already finished)
+        // when the poll observes completion -- the block is a single
+        // ready-check, never the full compute.
+        m_exportPollTimer.start();
         return;
     }
     // Audit R6/D4: export explicitly here, while the widget is fully
@@ -1040,30 +1199,12 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
                              desktopInfo.windowManager() == DesktopInfo::GNOME;
         }
         if (!gnomeOwnsClose) {
-            m_captureExported = true;
-            const QRect selection =
-              m_selection
-                ? m_selection->geometry().translated(m_context.widgetOffset)
-                : m_context.selection;
-            if (m_selection) {
-                setLastRegion(selection);
-            }
-            Flameshot::instance()->exportCapture(
-              pixmap(), selection, m_context.request);
+            finishExport(pixmap());
         }
     }
 #else
     if (m_captureDone && !m_captureExported) {
-        m_captureExported = true;
-        const QRect selection =
-          m_selection
-            ? m_selection->geometry().translated(m_context.widgetOffset)
-            : m_context.selection;
-        if (m_selection) {
-            setLastRegion(selection);
-        }
-        Flameshot::instance()->exportCapture(
-          pixmap(), selection, m_context.request);
+        finishExport(pixmap());
     }
 #endif
 
@@ -1886,6 +2027,25 @@ void CaptureWidget::showEvent(QShowEvent* e)
     if (captureFailed()) {
         return;
     }
+    // Preset-selection settle re-emit: initSelection() emits
+    // geometrySettled synchronously during construction, before show. If
+    // Qt reports the selection as not-visible-to then (the common
+    // pre-show case) the handler hides the button handler and the
+    // ACCEPT_ON_SELECT branch never runs -- --region/-s hangs in the
+    // overlay and the toolbar never appears. Re-emit once now that the
+    // widget is shown so both fire correctly. Guarded by QPointer: the
+    // handler may close (ACCEPT_ON_SELECT -> WA_DeleteOnClose); nothing
+    // after it may touch freed members.
+    if (m_pendingPresetSettle) {
+        m_pendingPresetSettle = false;
+        const QPointer<CaptureWidget> self(this);
+        if (m_selection && m_selection->isVisible()) {
+            emit m_selection->geometrySettled();
+        }
+        if (self.isNull()) {
+            return;
+        }
+    }
 #if defined(Q_OS_WIN)
     if (!e->spontaneous() && m_context.fullscreen) {
         activateCaptureWindow();
@@ -1912,6 +2072,21 @@ void CaptureWidget::changeEvent(QEvent* e)
         // Update the message in the bottom right corner. A rough estimate is
         // used for the update rect
         update(QRect(bottomRight - QPoint(1000, 200), bottomRight));
+    }
+    if (e->type() == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        || e->type() == QEvent::DevicePixelRatioChange
+#endif
+    ) {
+        // Review D4: only cancel when the change touches OUR captured
+        // screen -- the screen now holding this widget (ScreenChangeInternal
+        // / DPR change are delivered to the widget that moved screens).
+        // A change on another monitor never reaches this widget, and a
+        // drag onto a differently scaled screen lands here with the OLD
+        // screenshot, which is exactly the stale-scale case to cancel.
+        if (screen() == m_selectedScreen) {
+            handleScreenChanged();
+        }
     }
 }
 
@@ -2125,7 +2300,12 @@ void CaptureWidget::initSelection()
     m_selection->setVisible(!initialSelection.isNull());
     if (!initialSelection.isNull()) {
         m_context.selection = extendedRect(m_selection->geometry());
-        emit m_selection->geometrySettled();
+        // We are still inside the constructor and the widget is not shown
+        // yet: the geometrySettled handler gates on isVisibleTo(this) and
+        // its ACCEPT_ON_SELECT branch closes (WA_DeleteOnClose would
+        // destroy this mid-constructor -- use-after-free). Defer the
+        // settle until showEvent, where the re-emit is safe.
+        m_pendingPresetSettle = true;
     }
 }
 

@@ -88,9 +88,11 @@ void raiseAboveMenuBar(QWidget* widget)
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QMessageBox>
 #include <QScreen>
 #include <QThread>
+#include <QtConcurrent/QtConcurrentRun>
 #if defined(Q_OS_WIN)
 #include <fcntl.h>
 #include <io.h>
@@ -106,6 +108,25 @@ bool coversWholeScreen(const QRect& region)
     for (const QScreen* screen : QGuiApplication::screens()) {
         // getLastRegion() stores logical virtual-desktop coordinates.
         if (region.contains(screen->geometry().adjusted(1, 1, -1, -1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when @p region overlaps any current screen. A last-region cached
+// for a monitor that has since been removed (undocked laptop) overlaps
+// nothing: reusing it would fail every instant capture (extract ->
+// null -> captureFailed) until the cache is cleared by hand. Callers
+// treat a disjoint rect as "no last region" and fall back to a full
+// capture instead.
+bool overlapsAnyScreen(const QRect& region)
+{
+    if (region.isEmpty()) {
+        return false;
+    }
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        if (!region.intersected(screen->geometry()).isEmpty()) {
             return true;
         }
     }
@@ -147,9 +168,15 @@ QPixmap extractRegionFromDesktop(const QRect& region, const QPixmap& pixmap)
     }
     // `local` is already 0-based in pixmap space; it must NOT be translated
     // back, or a secondary monitor left of the primary crops outside the
-    // pixmap. The caller copies directly from the returned rect.
-    const QRect crop = GeometryUtils::logicalToPixmap(
-      local, GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktopLogical));
+    // pixmap. The caller copies directly from the returned rect. Per-axis
+    // ratios (audit 5): a rotated/mixed-axis composite scales X and Y
+    // differently, and a single qMax() ratio mis-crops it.
+    const QSizeF xy =
+      GeometryUtils::effectiveDesktopPixelRatioXY(pixmap, desktopLogical);
+    const QRect crop(qRound(local.left() * xy.width()),
+                     qRound(local.top() * xy.height()),
+                     qRound(local.width() * xy.width()),
+                     qRound(local.height() * xy.height()));
     if (crop.isEmpty()) {
         return {};
     }
@@ -392,7 +419,11 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
         // a duplicate request must never clear it and let a concurrent
         // screen/full grab race this overlay) and bring a hidden window
         // back to the front rather than returning an invisible one.
-        if (m_captureWindow != nullptr && !m_captureWindow->isVisible()) {
+        // Review D2: a hidden-but-alive window mid-async-export
+        // (m_pendingExportOwner) must never be re-shown -- the user would
+        // interact with a finished capture. Ignore the duplicate.
+        if (m_captureWindow != nullptr && !m_captureWindow->isVisible() &&
+            m_pendingExportOwner.isNull()) {
             m_captureWindow->show();
             m_captureWindow->raise();
             m_captureWindow->activateWindow();
@@ -437,8 +468,14 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
         request.initialSelection().isNull() &&
         ConfigHandler().saveLastRegion()) {
         const QRect lastRegion = getLastRegion();
-        if (!ConfigHandler().ignoreWholeScreenLastRegion() ||
-            !coversWholeScreen(lastRegion)) {
+        // Stale-region guard (audit 6): a region cached on a since-removed
+        // monitor intersects nothing; initSelection() would clamp it to an
+        // empty selection and the overlay would open with no toolbar.
+        // Drop the stale preset: the overlay opens with no selection (the
+        // user drags one), instead of clamping to empty mid-preset.
+        if (overlapsAnyScreen(lastRegion) &&
+            (!ConfigHandler().ignoreWholeScreenLastRegion() ||
+             !coversWholeScreen(lastRegion))) {
             request.setInitialSelection(lastRegion);
         }
     }
@@ -450,7 +487,11 @@ CaptureWidget* Flameshot::gui(const CaptureRequest& req)
     // large number of users are confused and report a bug.
     // CaptureWidget has WA_DeleteOnClose, so close() deletes it; an explicit
     // delete afterwards would double-free.
-    if (m_captureWindow != nullptr) {
+    // Review D2: never close/null the window while its async export is
+    // pending (m_pendingExportOwner) -- the completion callback owns its
+    // close. beginCapture() above already refused the duplicate, so this
+    // path is unreachable mid-export; the guard keeps it that way.
+    if (m_captureWindow != nullptr && m_pendingExportOwner.isNull()) {
         m_captureWindow->close();
         m_captureWindow = nullptr;
     }
@@ -704,7 +745,12 @@ void Flameshot::instantCapture(const CaptureRequest& req)
     QRect selection;
     if (ConfigHandler().instantCaptureUseLastRegion()) {
         const QRect lastRegion = getLastRegion();
-        if (!lastRegion.isNull() &&
+        // Stale-region guard (audit 6): a cached region on a removed
+        // monitor extracts to null and failed EVERY instant capture until
+        // the cache was cleared by hand. Disjoint regions degrade to a
+        // full capture; a null extract on an overlapping region still
+        // fails loudly (real grab failure, not staleness).
+        if (!lastRegion.isNull() && overlapsAnyScreen(lastRegion) &&
             (!ConfigHandler().ignoreWholeScreenLastRegion() ||
              !coversWholeScreen(lastRegion))) {
             QPixmap regionCapture =
@@ -1022,9 +1068,128 @@ void Flameshot::requestCapture(const CaptureRequest& request)
     }
 }
 
+void Flameshot::exportCaptureWithPng(const QPixmap& capture,
+                                     const QByteArray& pngBytes,
+                                     const QRect& selection,
+                                     const CaptureRequest& req)
+{
+    exportCaptureWithPngImpl(capture, pngBytes, selection, req, nullptr);
+}
+
+void Flameshot::markPendingExport(QWidget* widget)
+{
+    m_pendingExportOwner = widget;
+}
+
+void Flameshot::exportCaptureWithPng(const QPixmap& capture,
+                                     const QByteArray& pngBytes,
+                                     const QRect& selection,
+                                     const CaptureRequest& req,
+                                     QWidget* owner)
+{
+    exportCaptureWithPngImpl(capture, pngBytes, selection, req, owner);
+}
+
+void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
+                                         const QByteArray& pngBytes,
+                                         const QRect& selection,
+                                         const CaptureRequest& req,
+                                         QWidget* owner)
+{
+    using CR = CaptureRequest;
+    if (capture.isNull()) {
+        AbstractLogger::error()
+          << QObject::tr("Capture is empty; nothing to export.");
+        emit captureFailed();
+        // Review D16: same cleanup as the success exits -- a stale
+        // pending flag (set by the effect-poll deferral) would keep the
+        // hidden widget alive forever and suppress every later capture.
+        if (m_pendingExportOwner == owner) {
+            m_pendingExportOwner = nullptr;
+        }
+        if (owner) {
+            owner->setAttribute(Qt::WA_DeleteOnClose, true);
+            owner->close();
+        }
+        return;
+    }
+    const int tasks = req.tasks();
+    const bool wantBytes =
+      (tasks & CR::PRINT_RAW) ||
+      ((tasks & CR::SAVE) &&
+       (req.path().isEmpty() ||
+        req.path().endsWith(QStringLiteral(".png"), Qt::CaseInsensitive))) ||
+      ((tasks & CR::COPY) && ConfigHandler().saveAfterCopy());
+    if (wantBytes && pngBytes.isEmpty()) {
+        // Encode off the GUI thread: a 4K@200% PNG is hundreds of ms,
+        // and exportCapture() runs inside CaptureWidget::closeEvent
+        // before the frozen overlay hides. The pixmap is held by value
+        // in the pool task; the watcher (child of this) delivers the
+        // completion on the GUI thread, then the full dispatch runs.
+        // Review D3: when @p owner is the capture widget, keep it alive
+        // (hidden, delete-on-close detached) until the encode lands so
+        // beginCapture is not released mid-export and no second capture
+        // can start under the late completion; close it from the
+        // callback. A null owner (screen/full/instant) defers to those
+        // callers' CaptureGuard, which now covers this async window.
+        const QImage image = capture.toImage();
+        auto* watcher = new QFutureWatcher<QByteArray>(this);
+        const QPointer<QWidget> ownerGuard(owner);
+        if (owner) {
+            owner->setAttribute(Qt::WA_DeleteOnClose, false);
+            owner->hide();
+            m_pendingExportOwner = owner;
+        }
+        const auto finish =
+          [this, capture, selection, req, watcher, ownerGuard]() {
+              const QByteArray encoded = watcher->result();
+              watcher->deleteLater();
+              // Review D11: clear the pending flag only AFTER dispatch and
+              // only if it is still THIS callback's owner. exportCapture()
+              // may pump a modal save dialog; during it, a duplicate gui()
+              // must still see the owner as pending (no re-show/close).
+              exportCapture(capture, selection, req, encoded);
+              if (m_pendingExportOwner == ownerGuard) {
+                  m_pendingExportOwner = nullptr;
+              }
+              if (ownerGuard) {
+                  ownerGuard->setAttribute(Qt::WA_DeleteOnClose, true);
+                  ownerGuard->close();
+              }
+          };
+        connect(watcher, &QFutureWatcher<QByteArray>::finished, this, finish);
+        watcher->setFuture(QtConcurrent::run([image]() {
+            QByteArray encoded;
+            QBuffer buffer(&encoded);
+            if (buffer.open(QIODevice::WriteOnly) &&
+                image.save(&buffer, "PNG")) {
+                return encoded;
+            }
+            return QByteArray();
+        }));
+        return;
+    }
+    exportCapture(capture, selection, req, pngBytes);
+    if (m_pendingExportOwner == owner) {
+        m_pendingExportOwner = nullptr;
+    }
+    if (owner) {
+        // Immediate dispatch: no pending encode, nothing to keep alive.
+        owner->close();
+    }
+}
+
 void Flameshot::exportCapture(const QPixmap& capture,
                               const QRect& selection,
                               const CaptureRequest& req)
+{
+    exportCaptureWithPng(capture, {}, selection, req);
+}
+
+void Flameshot::exportCapture(const QPixmap& capture,
+                              const QRect& selection,
+                              const CaptureRequest& req,
+                              const QByteArray& preencodedPng)
 {
     using CR = CaptureRequest;
     int tasks = req.tasks(), mode = req.captureMode();
@@ -1060,7 +1225,10 @@ void Flameshot::exportCapture(const QPixmap& capture,
     // and the save-after-copy tail instead of a second (and third)
     // full-image encode on the completion path. Encoded lazily only when
     // a task can consume the bytes (raw output, or a PNG file save).
-    QByteArray pngBytes;
+    // Callers via exportCaptureWithPng() arrive with the encode already
+    // done on the thread pool (preencodedPng); a direct exportCapture()
+    // caller encodes here as before.
+    QByteArray pngBytes = preencodedPng;
     const bool wantBytes =
       (tasks & CR::PRINT_RAW) ||
       ((tasks & CR::SAVE) &&

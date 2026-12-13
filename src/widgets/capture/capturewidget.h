@@ -146,6 +146,10 @@ protected:
     void showEvent(QShowEvent* showEvent) override;
     void changeEvent(QEvent* changeEvent) override;
     void closeEvent(QCloseEvent* event) override;
+    // Live screen/DPI change during an open overlay: cancel the capture
+    // instead of exporting from a stale geometry/DPR. See handleScreenChanged.
+    void handleScreenChanged();
+    void finishExport(const QPixmap& capture);
 
 private:
     // True until the grab in the constructor succeeded: the stub has no
@@ -221,6 +225,15 @@ private:
     // synchronously and recomposes, so export never captures a
     // placeholder. Called from pixmap()/closeEvent paths via pixmap().
     void flushPendingEffects();
+    // True when any layer tool still has a pending background-effect
+    // compute (pixelate/invert watcher). Export polls these watchers
+    // without blocking; while any poll reports pending, export defers
+    // and re-polls on the next event-loop turn.
+    bool hasPendingEffects() const;
+    // Member-timer members of the async export poll (review D1/D2): the
+    // poll cannot dangle a stack-captured std::function, and the timer is
+    // owned by this widget so destruction stops it cleanly.
+    void pollPendingEffects();
     void drawGrid(QPainter& painter);
     void drawCrosshairLines(QPainter& painter);
     void updateCrosshairStrips(const QPoint& pos);
@@ -415,4 +428,19 @@ private:
     // ~CaptureWidget never runs exportCapture (and its modal save
     // dialog) from inside the destructor.
     bool m_captureExported{ false };
+    // Async export: closeEvent hides the overlay and captures the pixmap,
+    // PNG encoding and the save/copy dispatch finish here on the stack
+    // while the widget stays alive (WA_DeleteOnClose only deletes it on a
+    // delivered close, which cannot happen while hidden). True between
+    // the closeEvent snapshot and finishExport() completion.
+    bool m_exportInProgress{ false };
+    // Owned by this widget; drives the non-blocking effect poll during
+    // m_exportInProgress (review D1: no stack-captured recursive lambda
+    // may outlive closeEvent). Stopped by the destructor's destruction of
+    // the member; no manual cancel needed.
+    QTimer m_exportPollTimer;
+    // Set when the initial selection settled while the widget was not yet
+    // visible (constructor pre-show emit): re-emit from showEvent so the
+    // toolbar appears / ACCEPT_ON_SELECT fires after show.
+    bool m_pendingPresetSettle{ false };
 };

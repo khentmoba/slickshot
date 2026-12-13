@@ -168,6 +168,10 @@ public:
     // so a fast Accept never captures the placeholder. Returns true when
     // work was actually flushed (caller recomposes then). Default: false.
     virtual bool flushPending() { return false; }
+    // True while a background effect compute for this tool is pending
+    // (pixelate/invert watcher). Non-blocking: export polls this instead
+    // of waiting in flushPending().
+    virtual bool hasPendingCompute() const { return false; }
     // Hit-testing passes the search square as pixmap, not the whole canvas.
     virtual void drawSearchArea(QPainter& painter, const QPixmap& pixmap)
     {
