@@ -160,7 +160,11 @@ void CaptureToolButton::animatedShow()
 {
     if (!isVisible()) {
         show();
-        m_emergeAnimation->start();
+        // Audit: a null-tool button (factory has no case) never created
+        // m_emergeAnimation in initButton(); guard instead of crashing.
+        if (m_emergeAnimation) {
+            m_emergeAnimation->start();
+        }
     }
 }
 

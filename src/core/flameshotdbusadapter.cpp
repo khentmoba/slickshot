@@ -13,12 +13,18 @@ FlameshotDBusAdapter::~FlameshotDBusAdapter() = default;
 
 void FlameshotDBusAdapter::captureScreen()
 {
-    Flameshot::instance()->gui(CaptureRequest(CaptureRequest::GRAPHICAL_MODE));
+    if (auto* flameshot = Flameshot::instance()) {
+        flameshot->gui(CaptureRequest(CaptureRequest::GRAPHICAL_MODE));
+    }
 }
 
 void FlameshotDBusAdapter::attachScreenshotToClipboard(const QByteArray& data)
 {
-    FlameshotDaemon::instance()->attachScreenshotToClipboard(data);
+    // Audit: instance() is null when the daemon was never started (public
+    // DBus surface must degrade, not crash, on that path).
+    if (auto* daemon = FlameshotDaemon::instance()) {
+        daemon->attachScreenshotToClipboard(data);
+    }
 }
 
 void FlameshotDBusAdapter::attachTextToClipboard(const QString& text,
@@ -26,11 +32,15 @@ void FlameshotDBusAdapter::attachTextToClipboard(const QString& text,
 {
     // DBus receiver: the sender already set its local clipboard and logged
     // the notification (see copyToClipboard), so write only here.
-    FlameshotDaemon::instance()->attachTextToClipboard(
-      text, notification, /*remoteReceiver=*/true);
+    if (auto* daemon = FlameshotDaemon::instance()) {
+        daemon->attachTextToClipboard(
+          text, notification, /*remoteReceiver=*/true);
+    }
 }
 
 void FlameshotDBusAdapter::attachPin(const QByteArray& data)
 {
-    FlameshotDaemon::instance()->attachPin(data);
+    if (auto* daemon = FlameshotDaemon::instance()) {
+        daemon->attachPin(data);
+    }
 }

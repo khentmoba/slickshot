@@ -83,6 +83,8 @@
 #include "utils/history.h"
 #if defined(Q_OS_WIN)
 #include "utils/winlnkfileparse.h"
+#else
+#include "utils/desktopfileparse.h"
 #endif
 #include "config/configerrordetails.h"
 #include "utils/launcherutils.h"
@@ -147,6 +149,9 @@ private slots:
     void testAddTaskSaveIsIgnored();
     void testCreatePinFallsBackToLocalWidget();
     void testCaptureToolButtonCheckableState();
+    void testNullToolButtonAnimatedShowDoesNotCrash();
+    void testDesktopFileExecWithoutFieldCode();
+    void testTextConfigSeedingDoesNotResetFont();
     void testButtonHandlerMultiRowHitTesting();
     void testButtonHandlerContainsSingleRow();
     void testHistoryPreviewScalingUsesCrossMultiplication();
@@ -1207,6 +1212,81 @@ void SlickShotTests::testCaptureToolButtonCheckableState()
     arrowBtn->setColor(QColor(2, 132, 199));
     copyBtn->setColor(QColor(200, 30, 30));
     QVERIFY(arrowBtn->styleSheet() != copyBtn->styleSheet());
+}
+
+void SlickShotTests::testNullToolButtonAnimatedShowDoesNotCrash()
+{
+    // Audit: ToolFactory has no case for TYPE_CANCEL, so initButton()
+    // bails before creating m_emergeAnimation; animatedShow() must not
+    // dereference the null animation when the button is shown.
+    QWidget host;
+    host.show();
+    auto* btn = new CaptureToolButton(CaptureTool::TYPE_CANCEL, &host);
+    QVERIFY(btn->tool() == nullptr);
+    btn->animatedShow(); // must not crash on the null animation
+    QVERIFY(btn->isVisible());
+}
+
+void SlickShotTests::testDesktopFileExecWithoutFieldCode()
+{
+    // Audit: entries whose Exec= line carries no % field code are valid
+    // per the desktop-entry spec and were dropped (ok=false), so e.g.
+    // Exec=gimp never appeared in Open With on Linux.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("plain.desktop"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QTextStream out(&file);
+    out << "[Desktop Entry]\n"
+           "Type=Application\n"
+           "Name=Plain\n"
+           "Exec=/usr/bin/false\n";
+    file.close();
+
+    DesktopFileParser parser;
+    bool ok = false;
+    const DesktopAppData app = parser.parseDesktopFile(path, ok);
+    QVERIFY(ok);
+    QCOMPARE(app.exec, QStringLiteral("/usr/bin/false"));
+    QCOMPARE(app.name, QStringLiteral("Plain"));
+}
+
+void SlickShotTests::testTextConfigSeedingDoesNotResetFont()
+{
+    // Audit: setFontFamily() with a family missing from
+    // QFontDatabase::families() must not clear the combo selection
+    // (findText == -1 -> currentTextChanged("")) -- that emitted
+    // fontFamilyChanged("") before any user input, resetting the tool
+    // font and persisting an empty family. Valid reseeds must still
+    // propagate fontFamilyChanged (the established contract).
+    TextTool tool;
+    auto* conf = static_cast<TextConfig*>(tool.configurationWidget());
+    QVERIFY(conf != nullptr);
+    QSignalSpy spy(conf, &TextConfig::fontFamilyChanged);
+    QVERIFY(spy.isValid());
+    auto* combo = conf->findChild<QComboBox*>();
+    QVERIFY(combo != nullptr);
+    const QString before = combo->currentText();
+    // Seed with a family that is not in QFontDatabase::families():
+    // must stay silent and leave the selection untouched (on a
+    // font-equipped machine that means keeping the seeded valid
+    // selection, not clearing it).
+    conf->setFontFamily(QStringLiteral("SlickShotNonexistentFamilyXYZ"));
+    QCoreApplication::processEvents();
+    QCOMPARE(spy.size(), 0);
+    QCOMPARE(combo->currentText(), before);
+    // A valid reseed (a family present in the combo) must still emit.
+    const QStringList families = QFontDatabase::families();
+    if (!families.isEmpty()) {
+        const QString& known = families.first();
+        if (combo->currentText() != known) {
+            conf->setFontFamily(known);
+            QCoreApplication::processEvents();
+            QVERIFY(spy.size() >= 1);
+            QCOMPARE(combo->currentText(), known);
+        }
+    }
 }
 
 void SlickShotTests::testButtonHandlerMultiRowHitTesting()

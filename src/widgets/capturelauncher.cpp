@@ -226,8 +226,13 @@ void CaptureLauncher::startCapture()
     }
 
 #ifndef Q_OS_MACOS
-    int selectedMonitor = ui->monitorSelection->currentData().toInt();
-    req.setSelectedMonitor(selectedMonitor);
+    bool monitorOk = false;
+    int selectedMonitor = ui->monitorSelection->currentData().toInt(&monitorOk);
+    // Audit: an empty/invalid combo data coerced to monitor 0 here; only
+    // carry the selection when the combo actually provided one.
+    if (monitorOk) {
+        req.setSelectedMonitor(selectedMonitor);
+    }
 #else
     req.setSelectedMonitor(-1);
 #endif

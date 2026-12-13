@@ -26,12 +26,15 @@ TextConfig::TextConfig(QWidget* parent)
 {
 
     m_fontsCB->setFocusPolicy(Qt::NoFocus);
+    m_fontsCB->addItems(QFontDatabase::families());
+    setFontFamily(ConfigHandler().fontFamily());
+    // Audit: connect AFTER seeding -- addItems()/setFontFamily() above can
+    // emit currentTextChanged during construction, before any listener
+    // (TextTool) exists to receive it.
     connect(m_fontsCB,
             &QComboBox::currentTextChanged,
             this,
             &TextConfig::fontFamilyChanged);
-    m_fontsCB->addItems(QFontDatabase::families());
-    setFontFamily(ConfigHandler().fontFamily());
 
     QString iconPrefix = ColorUtils::colorIsDark(palette().windowText().color())
                            ? PathInfo::blackIconPath()
@@ -136,8 +139,18 @@ TextConfig::TextConfig(QWidget* parent)
 
 void TextConfig::setFontFamily(const QString& fontFamily)
 {
-    m_fontsCB->setCurrentIndex(
-      m_fontsCB->findText(fontFamily.isEmpty() ? font().family() : fontFamily));
+    const QString family = fontFamily.isEmpty() ? font().family() : fontFamily;
+    const int index = m_fontsCB->findText(family);
+    if (index < 0) {
+        // Audit: a family missing from QFontDatabase::families() must not
+        // clear the selection -- setCurrentIndex(-1) emits
+        // currentTextChanged(""), which reset the tool font and persisted
+        // an empty fontFamily before any user input. Leave the combo as
+        // is. Valid reseeds still propagate fontFamilyChanged as before
+        // (existing tests + configurationWidget() rely on it).
+        return;
+    }
+    m_fontsCB->setCurrentIndex(index);
 }
 
 void TextConfig::setUnderline(const bool underline)

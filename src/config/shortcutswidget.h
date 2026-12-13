@@ -40,8 +40,10 @@ private:
     QList<QStringList> m_shortcuts;
 
     void loadShortcuts();
+    QStringList renderedShortcutRows();
     void appendShortcut(const QString& shortcutName,
                         const QString& description);
+    QStringList m_renderedShortcutRows;
 #if defined(Q_OS_WIN)
     void initReplaceSnippingToolCheckbox();
     QCheckBox* m_replaceSnippingToolCheckbox = nullptr;

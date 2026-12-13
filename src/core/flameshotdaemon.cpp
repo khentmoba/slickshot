@@ -20,6 +20,7 @@
 #include <QRect>
 #include <QScreen>
 #include <QTimer>
+#include <optional>
 #include <thread>
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusPendingCall>
@@ -423,8 +424,17 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     // the connection-shared singleton, so setTimeout() on it would mutate
     // every later bus call in the process (systemnotification, portal
     // probe). Null-guarded: interface() can be null when unconnected.
-    bool daemonRegistered = false;
-    {
+    // Audit (perf): this synchronous probe ran on EVERY copy, so a wedged
+    // bus stalled teardown up to 2 s per capture. Memoize the verdict for
+    // the process lifetime: a one-shot CLI copies once anyway, and a
+    // long-lived daemon that IS the registered service is already known
+    // (instance() above short-circuits there, and this path is unreachable
+    // when it exists). Failure also sticks -- retrying a timed-out probe
+    // on the next capture only re-pays the stall; the local write remains
+    // the fallback either way.
+    static std::optional<bool> s_daemonRegistered;
+    if (!s_daemonRegistered.has_value()) {
+        bool registered = false;
         const QDBusConnection bus = QDBusConnection::sessionBus();
         if (bus.isConnected() && bus.interface() != nullptr) {
             const QDBusMessage reply =
@@ -437,7 +447,7 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
                        QDBus::Block,
                        2000);
             if (reply.type() == QDBusMessage::ReplyMessage) {
-                daemonRegistered = reply.arguments().value(0).toBool();
+                registered = reply.arguments().value(0).toBool();
             } else {
                 // Error/timeout degrades to local-only; on X11 that means
                 // the clipboard dies with this process, so say why.
@@ -446,7 +456,9 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
                            << reply.errorMessage() << " - local clipboard only";
             }
         }
+        s_daemonRegistered = registered;
     }
+    const bool daemonRegistered = s_daemonRegistered.value_or(false);
     if (daemonRegistered &&
         estimatedIpcPixmapBytes(capture) <= kMaxIpcMessageBytes) {
         QByteArray data;
