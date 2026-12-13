@@ -301,29 +301,65 @@ QImage PixelateTool::computeEffect(const QPixmap& pixmap,
       selectionScaled.topRight().x() == pixmap.rect().topRight().x() ? 0 : 1,
       0);
 
-    // only values from the fringe will be used to compute the
-    // pseudo-pixelation
+    // Only values from the fringe will be used to compute the
+    // pseudo-pixelation. A fringe that would fall ON the selection edge
+    // (offset 0 because the selection touches a pixmap border) has no
+    // outside pixels to sample: substituting the selection's own edge
+    // row/column (or insetting 1px inside) would leak interior pixels
+    // into the effect, breaking the guarantee above. So a border fringe
+    // is replaced by its opposite fringe; the weighted sum below keeps
+    // its weights (the opposite fringe is also an outside sample, so the
+    // effect stays plausible). When both opposite sides touch borders
+    // (selection spans the full pixmap dimension), the fringe is dropped
+    // and its slot reuses the perpendicular outside fringe when one
+    // exists, else the caller falls back to a black effect.
+    const bool hasTop = offset_top.y() != 0;
+    const bool hasBottom = offset_bottom.y() != 0;
+    const bool hasLeft = offset_left.x() != 0;
+    const bool hasRight = offset_right.x() != 0;
+    auto copyRect = [&pixmap](const QRect& r) {
+        return pixmap.copy(r).toImage();
+    };
+    QImage topFringe =
+      hasTop ? copyRect(QRect(selectionScaled.topLeft() + offset_top,
+                              selectionScaled.topRight() + offset_top))
+             : QImage();
+    QImage bottomFringe =
+      hasBottom ? copyRect(QRect(selectionScaled.bottomLeft() + offset_bottom,
+                                 selectionScaled.bottomRight() + offset_bottom))
+                : QImage();
+    QImage leftFringe =
+      hasLeft ? copyRect(QRect(selectionScaled.topLeft() + offset_left,
+                               selectionScaled.bottomLeft() + offset_left))
+              : QImage();
+    QImage rightFringe =
+      hasRight ? copyRect(QRect(selectionScaled.topRight() + offset_right,
+                                selectionScaled.bottomRight() + offset_right))
+               : QImage();
+    if (topFringe.isNull() && !bottomFringe.isNull()) {
+        topFringe = bottomFringe;
+    }
+    if (bottomFringe.isNull() && !topFringe.isNull()) {
+        bottomFringe = topFringe;
+    }
+    if (leftFringe.isNull() && !rightFringe.isNull()) {
+        leftFringe = rightFringe;
+    }
+    if (rightFringe.isNull() && !leftFringe.isNull()) {
+        rightFringe = leftFringe;
+    }
+    // Both sides of an axis touch borders: fill from the perpendicular
+    // outside fringe if one exists (still outside-only samples).
+    if (topFringe.isNull() && !leftFringe.isNull()) {
+        topFringe = leftFringe;
+        bottomFringe = leftFringe;
+    }
+    if (leftFringe.isNull() && !topFringe.isNull()) {
+        leftFringe = topFringe;
+        rightFringe = topFringe;
+    }
     std::array<QImage, 4> fringe = {
-        // top fringe
-        pixmap
-          .copy(QRect(selectionScaled.topLeft() + offset_top,
-                      selectionScaled.topRight() + offset_top))
-          .toImage(),
-        // bottom fringe
-        pixmap
-          .copy(QRect(selectionScaled.bottomLeft() + offset_bottom,
-                      selectionScaled.bottomRight() + offset_bottom))
-          .toImage(),
-        // left fringe
-        pixmap
-          .copy(QRect(selectionScaled.topLeft() + offset_left,
-                      selectionScaled.bottomLeft() + offset_left))
-          .toImage(),
-        // right fringe
-        pixmap
-          .copy(QRect(selectionScaled.topRight() + offset_right,
-                      selectionScaled.bottomRight() + offset_right))
-          .toImage()
+        topFringe, bottomFringe, leftFringe, rightFringe
     };
 
     // Scanline access needs a known 32-bit layout. The screenshot is opaque,

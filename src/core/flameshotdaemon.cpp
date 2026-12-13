@@ -319,12 +319,16 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
            << capture.devicePixelRatio();
     // The receiver drops messages over kMaxIpcMessageBytes (see
     // messageReceivedFromSecondaryInstance), so an oversize capture must
-    // never be reported as sent: fall back to a local pin instead.
+    // never be reported as sent: fall back to a local pin instead. Also
+    // never send as the primary instance: with no resident daemon this
+    // transient kdsa IS the primary, sendMessage() is a secondary-only
+    // API (upstream asserts !isPrimaryInstance()), and its "success"
+    // would discard the pin when kdsa is destroyed.
     if (data.size() > kMaxIpcMessageBytes) {
         qWarning()
           << "FlameshotDaemon: attachPin message exceeds IPC size limit ("
           << data.size() << " bytes) - falling back to local pin";
-    } else if (kdsa.sendMessage(data)) {
+    } else if (!kdsa.isPrimaryInstance() && kdsa.sendMessage(data)) {
         return;
     }
     createLocalPin(capture, geometry);
@@ -367,14 +371,17 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
     // The receiver drops messages over kMaxIpcMessageBytes (see
     // messageReceivedFromSecondaryInstance), so an oversize capture must
     // never report success here: fall through to the local clipboard
-    // write below instead of silently losing the screenshot.
+    // write below instead of silently losing the screenshot. Also never
+    // send as the primary instance: with no resident daemon this
+    // transient kdsa IS the primary, sendMessage() is a secondary-only
+    // API, and its "success" would silently lose the screenshot.
     if (data.size() > kMaxIpcMessageBytes) {
         qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
                       "limit ("
                    << data.size()
                    << " bytes) - falling back to local "
                       "clipboard";
-    } else if (kdsa.sendMessage(data)) {
+    } else if (!kdsa.isPrimaryInstance() && kdsa.sendMessage(data)) {
         return true;
     }
     // Windows CLI subcommands never start the daemon, so there may be no
@@ -469,7 +476,10 @@ void FlameshotDaemon::copyToClipboard(const QString& text,
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
     stream << QStringLiteral("attachTextToClipboard") << text << notification;
-    if (kdsa.sendMessage(data)) {
+    // Never send as the primary instance (see copyToClipboard above): with
+    // no resident daemon this transient kdsa is the primary and the
+    // message would be discarded on its destruction.
+    if (!kdsa.isPrimaryInstance() && kdsa.sendMessage(data)) {
         return;
     }
     // No resident daemon to receive the message - set the clipboard locally.

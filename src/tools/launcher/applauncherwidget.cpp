@@ -116,7 +116,10 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     QDir().mkpath(openWithTempDirPath());
-    sweepStaleTempFiles();
+    // Sweep of stale temp screenshots is a directory listing + stats over
+    // every file; defer it off the open path so it cannot stall the dialog
+    // (the daemon already sweeps at startup+5s as well).
+    QTimer::singleShot(0, this, []() { sweepStaleTempFiles(); });
     setWindowIcon(QIcon(GlobalValues::iconPath()));
     setWindowTitle(tr("Open With"));
 

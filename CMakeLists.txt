@@ -135,7 +135,7 @@ if(USE_KDSINGLEAPPLICATION)
 
     # Check if KDSingleApplication is available locally
     if(EXISTS "${CMAKE_SOURCE_DIR}/external/KDSingleApplication/CMakeLists.txt")
-      add_subdirectory("${CMAKE_SOURCE_DIR}/external/KDSingleApplication")
+      add_subdirectory("${CMAKE_SOURCE_DIR}/external/KDSingleApplication" EXCLUDE_FROM_ALL)
     else()
       FetchContent_Declare(
         kdsingleApplication
@@ -145,6 +145,18 @@ if(USE_KDSINGLEAPPLICATION)
         GIT_TAG af804b1eede9708d1c1ca46fd0e8a0c58a4d1116
       )
       FetchContent_MakeAvailable(kdsingleApplication)
+
+      # Same workaround as QtColorWidgets above: EXCLUDE_FROM_ALL keeps
+      # this vendored dependency's install() rules (headers/libs/docs)
+      # out of `cmake --install`, so neither the portable ZIP nor a
+      # manual install + makensis build stages dev files the release
+      # workflow would otherwise have to strip by hand.
+      if(WIN32)
+        set_property(DIRECTORY "${kdsingleapplication_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+        if(TARGET KDSingleApplication)
+          set_target_properties(KDSingleApplication PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        endif()
+      endif()
     endif()
   else()
     find_package(KDSingleApplication-qt6 REQUIRED)

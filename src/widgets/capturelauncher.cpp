@@ -10,6 +10,7 @@
 #include "utils/screenshotsaver.h"
 
 #include <QGuiApplication>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QScreen>
 
@@ -170,6 +171,37 @@ void CaptureLauncher::startCapture()
     if (Flameshot::instance()->isCaptureInProgress()) {
         return;
     }
+
+    auto const additionalDelayToHideUI = 600;
+    auto const secondsToMilliseconds = 1000;
+    auto mode = static_cast<CaptureRequest::CaptureMode>(
+      ui->captureType->currentData().toInt());
+
+    // Validate BEFORE disabling the button / starting the countdown /
+    // hiding: a refusal here must leave the launcher fully usable. The
+    // old order started the countdown timer first, so a refused region
+    // still elapsed the countdown and hid the launcher with no capture.
+    QRect initialSelection;
+    if (mode == CaptureRequest::CaptureMode::GRAPHICAL_MODE) {
+        bool okX = false, okY = false, okW = false, okH = false;
+        const int x = ui->screenshotX->text().toInt(&okX);
+        const int y = ui->screenshotY->text().toInt(&okY);
+        const int w = ui->screenshotWidth->text().toInt(&okW);
+        const int h = ui->screenshotHeight->text().toInt(&okH);
+        // toInt() without the ok flag silently coerces cleared/non-numeric
+        // fields to 0 and accepts negative sizes, producing an invisible
+        // invalid selection whose export buttons no-op. Refuse instead.
+        if (!okX || !okY || !okW || !okH || w < 1 || h < 1) {
+            QMessageBox::warning(
+              this,
+              tr("Invalid region"),
+              tr("Region X, Y, width and height must be whole numbers, "
+                 "with width and height at least 1."));
+            return;
+        }
+        initialSelection = QRect(x, y, w, h);
+    }
+
     ui->launchButton->setEnabled(false);
     // Audit D4: clamp to the same 600 s bound CaptureRequest saturates at,
     // so the countdown, the request, and the watchdog always agree.
@@ -187,18 +219,10 @@ void CaptureLauncher::startCapture()
         hide();
     }
 
-    auto const additionalDelayToHideUI = 600;
-    auto const secondsToMilliseconds = 1000;
-    auto mode = static_cast<CaptureRequest::CaptureMode>(
-      ui->captureType->currentData().toInt());
     CaptureRequest req(
       mode, additionalDelayToHideUI + delaySeconds * secondsToMilliseconds);
-
     if (mode == CaptureRequest::CaptureMode::GRAPHICAL_MODE) {
-        req.setInitialSelection(QRect(ui->screenshotX->text().toInt(),
-                                      ui->screenshotY->text().toInt(),
-                                      ui->screenshotWidth->text().toInt(),
-                                      ui->screenshotHeight->text().toInt()));
+        req.setInitialSelection(initialSelection);
     }
 
 #ifndef Q_OS_MACOS

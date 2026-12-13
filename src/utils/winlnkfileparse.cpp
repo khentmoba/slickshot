@@ -27,9 +27,24 @@ WinLnkFileParser::WinLnkFileParser(QObject* parent)
 {
     // Audit D9: do NOT sweep the OpenWithList registry here -- this
     // constructor runs on the GUI thread (the parser is a member of
-    // AppLauncherWidget). On Windows the async worker does the sweep in
-    // runScan(); the parser's own list only fed the non-Windows sync path,
-    // where the registry read is a no-op anyway.
+    // AppLauncherWidget) on every Open-With open, even cache hits. The
+    // graphic-app list is populated lazily by
+    // ensureGraphicAppsLoaded() on first synchronous use (parseLnkFile);
+    // the async path categorizes in the worker (runScan) instead.
+}
+
+void WinLnkFileParser::ensureGraphicAppsLoaded() const
+{
+    if (m_graphicAppsLoaded) {
+        return;
+    }
+    m_graphicAppsLoaded = true;
+    QStringList sListImgFileExt;
+    for (const auto& ext : QImageWriter::supportedImageFormats()) {
+        sListImgFileExt.append(ext);
+    }
+    const_cast<WinLnkFileParser*>(this)->getImageFileExtAssociates(
+      sListImgFileExt);
 }
 
 WinLnkFileParser::~WinLnkFileParser()
@@ -105,21 +120,38 @@ void WinLnkFileParser::startScanAsync()
     m_scanThread->start();
 }
 
+namespace {
+// Shell icons are cached by exe path: the same target reached through
+// several Start Menu folders (or a repeat scan) must not pay repeated
+// extraction on the GUI thread.
+QIcon iconForExecutable(const QString& execPath)
+{
+    static QCache<QString, QIcon> iconCache(256);
+    if (auto* cached = iconCache.object(execPath)) {
+        return *cached;
+    }
+    static QFileIconProvider provider;
+    QIcon icon = provider.icon(QFileInfo(execPath));
+    iconCache.insert(execPath, new QIcon(icon));
+    return icon;
+}
+} // namespace
+
 void WinLnkFileParser::handleScanFinished(
   const QVector<slickshot::openwith::ScannedApp>& apps)
 {
     // Runs on the GUI thread (this parser is GUI-owned and the signal is
     // queued). Shell-icon extraction happens here: QIcon creation is
-    // GUI-thread work (audit D2).
+    // GUI-thread work (audit D2). Icons come from the path-keyed cache so
+    // repeats across folders/scans cost a hash lookup, not an extraction.
     m_appList.clear();
     m_appList.reserve(apps.size());
-    static QFileIconProvider provider;
     for (const auto& scanned : apps) {
         DesktopAppData app;
         app.name = scanned.name;
         app.exec = scanned.exec;
         app.categories = scanned.categories;
-        app.icon = provider.icon(QFileInfo(scanned.exec));
+        app.icon = iconForExecutable(scanned.exec);
         m_appList.append(app);
     }
     emit scanFinished(apps);
@@ -128,9 +160,10 @@ void WinLnkFileParser::handleScanFinished(
 WinLnkScanWorker::WinLnkScanWorker(QObject* parent)
   : QObject(parent)
 {
-    // Audit: the OpenWithList registry sweep used to run here -- i.e. on
-    // the GUI thread, before the async benefit started. It now runs at the
-    // top of runScan(), on the worker thread.
+    // Deliberately empty: the registry enumeration used to run here --
+    // i.e. on the GUI thread, before the async benefit started. It now
+    // runs in loadGraphicAssociates() at the top of runScan(), on the
+    // worker thread.
 }
 
 void WinLnkScanWorker::loadGraphicAssociates()
@@ -138,6 +171,8 @@ void WinLnkScanWorker::loadGraphicAssociates()
     if (!m_GraphicAppsList.isEmpty()) {
         return;
     }
+    // Graphic-app associates, read on the worker thread: per-extension
+    // OpenWithList registry keys.
     QStringList sListImgFileExt;
     for (const auto& ext : QImageWriter::supportedImageFormats()) {
         sListImgFileExt.append(ext);
@@ -253,17 +288,12 @@ DesktopAppData WinLnkFileParser::parseLnkFile(const QFileInfo& fiLnk,
         }
     }
 
-    // Cache icons by exe path: the same target reached through several
-    // Start Menu folders must not pay repeated shell extraction.
-    static QCache<QString, QIcon> iconCache(256);
-    if (auto* cached = iconCache.object(res.exec)) {
-        res.icon = *cached;
-    } else {
-        static QFileIconProvider provider;
-        res.icon = provider.icon(QFileInfo(fiSymlink.filePath()));
-        iconCache.insert(res.exec, new QIcon(res.icon));
-    }
+    // Cache icons by exe path (shared with handleScanFinished): the same
+    // target reached through several Start Menu folders must not pay
+    // repeated shell extraction.
+    res.icon = iconForExecutable(res.exec);
 
+    ensureGraphicAppsLoaded();
     if (m_GraphicAppsList.contains(fiSymlink.fileName())) {
         res.categories = QStringList() << "Graphics";
     } else {

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cwchar>
 #include <iterator>
@@ -223,6 +224,14 @@ std::once_flag g_cleanupRegistered;
 // on every capture. Keyed by HMONITOR; dropped on display changes via
 // invalidateHdrCache() and pruned when a monitor disappears.
 std::map<HMONITOR, double> g_hdrWhiteNitsByMonitor;
+
+// Set by invalidateHdrCache() when the display-change clear could not take
+// g_captureMutex (warm-up holding it across captureOutput). grabScreen /
+// warmUpMonitor consume it under the lock on their next verdict read and
+// clear the map + flag there, so a missed invalidation during a lock hold
+// cannot permanently pin a stale verdict (pruneRemovedOutputs only drops
+// disconnected monitors, never a still-connected one).
+std::atomic<bool> g_hdrVerdictInvalidationPending{ false };
 
 void cleanupCaptureCaches()
 {
@@ -696,7 +705,17 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     MONITORINFOEXW monitorInfo{};
     monitorInfo.cbSize = static_cast<DWORD>(sizeof(monitorInfo));
     {
-        std::lock_guard<std::mutex> lock(g_captureMutex);
+        // try_lock: the background warm-up holds this mutex across
+        // captureOutput; blocking here would stall the GUI capture for
+        // its remainder. On contention, fall back to GDI for this capture.
+        std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return {};
+        }
+        if (g_hdrVerdictInvalidationPending.exchange(false)) {
+            g_hdrWhiteNitsByMonitor.clear();
+            g_captureCaches.clear();
+        }
         const auto cached = g_hdrWhiteNitsByMonitor.find(monitor);
         if (cached != g_hdrWhiteNitsByMonitor.end()) {
             sdrWhiteNits = cached->second;
@@ -716,27 +735,50 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
             return {};
         }
         sdrWhiteNits = probed.value();
-        std::lock_guard<std::mutex> lock(g_captureMutex);
-        g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
-        pruneRemovedOutputs();
+        {
+            // Skip the cache write on contention; the next capture redoes
+            // the (cheap) probe path rather than blocking behind warm-up.
+            // Also discard the probed value when a display-change
+            // invalidation landed between probe and write: caching it
+            // would overwrite the fresh clear with a pre-change verdict.
+            std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+            if (lock.owns_lock() && !g_hdrVerdictInvalidationPending.load()) {
+                g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
+                pruneRemovedOutputs();
+            }
+        }
     } else if (!GetMonitorInfoW(monitor, &monitorInfo)) {
         return {};
     }
 
     if (sdrWhiteNits <= 0.0) {
-        std::lock_guard<std::mutex> lock(g_captureMutex);
-        pruneRemovedOutputs();
-        g_captureCaches.erase(monitor);
+        // Skip the cache erase on contention for the same reason; it is
+        // redone on the next SDR capture.
+        std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            pruneRemovedOutputs();
+            g_captureCaches.erase(monitor);
+        }
         return {};
     }
 
     // A duplication and its immediate context cannot be used concurrently.
     // Keep the lock through acquisition and the FP16 readback copy only;
     // the LUT conversion below runs after the lock is released.
+    //
+    // try_lock, never block: the background HDR warm-up (daemon start + 5 s)
+    // holds this mutex across up to two 500 ms captureOutput attempts. A
+    // blocking lock here would stall the GUI thread for the remainder of
+    // that no-op warm-up -- exactly the first-capture latency the warm-up
+    // exists to remove. On contention, return null so the caller falls
+    // back to the GDI grab for this one capture.
     ensureCleanupRegistered();
     CaptureAttempt attempt;
     {
-        std::lock_guard<std::mutex> lock(g_captureMutex);
+        std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return {};
+        }
         // Drop unplugged outputs so an old HMONITOR cannot retain GPU
         // resources.
         pruneRemovedOutputs();
@@ -829,6 +871,10 @@ void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
     monitorInfo.cbSize = static_cast<DWORD>(sizeof(monitorInfo));
     {
         std::lock_guard<std::mutex> lock(g_captureMutex);
+        if (g_hdrVerdictInvalidationPending.exchange(false)) {
+            g_hdrWhiteNitsByMonitor.clear();
+            g_captureCaches.clear();
+        }
         const auto cached = g_hdrWhiteNitsByMonitor.find(monitor);
         if (cached != g_hdrWhiteNitsByMonitor.end()) {
             sdrWhiteNits = cached->second;
@@ -845,8 +891,14 @@ void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
         }
         sdrWhiteNits = probed.value();
         std::lock_guard<std::mutex> lock(g_captureMutex);
-        g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
-        pruneRemovedOutputs();
+        // Discard the probed value if a display-change invalidation
+        // landed between probe and write (same stale-write race as the
+        // grabScreen path): the next verdict read consumes the flag,
+        // clears the caches, and re-probes.
+        if (!g_hdrVerdictInvalidationPending.load()) {
+            g_hdrWhiteNitsByMonitor[monitor] = sdrWhiteNits;
+            pruneRemovedOutputs();
+        }
     } else if (!GetMonitorInfoW(monitor, &monitorInfo)) {
         return;
     }
@@ -914,8 +966,21 @@ void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
 
 void WindowsHdrCapture::invalidateHdrCache()
 {
-    std::lock_guard<std::mutex> lock(g_captureMutex);
-    g_hdrWhiteNitsByMonitor.clear();
+    // Called from the GUI-thread WM_DISPLAYCHANGE filter: never block
+    // behind the background warm-up's captureOutput. The pending flag is
+    // set unconditionally, so a missed lock still guarantees the next
+    // verdict read (grabScreen/warmUpMonitor) clears the caches and
+    // re-probes; pruneRemovedOutputs alone cannot recover a
+    // still-connected monitor whose verdict went stale.
+    g_hdrVerdictInvalidationPending.store(true);
+    std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return;
+    }
+    if (g_hdrVerdictInvalidationPending.exchange(false)) {
+        g_hdrWhiteNitsByMonitor.clear();
+        g_captureCaches.clear();
+    }
 }
 
 QImage WindowsHdrCapture::convertScRgbToSdr(const uchar* bits,
