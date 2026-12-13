@@ -62,6 +62,7 @@
 #include "tools/arrow/arrowtool.h"
 #include "tools/capturecontext.h"
 #include "tools/capturetool.h"
+#include "tools/circle/circletool.h"
 #include "tools/circlecount/circlecounttool.h"
 #include "tools/invert/inverttool.h"
 #include "tools/launcher/applauncherwidget.h"
@@ -71,6 +72,7 @@
 #include "tools/pixelate/pixelatetool.h"
 #include "tools/rectangle/rectangletool.h"
 #include "tools/select/selecttool.h"
+#include "tools/selection/selectiontool.h"
 #include "tools/text/textconfig.h"
 #include "tools/text/texttool.h"
 #include "tools/text/textwidget.h"
@@ -88,6 +90,7 @@
 #endif
 #include "config/configerrordetails.h"
 #include "utils/launcherutils.h"
+#include "utils/monitorpreview.h"
 #include "utils/screengrabber.h"
 #include "utils/screenshotsaver.h"
 #include "utils/shortcututils.h"
@@ -188,6 +191,9 @@ private slots:
     void testWindowsFilenameSanitization();
     void testSaveToFilesystemAtomicAndFailure();
     void testInvertToolHiDpiAndCache();
+    void testCircleAndSelectionToolsPaintReverseDrag();
+    void testParentlessSelectionWidgetNoCrash();
+    void testMonitorPreviewNullScreenNoCrash();
     void testScreenGrabberNullScreenGuard();
     void testArrowStepConfigAndSelectionWidget();
     void testGeneralConfArrowStepControls();
@@ -2536,6 +2542,81 @@ void SlickShotTests::testInvertToolHiDpiAndCache()
     painter3.end();
     QCOMPARE(out3.toImage().pixelColor(4, 4), QColor(10, 20, 30));
     QCOMPARE(out3.toImage().pixelColor(27, 27), QColor(245, 235, 225));
+}
+
+void SlickShotTests::testCircleAndSelectionToolsPaintReverseDrag()
+{
+    // Finding #1: both tools painted QRect(p1, p2) un-normalized, so a
+    // bottom-right -> top-left drag drew nothing while bounds/handles
+    // (normalized elsewhere) looked right.
+    const auto countColored = [](const QImage& img) {
+        int n = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (img.pixelColor(x, y) != QColor(255, 255, 255)) {
+                    ++n;
+                }
+            }
+        }
+        return n;
+    };
+
+    // drawStart() resets color/size from the context, so set them there.
+    const auto driveReverseDrag = [](CaptureTool* tool) {
+        CaptureContext ctx;
+        ctx.mousePos = QPoint(80, 80);
+        ctx.color = Qt::black;
+        ctx.toolSize = 3;
+        tool->drawStart(ctx);
+        tool->drawMove(QPoint(20, 20)); // reverse drag
+        tool->drawEnd(QPoint(20, 20));
+    };
+
+    QPixmap circleCanvas(120, 120);
+    circleCanvas.fill(Qt::white);
+    CircleTool circle;
+    driveReverseDrag(&circle);
+    {
+        QPainter painter(&circleCanvas);
+        circle.process(painter, circleCanvas);
+    }
+    QVERIFY2(countColored(circleCanvas.toImage()) > 50,
+             "CircleTool reverse drag painted nothing");
+
+    QPixmap selCanvas(120, 120);
+    selCanvas.fill(Qt::white);
+    SelectionTool sel;
+    driveReverseDrag(&sel);
+    {
+        QPainter painter(&selCanvas);
+        sel.process(painter, selCanvas);
+    }
+    QVERIFY2(countColored(selCanvas.toImage()) > 50,
+             "SelectionTool reverse drag painted nothing");
+}
+
+void SlickShotTests::testParentlessSelectionWidgetNoCrash()
+{
+    // Finding #3: the header defaults parent=nullptr and the ctor guards
+    // it, but updateCursor/moveByKeyboard/setGeometryByKeyboard
+    // dereferenced parentWidget() unconditionally.
+    SelectionWidget w(Qt::red);
+    w.setGeometry(QRect(10, 10, 100, 80));
+    w.setIgnoreMouse(true);
+    w.moveRight();
+    w.moveLeft();
+    w.resizeRight();
+    w.show();
+    w.setGeometry(QRect(0, 0, 50, 50));
+}
+
+void SlickShotTests::testMonitorPreviewNullScreenNoCrash()
+{
+    // Finding #8: the ctor labeled via screen->name() with no null guard.
+    QPixmap thumb(32, 32);
+    thumb.fill(Qt::gray);
+    MonitorPreview preview(0, nullptr, thumb);
+    QVERIFY(preview.monitorIndex() == 0);
 }
 
 void SlickShotTests::testScreenGrabberNullScreenGuard()

@@ -84,7 +84,10 @@ public:
         // decrease tool size for all tools
         REQ_DECREASE_TOOL_SIZE,
         // Commit the active tool.
-        REQ_COMMIT_CURRENT_TOOL
+        REQ_COMMIT_CURRENT_TOOL,
+        // An effect tool finished a background recompute; the capture
+        // should recompose so the real effect replaces its placeholder.
+        REQ_REPAINT_EFFECT
     };
 
     explicit CaptureTool(QObject* parent = nullptr)
@@ -160,6 +163,11 @@ public:
 
     // Called every time the tool has to draw
     virtual void process(QPainter& painter, const QPixmap& pixmap) = 0;
+    // Synchronous flush of any pending background work (effect tools compute
+    // off-thread and paint a placeholder until done). Called before export
+    // so a fast Accept never captures the placeholder. Returns true when
+    // work was actually flushed (caller recomposes then). Default: false.
+    virtual bool flushPending() { return false; }
     // Hit-testing passes the search square as pixmap, not the whole canvas.
     virtual void drawSearchArea(QPainter& painter, const QPixmap& pixmap)
     {

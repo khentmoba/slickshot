@@ -13,6 +13,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QScreen>
+#include <QSignalBlocker>
 
 // https://github.com/KDE/spectacle/blob/941c1a517be82bed25d1254ebd735c29b0d2951c/src/Gui/KSWidget.cpp
 // https://github.com/KDE/spectacle/blob/941c1a517be82bed25d1254ebd735c29b0d2951c/src/Gui/KSMainWindow.cpp
@@ -40,34 +41,15 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
 #else
     ui->captureType->insertItem(
       2, tr("Full Screen"), CaptureRequest::FULLSCREEN_MODE);
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int i = 0; i < screens.size(); ++i) {
-        QScreen* screen = screens[i];
-        QRect geom = screen->geometry();
-        QString monitorText = tr("Monitor %1: %2 (%3x%4)")
-                                .arg(i + 1)
-                                .arg(screen->name())
-                                .arg(geom.width())
-                                .arg(geom.height());
-        ui->monitorSelection->addItem(monitorText, i);
-    }
-    // Select current screen by default
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
-    int currentIndex = screens.indexOf(currentScreen);
-    if (currentIndex >= 0) {
-        ui->monitorSelection->setCurrentIndex(currentIndex);
-    }
+    refreshMonitorCombo();
 #endif
 
 #ifdef Q_OS_MACOS
     ui->monitorLabel->setVisible(false);
     ui->monitorSelection->setVisible(false);
-#else
-    if (screens.size() <= 1) {
-        ui->monitorLabel->setVisible(false);
-        ui->monitorSelection->setVisible(false);
-    }
 #endif
+    // refreshMonitorCombo() already toggled label/combo for the non-macOS
+    // case based on the live screen count.
 
     ui->delayTime->setSpecialValueText(tr("No Delay"));
     ui->launchButton->setFocus();
@@ -150,6 +132,28 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
     ui->screenshotHeight->setMaximumWidth(70);
     ui->screenshotX->setMaximumWidth(70);
     ui->screenshotY->setMaximumWidth(70);
+
+#if !defined(Q_OS_MACOS)
+    // Track the explicit selection by identity.
+    connect(ui->monitorSelection,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this,
+            [this](int idx) {
+                const QList<QScreen*> screens = QGuiApplication::screens();
+                if (idx >= 0 && idx < screens.size()) {
+                    m_selectedScreen = screens.at(idx);
+                }
+            });
+    // Hot-plug/unplug while the launcher is open: rebuild the combo so its
+    // indices stay live instead of going stale.
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen*) {
+        refreshMonitorCombo();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen*) {
+        refreshMonitorCombo();
+    });
+#endif
+
     adjustSize();
     show();
     // Call show() first, otherwise the correct geometry cannot be fetched
@@ -226,13 +230,11 @@ void CaptureLauncher::startCapture()
     }
 
 #ifndef Q_OS_MACOS
-    bool monitorOk = false;
-    int selectedMonitor = ui->monitorSelection->currentData().toInt(&monitorOk);
-    // Audit: an empty/invalid combo data coerced to monitor 0 here; only
-    // carry the selection when the combo actually provided one.
-    if (monitorOk) {
-        req.setSelectedMonitor(selectedMonitor);
-    }
+    // validatedSelectedMonitor() resolves by screen identity (falling
+    // back to the bounds-checked combo index, then -1), which subsumes the
+    // toInt(&ok) coercion guard: invalid/absent data yields -1 (cursor
+    // monitor), never a coerced monitor 0.
+    req.setSelectedMonitor(validatedSelectedMonitor());
 #else
     req.setSelectedMonitor(-1);
 #endif
@@ -319,6 +321,73 @@ void CaptureLauncher::updateCountdown()
         hide();
     }
 }
+
+#if !defined(Q_OS_MACOS)
+void CaptureLauncher::refreshMonitorCombo()
+{
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    // Remember the selection by identity (the stored QScreen*, NOT the
+    // numeric index, which would resolve against the new list and shift
+    // to a different physical monitor after a lower-index removal).
+    QScreen* selected = m_selectedScreen;
+    // Block signals for the WHOLE rebuild, before clear(): clear()/addItem()
+    // fire currentIndexChanged into the activation handler, which would
+    // silently rewrite m_selectedScreen to screens[0] before the restore
+    // below fixes only the displayed index (R3-D1).
+    const QSignalBlocker blocker(ui->monitorSelection);
+    ui->monitorSelection->clear();
+    for (int i = 0; i < screens.size(); ++i) {
+        QScreen* screen = screens[i];
+        QRect geom = screen->geometry();
+        QString monitorText = tr("Monitor %1: %2 (%3x%4)")
+                                .arg(i + 1)
+                                .arg(screen->name())
+                                .arg(geom.width())
+                                .arg(geom.height());
+        ui->monitorSelection->addItem(monitorText, i);
+    }
+    const bool multiMonitor = screens.size() > 1;
+    ui->monitorLabel->setVisible(multiMonitor);
+    ui->monitorSelection->setVisible(multiMonitor);
+    if (selected != nullptr) {
+        const int idx = screens.indexOf(selected);
+        if (idx >= 0) {
+            ui->monitorSelection->setCurrentIndex(idx);
+            return;
+        }
+        // Selected monitor is gone: clear identity, fall back below.
+        m_selectedScreen = nullptr;
+    }
+    // Fallback selection: the cursor screen for DISPLAY only. Identity is
+    // deliberately NOT set here -- m_selectedScreen must only ever hold an
+    // explicit user choice (combo activation) or a successfully restored
+    // one. Writing the cursor screen would make the identity silently
+    // follow the mouse on every hotplug refresh and would make
+    // validatedSelectedMonitor()'s gone-branch unreachable.
+    const int currentIndex =
+      screens.indexOf(QGuiAppCurrentScreen().currentScreen());
+    if (currentIndex >= 0) {
+        ui->monitorSelection->setCurrentIndex(currentIndex);
+    }
+}
+
+int CaptureLauncher::validatedSelectedMonitor() const
+{
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    // Resolve by identity first: the explicit selection tracks its
+    // monitor across reorders. Fall back to the combo's stored index
+    // only when identity is unavailable (never chosen), bounds-checked.
+    if (!m_selectedScreen.isNull()) {
+        const int idx = screens.indexOf(m_selectedScreen);
+        if (idx >= 0) {
+            return idx;
+        }
+        return -1; // selected monitor gone: cursor fallback
+    }
+    const int selected = ui->monitorSelection->currentData().toInt();
+    return (selected >= 0 && selected < screens.size()) ? selected : -1;
+}
+#endif
 
 CaptureLauncher::~CaptureLauncher()
 {

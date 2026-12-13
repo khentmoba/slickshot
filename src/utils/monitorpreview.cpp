@@ -41,13 +41,16 @@ MonitorPreview::MonitorPreview(int monitorIndex,
         m_keyLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
 
+    // @p screen may be null (a removed monitor); label it instead of
+    // dereferencing.
+    const QString screenName = screen ? screen->name() : tr("Unknown");
     const QString labelText =
       m_monitorIndex < 9 ? tr("Monitor %1: %2\nClick or press %1 to select")
                              .arg(m_monitorIndex + 1)
-                             .arg(screen->name())
+                             .arg(screenName)
                          : tr("Monitor %1: %2\nClick to select")
                              .arg(m_monitorIndex + 1)
-                             .arg(screen->name());
+                             .arg(screenName);
     m_textLabel = new QLabel(labelText, this);
     m_textLabel->setAlignment(Qt::AlignCenter);
 

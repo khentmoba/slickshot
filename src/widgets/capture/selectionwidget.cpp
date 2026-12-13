@@ -206,7 +206,8 @@ QRegion SelectionWidget::paintRegion() const
 
 bool SelectionWidget::eventFilter(QObject* obj, QEvent* event)
 {
-    if (obj == parentWidget() && event->type() == QEvent::Resize) {
+    if (parentWidget() != nullptr && obj == parentWidget() &&
+        event->type() == QEvent::Resize) {
         QWidget::setGeometry(parentWidget()->rect());
     }
     if (m_ignoreMouse && dynamic_cast<QMouseEvent*>(event)) {
@@ -230,8 +231,13 @@ void SelectionWidget::parentMousePressEvent(QMouseEvent* e)
 
     m_dragStartPos = e->pos();
     m_activeSide = getMouseSide(e->pos());
-    if ((float)geometry().height() > 0) {
+    if ((float)geometry().height() > 0 && (float)geometry().width() > 0) {
         m_aspectRatio = (float)geometry().width() / (float)geometry().height();
+        m_aspectEstablished = true;
+    } else {
+        // Press on an empty/stale selection: no ratio yet. The first
+        // establishing move seeds one from the live rect (see below).
+        m_aspectEstablished = false;
     }
 }
 
@@ -266,6 +272,12 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
         show();
         m_activeSide = TOPLEFT_SIDE;
         pos = m_dragStartPos;
+        // A fresh selection starts empty, so the press captured no ratio
+        // (m_aspectRatio still holds the constructor default or the
+        // previous selection's). Seed it here: while the user is drawing
+        // the first rect we lock to the drag-so-far aspect, not a stale
+        // one. It refreshes below on every establishing move.
+        m_aspectEstablished = false;
         setGeometry({ pos, pos });
     } else {
         pos = e->pos();
@@ -284,8 +296,31 @@ void SelectionWidget::parentMouseMoveEvent(QMouseEvent* e)
     // every denominator so dragging exactly onto the opposite edge does not
     // produce inf -> (int) casts (UB). A zero denominator falls through to
     // the plain assignment.
-    const bool aspectUsable =
-      m_aspectRatio > 0.0f && std::isfinite(m_aspectRatio);
+    //
+    // A brand-new selection has no established ratio yet (the press saw an
+    // empty rect), so the first Ctrl+drag would lock to the stale
+    // constructor/previous ratio. Establish it from the first non-empty
+    // drag rect and refresh it while it is still being established --
+    // once the user releases, the press captures a real ratio and the
+    // lock is stable from then on.
+    if (preserveAspect && !m_aspectEstablished &&
+        qApp->keyboardModifiers() & Qt::ShiftModifier) {
+        // Shift+Ctrl on a fresh drag: the user is still shaping the rect
+        // that will define the ratio. Keep refreshing from the live rect
+        // until Ctrl is released (then the last live ratio is kept).
+        const QRect live = geom;
+        if (live.width() > 0 && live.height() > 0) {
+            m_aspectRatio = (float)live.width() / (float)live.height();
+        }
+    } else if (preserveAspect && !m_aspectEstablished) {
+        const QRect live = geom;
+        if (live.width() > 0 && live.height() > 0) {
+            m_aspectRatio = (float)live.width() / (float)live.height();
+            m_aspectEstablished = true;
+        }
+    }
+    const bool aspectUsable = m_aspectEstablished && m_aspectRatio > 0.0f &&
+                              std::isfinite(m_aspectRatio);
     auto aspectLocked = [&](bool ok) {
         return preserveAspect && aspectUsable && ok;
     };
@@ -649,6 +684,9 @@ void SelectionWidget::updateAreas()
 
 void SelectionWidget::updateCursor()
 {
+    if (!parentWidget()) {
+        return;
+    }
     updateCursor(parentWidget()->mapFromGlobal(QCursor::pos()));
 }
 
@@ -755,6 +793,9 @@ int SelectionWidget::acceleratedStep(int baseStep, int actionId)
 
 void SelectionWidget::moveByKeyboard(int dx, int dy)
 {
+    if (!parentWidget()) {
+        return;
+    }
     const QRect bounds = parentWidget()->rect();
     QRect r = geometry().translated(dx, dy);
     if (r.width() <= bounds.width()) {
@@ -776,6 +817,9 @@ void SelectionWidget::moveByKeyboard(int dx, int dy)
 
 void SelectionWidget::setGeometryByKeyboard(const QRect& r)
 {
+    if (!parentWidget()) {
+        return;
+    }
     QRect rectangle = r.intersected(parentWidget()->rect());
     if (rectangle.width() <= 0) {
         rectangle.setWidth(1);

@@ -76,7 +76,12 @@ WinLnkFileParser::~WinLnkFileParser()
             worker->requestCancel();
         }
         thread->quit();
-        if (thread->wait(250)) {
+        // Do not block the GUI thread waiting for the unwind: the detach
+        // path below already frees the pair from a finished handler held
+        // only by the thread itself, and the scan is cooperatively
+        // cancelled above so it exits near-immediately. A short wait(0)
+        // still catches the already-done case for prompt cleanup.
+        if (thread->wait(0)) {
             // Finished promptly: still on the GUI thread, safe to free.
             delete worker;
             delete thread;
