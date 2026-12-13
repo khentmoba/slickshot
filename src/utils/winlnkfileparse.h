@@ -86,9 +86,15 @@ private slots:
 
 private:
     void getImageFileExtAssociates(const QStringList& sListImgExt);
+    // Lazy: the OpenWithList registry enumeration runs on first
+    // synchronous use, never in the ctor (the parser is an
+    // AppLauncherWidget member constructed on the GUI thread on every
+    // dialog open, including cache hits).
+    void ensureGraphicAppsLoaded() const;
 
     QVector<DesktopAppData> m_appList;
-    QStringList m_GraphicAppsList;
+    mutable QStringList m_GraphicAppsList;
+    mutable bool m_graphicAppsLoaded = false;
     QThread* m_scanThread = nullptr;
     WinLnkScanWorker* m_scanWorker = nullptr;
 };

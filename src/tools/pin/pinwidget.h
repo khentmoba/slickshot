@@ -21,6 +21,7 @@ public:
                        QWidget* parent = nullptr);
 
 protected:
+    void showEvent(QShowEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;

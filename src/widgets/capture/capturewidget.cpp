@@ -98,7 +98,13 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
   , m_clipboardWorkaroundDone(false)
 
 {
-    m_undoStack.setUndoLimit(m_config.undoLimit());
+    // Qt treats setUndoLimit(0) as "no limit". The validator accepts 0
+    // (and hand-edited/imported configs can carry it) while the UI never
+    // offers it; each undo command holds two full tool-list copies, so
+    // unlimited would leave annotation-session memory unbounded. Map 0
+    // to the documented default of 100.
+    const int undoLimit = m_config.undoLimit();
+    m_undoStack.setUndoLimit(undoLimit > 0 ? undoLimit : 100);
     m_context.circleCount = 1;
 
     // Base config of the widget
@@ -1932,6 +1938,12 @@ void CaptureWidget::initSelection()
         m_context.widgetOffset = mapToGlobal(QPoint(0, 0));
         initialSelection.translate(-m_context.widgetOffset.x(),
                                    -m_context.widgetOffset.y());
+        // A --region can extend past the capture widget (e.g. an explicit
+        // -n monitor overrides the region's screen). Clamp like the drag
+        // path does, so the exported pixmap size matches the printed
+        // geometry and handles stay on-screen; a fully-outside region
+        // becomes empty (= no selection) instead of a bogus off-widget one.
+        initialSelection = initialSelection.intersected(rect());
     }
     m_selection->setGeometry(initialSelection);
     m_selection->setVisible(!initialSelection.isNull());

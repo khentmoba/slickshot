@@ -2,8 +2,9 @@
 #include "utils/abstractlogger.h"
 #include "utils/confighandler.h"
 
-#include <QApplication>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QTextEdit>
 #include <QVBoxLayout>
 
@@ -31,16 +32,22 @@ ConfigErrorDetails::ConfigErrorDetails(QWidget* parent)
     layout()->addWidget(buttons);
     connect(buttons, &BBox::clicked, this, [this]() { close(); });
 
-    show();
-
-    // Audit: never processEvents() here -- it delivers input before the
-    // modal nesting is established, letting clicks re-enter the resolver
-    // while this dialog is mid-construction. Center on the parent/screen
-    // geometry without pumping the event loop.
-    const QPoint center = parentWidget() != nullptr
-                            ? parentWidget()->geometry().center()
-                            : geometry().center();
+    // Never show()/processEvents() here: it flashes the dialog at its
+    // default geometry and delivers input before the modal nesting is
+    // established, letting clicks re-enter the resolver mid-construction.
+    // Size/position before the caller's exec(), centered on the parent
+    // screen (or the primary screen) without pumping the event loop.
     QRect dialogRect(0, 0, 600, 400);
-    dialogRect.moveCenter(center);
+    const QWidget* anchor = parentWidget();
+    const QScreen* screen = anchor ? anchor->screen() : nullptr;
+    if (!screen) {
+        screen = QGuiApplication::primaryScreen();
+    }
+    if (screen) {
+        const QRect available = screen->availableGeometry();
+        dialogRect.moveCenter(available.center());
+        // Never exceed a small display: shrink to fit available geometry.
+        dialogRect = dialogRect.intersected(available);
+    }
     setGeometry(dialogRect);
 }

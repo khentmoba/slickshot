@@ -125,6 +125,21 @@ function Test-PortableContents([string]$Zip) {
             $entries = @(Get-ChildItem -LiteralPath $translations.FullName -Force)
             Assert-Check ($entries.Count -gt 0) 'portable archive translations folder is populated'
         }
+
+        # The portable ZIP must not ship vendored-dependency dev files
+        # (KDSingleApplication headers/static libs): assert no include\ or
+        # lib\ directory sits at the extraction root or under the single
+        # zip top-level component. Deeper nested dirs (e.g. a data\resources\lib)
+        # are legitimate content and must not false-fail.
+        $topDirs = @(Get-ChildItem -LiteralPath $temp -Directory -Force)
+        $candidateRoots = @($temp) + @($topDirs | ForEach-Object { $_.FullName })
+        foreach ($devDir in @('include', 'lib')) {
+            $found = $false
+            foreach ($root in $candidateRoots) {
+                if (Test-Path -LiteralPath (Join-Path $root $devDir)) { $found = $true; break }
+            }
+            Assert-Check (-not $found) "portable archive contains no $devDir\ dev files"
+        }
     } finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
     }

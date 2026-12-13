@@ -89,7 +89,12 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     m_antialiasingPinZoom = conf.antialiasingPinZoom();
     setWindowOpacity(m_opacity);
 
-    m_label->setPixmap(m_pixmap);
+    // Do NOT set the full-resolution pixmap here: QLabel derives its
+    // minimum size from the pixmap's logical size, so showing the window
+    // would enforce full-pixmap dimensions and defeat the clamped
+    // geometry set below (e.g. a multi-monitor pin opening thousands of
+    // pixels wide). The scaled pixmap is rendered on first show instead;
+    // see showEvent().
     m_layout->addWidget(m_label);
 
     new QShortcut(
@@ -143,6 +148,9 @@ PinWidget::PinWidget(const QPixmap& pixmap,
         }
     }
     setGeometry(pinGeometry.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN));
+    // Adopt the clamped geometry as the display size so the first render
+    // (showEvent) matches the window instead of the full pixmap.
+    m_displaySize = pinGeometry.size();
 
     // Pinch gestures are delivered from touch events; without accepting them
     // the gesture never reaches this widget on touch-enabled devices.
@@ -162,6 +170,18 @@ PinWidget::PinWidget(const QPixmap& pixmap,
           m_shadowEffect->setEnabled(updatedConf.pinShadow());
           m_antialiasingPinZoom = updatedConf.antialiasingPinZoom();
       });
+}
+
+void PinWidget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    // First-show render: the ctor deliberately leaves the label empty (see
+    // there) so the window opens at the clamped geometry rather than the
+    // full pixmap's logical size. Render once at the display size; later
+    // shows keep the label's current pixmap.
+    if (m_label->pixmap().isNull()) {
+        renderPixmap(Qt::FastTransformation);
+    }
 }
 
 void PinWidget::setShadowEnabled(bool enabled)

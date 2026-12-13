@@ -84,7 +84,10 @@ const QList<QString>& History::history()
                                              QDir::Files,
                                              QDir::Time);
     int cnt = 0;
-    int max = ConfigHandler().uploadHistoryMax();
+    // Clamp at consumption: the validator has no upper bound and the UI
+    // caps at 50, so a hand-edited/imported config could otherwise defeat
+    // the trim entirely (unbounded preview accumulation). 0 stays 0.
+    const int max = qBound(0, ConfigHandler().uploadHistoryMax(), 50);
     m_thumbs.clear();
     for (const auto& fileName : images) {
         if (++cnt <= max) {
