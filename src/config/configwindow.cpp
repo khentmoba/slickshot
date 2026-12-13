@@ -308,11 +308,10 @@ void ConfigWindow::syncErrorGate()
     // before the first validation pass (or reopened while broken) would
     // otherwise leave tabs editable against fallback values.
     const bool hasError = ConfigHandler().hasError();
-    for (QWidget* widget :
-         { static_cast<QWidget*>(m_generalConfig),
-           static_cast<QWidget*>(m_visuals),
-           static_cast<QWidget*>(m_filenameEditor),
-           static_cast<QWidget*>(m_shortcuts) }) {
+    for (QWidget* widget : { static_cast<QWidget*>(m_generalConfig),
+                             static_cast<QWidget*>(m_visuals),
+                             static_cast<QWidget*>(m_filenameEditor),
+                             static_cast<QWidget*>(m_shortcuts) }) {
         if (widget != nullptr) {
             widget->setEnabled(!hasError);
         }

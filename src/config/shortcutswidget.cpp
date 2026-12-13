@@ -73,8 +73,7 @@ ShortcutsWidget::ShortcutsWidget(QWidget* parent)
                 // ms-screenclip (H2). QSignalBlocker avoids re-entry into
                 // the clicked handler.
                 if (m_replaceSnippingToolCheckbox != nullptr) {
-                    const QSignalBlocker blocker(
-                      m_replaceSnippingToolCheckbox);
+                    const QSignalBlocker blocker(m_replaceSnippingToolCheckbox);
                     m_replaceSnippingToolCheckbox->setChecked(
                       m_config.replaceSnippingTool() &&
                       SnippingToolManager::isSnippingToolReplaced());

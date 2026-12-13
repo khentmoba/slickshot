@@ -607,8 +607,7 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
             const QImage img = qvariant_cast<QImage>(image);
             return !img.isNull() && img.width() > 0 && img.height() > 0;
         }
-        return held->data(mime).size() >
-               static_cast<int>(mime.size()) + 64;
+        return held->data(mime).size() > static_cast<int>(mime.size()) + 64;
     };
 #if defined(USE_WAYLAND_CLIPBOARD)
     if (QGuiApplication::platformName() == "wayland") {
@@ -692,8 +691,8 @@ bool writeCaptureToClipboard(const QPixmap& capture)
             }
             return held->data(QString::fromLatin1(mime)).size() > 64;
         };
-        const bool holdsImage =
-          holdsSerializedImage("image/png") || holdsSerializedImage("image/jpeg");
+        const bool holdsImage = holdsSerializedImage("image/png") ||
+                                holdsSerializedImage("image/jpeg");
         if (holdsImage) {
             copied = true;
         } else {

@@ -1875,10 +1875,8 @@ void SlickShotTests::testComposeRangeSplitMatchesFull()
         QPixmap painted = original;
         objects.composeRange(painted, index, index + 1);
         QPixmap clippedPaint = original;
-        objects.composeRange(clippedPaint,
-                             index,
-                             index + 1,
-                             toolBounds.adjusted(-2, -2, 2, 2));
+        objects.composeRange(
+          clippedPaint, index, index + 1, toolBounds.adjusted(-2, -2, 2, 2));
         QVERIFY(clippedPaint.toImage() == painted.toImage().convertToFormat(
                                             clippedPaint.toImage().format()));
     }
