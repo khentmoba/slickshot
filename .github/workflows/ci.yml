@@ -77,8 +77,12 @@ jobs:
         shell: bash
         env:
           CCACHE_DIR: ${{ runner.temp }}/.ccache
+          # Cap parallelism at 2: ubuntu-24.04 runners have 4 vCPU but
+          # limited RAM, and unbounded --parallel OOM-killed the runner
+          # (exit 143) twice on this job.
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
         run: |
-          cmake --build . --parallel --config "$BUILD_TYPE"
+          cmake --build . --config "$BUILD_TYPE"
           ccache --show-stats
 
       - name: Test
@@ -143,7 +147,11 @@ jobs:
       - name: Build
         working-directory: build
         shell: pwsh
-        run: cmake --build . --parallel --config $env:BUILD_TYPE
+        env:
+          # Same cap as linux-build: unbounded --parallel can OOM the
+          # runner; 2 keeps memory headroom while staying parallel.
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: cmake --build . --config $env:BUILD_TYPE
 
       - name: Test
         working-directory: build
