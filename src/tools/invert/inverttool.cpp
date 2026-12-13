@@ -246,6 +246,10 @@ void InvertTool::scheduleCompute(const QPixmap& pixmap,
     });
     // Completion is delivered on this (GUI) thread via the watcher. Guard
     // the tool with QPointer so a destroyed tool drops the result.
+    // QueuedConnection: process() runs inside composeRange()'s painter.
+    // A tiny effect could finish before setFuture() and, with a direct
+    // connection, emit REQ_REPAINT_EFFECT synchronously -- re-entering
+    // composition with a second painter on the same pixmap.
     auto* watcher = new QFutureWatcher<QImage>(this);
     m_pendingWatcher = watcher;
     connect(watcher,
@@ -275,7 +279,8 @@ void InvertTool::scheduleCompute(const QPixmap& pixmap,
                 if (m_effectValid) {
                     emit requestAction(REQ_REPAINT_EFFECT);
                 }
-            });
+            },
+            Qt::QueuedConnection);
     watcher->setFuture(future);
 }
 

@@ -763,7 +763,10 @@ void FlameshotDaemon::attachPin(const QPixmap& pixmap, QRect geometry)
         QWidget* oldest = m_widgets.constFirst();
         m_widgets.removeFirst();
         if (oldest != nullptr) {
-            oldest->close();
+            // Audit: PinWidget has WA_DeleteOnClose, so close() already
+            // destroyed it -- calling deleteLater() afterwards touched
+            // freed memory. deleteLater alone (via the destroyed handler
+            // above) is the correct, sufficient eviction.
             oldest->deleteLater();
         }
     }

@@ -318,6 +318,10 @@ void PixelateTool::scheduleCompute(const QPixmap& pixmap,
     });
     auto* watcher = new QFutureWatcher<QImage>(this);
     m_pendingWatcher = watcher;
+    // QueuedConnection: process() runs inside composeRange()'s painter.
+    // A tiny effect could finish before setFuture() and, with a direct
+    // connection, emit REQ_REPAINT_EFFECT synchronously -- re-entering
+    // composition with a second painter on the same pixmap.
     connect(watcher,
             &QFutureWatcher<QImage>::finished,
             this,
@@ -340,7 +344,8 @@ void PixelateTool::scheduleCompute(const QPixmap& pixmap,
                 if (m_effectValid) {
                     emit requestAction(REQ_REPAINT_EFFECT);
                 }
-            });
+            },
+            Qt::QueuedConnection);
     watcher->setFuture(future);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QTimer>
 #include <QWidget>
 
@@ -18,13 +19,30 @@ public:
 
     // Audit: called by the owning side panel when the capture (and its
     // screenshot pixmap) is destroyed mid-grab, so the app-wide event
-    // filter stops dereferencing freed memory.
-    void setPixmapPtr(const QPixmap* p) { m_pixmapPtr = p; }
+    // filter stops dereferencing freed memory. Clearing the cached
+    // window/key/offset with the pointer matters too: cachedImage()
+    // returns the stale image when the pointer is null, so a late
+    // app-wide filter event could otherwise hand back a pre-teardown
+    // color sampled from the dead screenshot.
+    void setPixmapPtr(const QPixmap* p)
+    {
+        m_pixmapPtr = p;
+        if (p == nullptr) {
+            m_pixmapKey = 0;
+            m_cachedImage = QImage();
+            m_cachedImageOffset = QPoint();
+            m_previewImage = QImage();
+        }
+    }
 
     QColor color();
 
     // Maps a global logical cursor position to a pixel in the screenshot.
     QPoint physicalPixelAt(const QPoint& globalPos) const;
+    // Samples the screenshot at a global logical position. Public so tests
+    // can prove the teardown invalidation above leaves nothing stale to
+    // serve (finding 5); production sampling goes through the event filter.
+    QColor getColorAtPoint(const QPoint& point) const;
 
 signals:
     void colorUpdated(const QColor& color);
@@ -41,7 +59,6 @@ private:
     // screen once (QGuiAppCurrentScreen does a cursor read + screen lookup)
     // instead of once per cursorPos()/physicalPixelAt() call.
     QScreen* currentScreen() const;
-    QColor getColorAtPoint(const QPoint& point) const;
     QColor getColorAtPoint(const QPoint& point, QScreen* screen) const;
     void setExtraZoomActive(bool active);
     void setMagnifierActive(bool active);
