@@ -1,8 +1,8 @@
 #include "abstractlogger.h"
 #include "utils/systemnotification.h"
 
+#include <QDebug>
 #include <QFileInfo>
-#include <cassert>
 
 AbstractLogger::AbstractLogger(Channel channel, int targets)
   : m_defaultChannel(channel)
@@ -117,8 +117,11 @@ AbstractLogger& AbstractLogger::attachNotificationPath(const QString& path)
     if (m_targets & Notification) {
         m_notificationPath = path;
     } else {
-        assert(false && "Cannot attach notification path to a logger without a "
-                        "notification channel.");
+        // Degrade instead of aborting debug builds: attach on a logger
+        // without a notification channel is a caller bug, but crashing the
+        // app (assert) is worse than dropping the drag-and-drop path.
+        qWarning() << "AbstractLogger: cannot attach notification path to a "
+                      "logger without a notification channel.";
     }
     return *this;
 }

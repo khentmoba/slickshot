@@ -21,7 +21,7 @@ public:
                        QWidget* parent = nullptr);
 
 protected:
-    void showEvent(QShowEvent*) override;
+    void showEvent(QShowEvent* event) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
@@ -59,6 +59,8 @@ private:
 
     bool m_expanding{ false };
     bool m_antialiasingPinZoom{ false };
+    // True until the first showEvent() initial-render fix-up ran.
+    bool m_firstShow{ true };
     qreal m_scaleFactor{ 1 };
     qreal m_opacity{ 1 };
     unsigned int m_rotateFactor{ 0 };

@@ -138,12 +138,20 @@ void demotePartialFile(const QString& targetPath)
     qWarning() << "ScreenshotSaver: partial file remains at" << targetPath;
 }
 
+// Whether already-encoded PNG bytes may stand in for encoding `capture`
+// at `fmt`: only for PNG itself (JPEG quality/quantization would differ).
+bool bytesMatchFormat(const QByteArray& fmt)
+{
+    return fmt == "png";
+}
+
 bool saveCaptureAtomically(const QPixmap& capture,
                            const QString& filePath,
                            int jpegQuality,
                            QString& errorString,
                            QString* resolvedPath = nullptr,
-                           bool allowRenumber = true)
+                           bool allowRenumber = true,
+                           const QByteArray& preEncodedBytes = {})
 {
     // Audit (D2/D11 + B3): claim the final name atomically, so two
     // automatic captures in the same pattern-second cannot both target
@@ -189,9 +197,12 @@ bool saveCaptureAtomically(const QPixmap& capture,
             errorString = file.errorString();
             return false;
         }
-        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
-                               ? capture.save(&file, format, jpegQuality)
-                               : capture.save(&file, format);
+        const bool encoded =
+          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt))
+            ? file.write(preEncodedBytes) == preEncodedBytes.size()
+            : ((fmt == "jpg" || fmt == "jpeg")
+                 ? capture.save(&file, format, jpegQuality)
+                 : capture.save(&file, format));
         if (!encoded) {
             if (file.error() != QFileDevice::NoError) {
                 errorString = file.errorString();
@@ -219,10 +230,16 @@ bool saveCaptureAtomically(const QPixmap& capture,
     // across the copy, so the name cannot be taken by a racer in between,
     // and the copy streams the already-encoded bytes in. A collision
     // surfaces as an exclusive-create OpenError, which renumbers and
-    // retries. (Hard-link publishing was tried first: QFile::link on
-    // Windows fails on an open source and silently replaces an existing
-    // target on some Qt versions, breaking the no-overwrite guarantee;
-    // a remove-then-rename placeholder dance had a window where two
+    // retries.
+    //
+    // Rename/link fast paths were tried and rejected with evidence: the
+    // concurrent-claims test showed both QFile::rename and QFile::link
+    // publishing onto an already-taken name on this Qt/Windows build
+    // (four racers all resolved to the same final name), breaking the
+    // no-overwrite guarantee the held-open claim provides. The copy's
+    // extra read is the price of a provably race-free publish; the
+    // encode itself (the expensive part) is still done exactly once.
+    // (A remove-then-rename placeholder dance had a window where two
     // racers could both publish the same name. The held-open claim has
     // no such window.)
     const QFileInfo targetInfo(filePath);
@@ -243,9 +260,12 @@ bool saveCaptureAtomically(const QPixmap& capture,
             return false;
         }
         tempPath = temp.fileName();
-        const bool encoded = (fmt == "jpg" || fmt == "jpeg")
-                               ? capture.save(&temp, format, jpegQuality)
-                               : capture.save(&temp, format);
+        const bool encoded =
+          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt))
+            ? temp.write(preEncodedBytes) == preEncodedBytes.size()
+            : ((fmt == "jpg" || fmt == "jpeg")
+                 ? capture.save(&temp, format, jpegQuality)
+                 : capture.save(&temp, format));
         const bool flushed = encoded && temp.flush();
         const QFileDevice::FileError encodeError = temp.error();
         temp.close();
@@ -369,9 +389,12 @@ void sweepStaleScreenshotTemps(const QString& dirPath)
 }
 } // namespace
 
-bool saveToFilesystem(const QPixmap& capture,
-                      const QString& path,
-                      const QString& messagePrefix)
+namespace {
+// Shared body of saveToFilesystem()/saveToFilesystemBytes().
+bool saveToFilesystemImpl(const QPixmap& capture,
+                          const QByteArray& preEncodedBytes,
+                          const QString& path,
+                          const QString& messagePrefix)
 {
     ConfigHandler config;
     QString completePath = FileNameHandler().properScreenshotPath(
@@ -394,8 +417,13 @@ bool saveToFilesystem(const QPixmap& capture,
     // auto-numerates on EEXIST, shrinking the window to probe->commit.
     QString errorString;
     QString resolvedPath;
-    const bool okay = saveCaptureAtomically(
-      capture, completePath, config.jpegQuality(), errorString, &resolvedPath);
+    const bool okay = saveCaptureAtomically(capture,
+                                            completePath,
+                                            config.jpegQuality(),
+                                            errorString,
+                                            &resolvedPath,
+                                            /*allowRenumber=*/true,
+                                            preEncodedBytes);
     if (okay && !resolvedPath.isEmpty()) {
         completePath = resolvedPath;
     }
@@ -418,6 +446,22 @@ bool saveToFilesystem(const QPixmap& capture,
           << saveMessage;
     }
     return okay;
+}
+} // namespace
+
+bool saveToFilesystem(const QPixmap& capture,
+                      const QString& path,
+                      const QString& messagePrefix)
+{
+    return saveToFilesystemImpl(capture, {}, path, messagePrefix);
+}
+
+bool saveToFilesystemBytes(const QPixmap& capture,
+                           const QByteArray& pngBytes,
+                           const QString& path,
+                           const QString& messagePrefix)
+{
+    return saveToFilesystemImpl(capture, pngBytes, path, messagePrefix);
 }
 
 QString ShowSaveFileDialog(const QString& title, const QString& directory)
@@ -533,30 +577,36 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     // clipboard actually holds image data. Without this a locked clipboard
     // turned the mime fallback (and the JPEG/Wayland/macOS paths) into the
     // same false success the setPixmap verification was added to prevent.
+    // Audit (perf): verify by presence + non-trivial size instead of a
+    // decode round-trip -- decoding a multi-MP PNG back just to check it
+    // costs tens to hundreds of ms on the capture-completion path. A
+    // locked/failed clipboard holds no data (or only trivial data), and
+    // we just encoded `array` ourselves, so an empty/small read-back is a
+    // reliable failure signal. (hasImage() is still unFAILable here: the
+    // offscreen platform and lazy providers report false while holding
+    // valid image/png data -- hence the format+size check.)
+    const auto holdsEncodedImage = [](const QMimeData* held,
+                                      const QString& mime) {
+        return held != nullptr && held->hasFormat(mime) &&
+               held->data(mime).size() > static_cast<int>(mime.size()) + 64;
+    };
 #if defined(USE_WAYLAND_CLIPBOARD)
     if (QGuiApplication::platformName() == "wayland") {
         const QMimeData* held =
           KSystemClipboard::instance()->mimeData(QClipboard::Clipboard);
-        if (held == nullptr) {
-            return false;
-        }
         const QString mime = QStringLiteral("image/") + imageType;
-        return held->hasFormat(mime) &&
-               !QImage::fromData(held->data(mime)).isNull();
+        if (holdsEncodedImage(held, mime)) {
+            return true;
+        }
+        // The Wayland path sets only setImageData (no raw bytes), so a
+        // size check on the image/<type> format may miss; fall back to
+        // hasImage() there instead of a decode.
+        return held != nullptr && held->hasImage();
     }
 #endif
-    // Audit D3 (continued): verify by decoding, not hasImage() -- the
-    // offscreen platform (and lazy clipboard providers) can report
-    // hasImage()==false despite holding valid image/png data.
     const QMimeData* held = QApplication::clipboard()->mimeData();
-    if (held == nullptr) {
-        return false;
-    }
     const QString mime = QStringLiteral("image/") + imageType;
-    if (!held->hasFormat(mime)) {
-        return false;
-    }
-    return !QImage::fromData(held->data(mime)).isNull();
+    return holdsEncodedImage(held, mime);
 }
 
 bool writeCaptureToClipboard(const QPixmap& capture)
@@ -592,17 +642,20 @@ bool writeCaptureToClipboard(const QPixmap& capture)
         // Audit: setPixmap has no failure return, so verify the clipboard
         // actually holds an image and retry once via serialized bytes.
         // Without this a locked/hung clipboard owner turned a failed copy
-        // into a false captureTaken success. (Decode-based check, not
-        // hasImage() -- see saveToClipboardMime.)
+        // into a false captureTaken success. Presence + non-trivial size
+        // (see saveToClipboardMime) replaces the old decode round-trip.
         const QMimeData* held = QApplication::clipboard()->mimeData();
+        const auto holdsNonTrivial = [held](const char* mime) {
+            return held != nullptr &&
+                   held->hasFormat(QString::fromLatin1(mime)) &&
+                   held->data(QString::fromLatin1(mime)).size() > 64;
+        };
+        // Require the serialized format to be actually present (retrieving
+        // data() materializes it on real platforms): a bare hasImage() can
+        // be true while only application/x-qt-image is offered, which
+        // other apps cannot paste from.
         const bool holdsImage =
-          held != nullptr &&
-          ((held->hasFormat(QStringLiteral("image/png")) &&
-            !QImage::fromData(held->data(QStringLiteral("image/png")))
-               .isNull()) ||
-           (held->hasFormat(QStringLiteral("image/jpeg")) &&
-            !QImage::fromData(held->data(QStringLiteral("image/jpeg")))
-               .isNull()));
+          holdsNonTrivial("image/png") || holdsNonTrivial("image/jpeg");
         if (holdsImage) {
             copied = true;
         } else {
@@ -622,16 +675,29 @@ bool writeCaptureToClipboard(const QPixmap& capture)
 // dbus, the application freezes.
 bool saveToClipboard(const QPixmap& capture)
 {
+    return saveToClipboardBytes(capture, {});
+}
+
+bool saveToClipboardBytes(const QPixmap& capture, const QByteArray& pngBytes)
+{
     if (!writeCaptureToClipboard(capture)) {
         return false;
     }
     // If we are able to properly save the file, save the file and copy to
-    // clipboard.
+    // clipboard. With pre-encoded bytes the save-after-copy file reuses
+    // the export's single encode instead of re-encoding the pixmap.
     if ((ConfigHandler().saveAfterCopy()) &&
         (!ConfigHandler().savePath().isEmpty())) {
-        saveToFilesystem(capture,
-                         ConfigHandler().savePath(),
-                         QObject::tr("Capture saved to clipboard."));
+        if (!pngBytes.isEmpty()) {
+            saveToFilesystemBytes(capture,
+                                  pngBytes,
+                                  ConfigHandler().savePath(),
+                                  QObject::tr("Capture saved to clipboard."));
+        } else {
+            saveToFilesystem(capture,
+                             ConfigHandler().savePath(),
+                             QObject::tr("Capture saved to clipboard."));
+        }
     } else {
         AbstractLogger() << QObject::tr("Capture saved to clipboard.");
     }
@@ -722,6 +788,15 @@ bool saveToFilesystemGUI(
   const std::function<QString(const QString& title, const QString& path)>&
     promptSavePath)
 {
+    return saveToFilesystemGUIBytes(capture, {}, promptSavePath);
+}
+
+bool saveToFilesystemGUIBytes(
+  const QPixmap& capture,
+  const QByteArray& pngBytes,
+  const std::function<QString(const QString& title, const QString& path)>&
+    promptSavePath)
+{
     bool okay = false;
     ConfigHandler config;
     QString defaultSavePath = ConfigHandler().savePath();
@@ -781,7 +856,8 @@ bool saveToFilesystemGUI(
                                  config.jpegQuality(),
                                  errorString,
                                  &resolvedPath,
-                                 /*allowRenumber=*/config.savePathFixed());
+                                 /*allowRenumber=*/config.savePathFixed(),
+                                 pngBytes);
     if (okay && !resolvedPath.isEmpty()) {
         savePath = resolvedPath;
     }

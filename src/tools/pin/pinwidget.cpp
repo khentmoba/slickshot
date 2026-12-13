@@ -93,8 +93,8 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     // minimum size from the pixmap's logical size, so showing the window
     // would enforce full-pixmap dimensions and defeat the clamped
     // geometry set below (e.g. a multi-monitor pin opening thousands of
-    // pixels wide). The scaled pixmap is rendered on first show instead;
-    // see showEvent().
+    // pixels wide). The scaled pixmap is rendered below at the clamped
+    // geometry; see the initial render after setGeometry().
     m_layout->addWidget(m_label);
 
     new QShortcut(
@@ -149,8 +149,21 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     }
     setGeometry(pinGeometry.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN));
     // Adopt the clamped geometry as the display size so the first render
-    // (showEvent) matches the window instead of the full pixmap.
-    m_displaySize = pinGeometry.size();
+    // matches the window instead of the full pixmap. The label's rect is
+    // contents minus the layout margins; rendering to the full contents
+    // would overshoot by 2*MARGIN and grow the window to minimumSize on
+    // show. Rendering here (before the first show) keeps the layout
+    // minimum at the pin size. setScaledContents is not an option: the
+    // zoom path (renderPixmap) re-renders explicitly.
+    {
+        const QSize labelSize =
+          contentsRect().marginsRemoved(m_layout->contentsMargins()).size();
+        if (!labelSize.isEmpty()) {
+            m_displaySize =
+              QSize(qMax(1, labelSize.width()), qMax(1, labelSize.height()));
+        }
+        renderPixmap(Qt::FastTransformation);
+    }
 
     // Pinch gestures are delivered from touch events; without accepting them
     // the gesture never reaches this widget on touch-enabled devices.
@@ -175,13 +188,16 @@ PinWidget::PinWidget(const QPixmap& pixmap,
 void PinWidget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    // First-show render: the ctor deliberately leaves the label empty (see
-    // there) so the window opens at the clamped geometry rather than the
-    // full pixmap's logical size. Render once at the display size; later
-    // shows keep the label's current pixmap.
-    if (m_label->pixmap().isNull()) {
-        renderPixmap(Qt::FastTransformation);
+    // The ctor already rendered at the clamped geometry; re-render on
+    // first show only with the now-known screen DPR (the ctor may have
+    // run before the window was associated with its screen). Later shows
+    // (e.g. save-to-file hide/show) keep the label's current pixmap, so
+    // smooth zoom quality is not reset.
+    if (!m_firstShow) {
+        return;
     }
+    m_firstShow = false;
+    renderPixmap(Qt::FastTransformation);
 }
 
 void PinWidget::setShadowEnabled(bool enabled)

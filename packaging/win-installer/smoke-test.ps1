@@ -64,9 +64,26 @@ function Set-WindowsIntegrationMarkers {
         Write-Host 'SKIP: integration registry markers only run in CI'
         return
     }
+    # The uninstaller deletes shared registrations (ms-screenclip, App Paths)
+    # only when their command points at this install's flameshot.exe, so the
+    # markers must carry that command -- bare keys would (correctly) survive
+    # an ownership-checked uninstall and fail the removal assertion.
+    $exe = Join-Path $InstallDir 'bin\flameshot.exe'
+    $quotedExe = '"{0}"' -f $exe
+    $commands = @{
+        'HKCU:\Software\Classes\ms-screenclip\shell\open\command' = ('{0} gui "%1"' -f $quotedExe)
+        'HKCU:\Software\Classes\SlickShot.ms-screenclip\shell\open\command' = ('{0} gui "%1"' -f $quotedExe)
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\SnippingTool.exe' = $quotedExe
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\ScreenClippingHost.exe' = $quotedExe
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\flameshot.exe' = $exe
+    }
     foreach ($key in $script:IntegrationKeys) {
         New-Item -Path $key -Force | Out-Null
         New-ItemProperty -Path $key -Name 'SlickShotSmokeTest' -Value 'present' -PropertyType String -Force | Out-Null
+    }
+    foreach ($entry in $commands.GetEnumerator()) {
+        New-Item -Path $entry.Key -Force | Out-Null
+        New-ItemProperty -Path $entry.Key -Name '(Default)' -Value $entry.Value -PropertyType String -Force | Out-Null
     }
     foreach ($value in $script:IntegrationValues) {
         New-Item -Path $value.Path -Force | Out-Null

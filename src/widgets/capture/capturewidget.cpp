@@ -324,7 +324,11 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
       ConfigHandler::getInstance(), &ConfigHandler::error, this, [=, this]() {
           m_configError = true;
           m_configErrorResolved = false;
-          OverlayMessage::instance()->update();
+          // instance() is null before OverlayMessage::init() below and
+          // after its widget is gone; every other caller null-checks.
+          if (auto* overlay = OverlayMessage::instance()) {
+              overlay->update();
+          }
       });
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::errorResolved,
@@ -332,7 +336,9 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
             [=, this]() {
                 m_configError = false;
                 m_configErrorResolved = true;
-                OverlayMessage::instance()->update();
+                if (auto* overlay = OverlayMessage::instance()) {
+                    overlay->update();
+                }
             });
 
     // OverlayMessage is a child widget, so use widget-local coordinates
@@ -382,16 +388,18 @@ CaptureWidget::~CaptureWidget()
         }
     }
 #endif
-    // Audit R6/D14: the happy path exports in closeEvent() (above the
-    // GNOME workaround), while the widget is fully alive. The destructor
-    // only exports as a fallback for paths that never reached closeEvent
-    // (e.g. a grab failure deleted by the caller), and even then only
-    // when closeEvent did not already do it -- and never when the GNOME
-    // clipboard workaround owns this widget: if it is deleted without a
-    // second closeEvent, re-exporting here would run the SAVE modal
-    // dialog from inside the destructor (the R6 case) and duplicate the
-    // clipboard set the workaround already owns.
+    // Audit R6/D14 (+ audit F7): the happy path exports in closeEvent()
+    // (above the GNOME workaround), while the widget is fully alive. The
+    // destructor NEVER exports: a SAVE-without-path task would open a
+    // modal QFileDialog::exec() re-entrantly from the destructor (the R6
+    // case). All accept paths route through closeEvent(); this fallback
+    // only keeps the last-region bookkeeping and warns.
     if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundDone) {
+        // Never export from the destructor: a SAVE-without-path task would
+        // open a modal QFileDialog::exec() re-entrantly while this widget
+        // is being torn down (the R6 hazard the closeEvent export fixed).
+        // All accept paths route through closeEvent(); if this fallback
+        // ever fired, warn and keep only the last-region bookkeeping.
         const QRect selection =
           m_selection
             ? m_selection->geometry().translated(m_context.widgetOffset)
@@ -399,8 +407,10 @@ CaptureWidget::~CaptureWidget()
         if (m_selection) {
             setLastRegion(selection);
         }
-        Flameshot::instance()->exportCapture(
-          pixmap(), selection, m_context.request);
+        qWarning() << "CaptureWidget: capture finished without closeEvent; "
+                      "export skipped (would open a modal dialog from the "
+                      "destructor).";
+        m_captureExported = true;
     } else if (!m_captureDone) {
         // Optionally keep the region the user had selected even though the
         // capture was dismissed. This makes repeated captures with the same
@@ -1238,6 +1248,28 @@ bool CaptureWidget::startDrawObjectTool(const QPoint& pos)
     return false;
 }
 
+void CaptureWidget::pushUndoStateForTest()
+{
+    // Same shape as a real commit: backup snapshot first, then the push
+    // (which deep-copies the live list into the command).
+    m_captureToolObjectsBackup = m_captureToolObjects;
+    pushObjectsStateToUndoStack();
+}
+
+qint64 CaptureWidget::undoRetainedVolumeForTest() const
+{
+    qint64 total = 0;
+    for (int i = 0; i < m_undoStack.count(); ++i) {
+        const auto* command =
+          dynamic_cast<const ModificationCommand*>(m_undoStack.command(i));
+        if (command == nullptr) {
+            continue;
+        }
+        total += command->retainedVolume();
+    }
+    return total;
+}
+
 void CaptureWidget::pushObjectsStateToUndoStack()
 {
     // Snapshot the live list into the command by copy (the widget keeps
@@ -1247,8 +1279,85 @@ void CaptureWidget::pushObjectsStateToUndoStack()
     // member is cleared by the move, so the explicit clear() is gone.
     CaptureToolObjects liveSnapshot;
     liveSnapshot = m_captureToolObjects;
-    m_undoStack.push(new ModificationCommand(
-      this, std::move(liveSnapshot), std::move(m_captureToolObjectsBackup)));
+    auto* command = new ModificationCommand(
+      this, std::move(liveSnapshot), std::move(m_captureToolObjectsBackup));
+    m_undoStack.push(command);
+
+    // Retained-volume guard: each command holds two full snapshots, so
+    // 100 commits of dense pencil strokes / pixelate effects could retain
+    // hundreds of MB invisibly. The count limit stays user-visible; this
+    // prunes the oldest commands only when the estimated retained volume
+    // (ModificationCommand::retainedVolume(), 1 unit ~= 1 KiB) exceeds
+    // the budget, keeping recent undo intact and bounding peak memory
+    // within a capture.
+    //
+    // QUndoStack cannot drop individual commands (setUndoLimit() only
+    // works on an empty stack, and command(i) is const with stack
+    // ownership -- clear() would destroy the survivors too), so the
+    // prune deep-copies the newest suffix into fresh commands, clears
+    // the stack, and re-pushes them. Like every fresh command, the
+    // survivors skip their first redo() on push (m_skipFirstRedo), which
+    // is correct: their state is already applied. The just-pushed
+    // command is always kept.
+    constexpr qint64 kMaxUndoVolumeUnits = 256 * 1024; // ~256 MiB-ish units
+    const auto retainedVolume = [this]() {
+        qint64 total = 0;
+        for (int i = 0; i < m_undoStack.count(); ++i) {
+            if (const auto* cmd = dynamic_cast<const ModificationCommand*>(
+                  m_undoStack.command(i))) {
+                total += cmd->retainedVolume();
+            }
+        }
+        return total;
+    };
+    if (retainedVolume() > kMaxUndoVolumeUnits && m_undoStack.count() > 1) {
+        // Newest-first suffix whose volume fits the budget (always keep
+        // at least the just-pushed command, even if it alone is huge).
+        qint64 keptVolume = 0;
+        int keepFrom = m_undoStack.count() - 1;
+        for (int i = m_undoStack.count() - 1; i >= 0; --i) {
+            const auto* cmd =
+              dynamic_cast<const ModificationCommand*>(m_undoStack.command(i));
+            const qint64 volume = cmd ? cmd->retainedVolume() : 0;
+            if (i != m_undoStack.count() - 1 &&
+                keptVolume + volume > kMaxUndoVolumeUnits) {
+                break;
+            }
+            keptVolume += volume;
+            keepFrom = i;
+        }
+        if (keepFrom > 0) {
+            // Deep-copy the survivors (their states), clear the stack
+            // (destroying the pruned oldest), then re-push fresh commands
+            // whose first redo is already consumed.
+            struct SurvivorState
+            {
+                CaptureToolObjects after;
+                CaptureToolObjects before;
+            };
+            QVector<SurvivorState> survivors;
+            survivors.reserve(m_undoStack.count() - keepFrom);
+            for (int i = keepFrom; i < m_undoStack.count(); ++i) {
+                const auto* cmd = dynamic_cast<const ModificationCommand*>(
+                  m_undoStack.command(i));
+                if (cmd == nullptr) {
+                    continue;
+                }
+                survivors.append(SurvivorState{ cmd->afterStateCopy(),
+                                                cmd->beforeStateCopy() });
+            }
+            const int oldIndex = m_undoStack.index();
+            const int dropped = keepFrom;
+            m_undoStack.clear();
+            for (SurvivorState& survivor : survivors) {
+                m_undoStack.push(new ModificationCommand(
+                  this, std::move(survivor.after), std::move(survivor.before)));
+            }
+            // Restore the cursor relative to the surviving suffix.
+            m_undoStack.setIndex(
+              qBound(0, oldIndex - dropped, m_undoStack.count()));
+        }
+    }
 }
 
 int CaptureWidget::selectToolItemAtPos(const QPoint& pos)

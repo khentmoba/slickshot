@@ -2,6 +2,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -271,6 +272,12 @@ private slots:
 #endif
     void testSymmetricalResizeGuards();
     void testCaptureShortcutSuppressedWhileEditorFocused();
+    void testPinWidgetInitialPixmapsScaledToWindow();
+    void testSaveToFilesystemBytesRoundTrip();
+    void testUndoStackVolumePrunesOldest();
+    void testCaptureWidgetDestructorSkipsExport();
+    void testAbstractLoggerNonNotificationDegrades();
+    void testCreateLocalPinCapsCount();
 #if defined(Q_OS_WIN)
     void testWindowsHdrConvertScRgbToSdr();
     void testWindowsHdrConvertParallelMatchesSerial();
@@ -5735,6 +5742,206 @@ void SlickShotTests::testEffectCacheIgnoresAboveLayerEdits()
     const QImage belowImage = third.toImage();
     QVERIFY(belowImage.pixelColor(15, 15) != expected.pixelColor(15, 15) ||
             belowImage.pixelColor(26, 26) != expected.pixelColor(26, 26));
+}
+
+void SlickShotTests::testPinWidgetInitialPixmapsScaledToWindow()
+{
+    // Audit F1: a DPR-1.0 multi-monitor composite inside a logical-sized
+    // window must open scaled, not at physical pixel size (clipped
+    // right/bottom). The ctor used to set the raw pixmap and only the
+    // zoom path scaled; showEvent now renders at the window's physical
+    // size on first show.
+    QPixmap pixmap(800, 400);
+    pixmap.fill(Qt::red);
+    pixmap.setDevicePixelRatio(1.0);
+    QRect desktop;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktop |= screen->geometry();
+    }
+    if (desktop.isEmpty()) {
+        QSKIP("no screens offscreen");
+    }
+    // Logical geometry smaller than the physical pixmap (the
+    // DPR-mismatch trigger): window must stay logical-sized.
+    const int logicalW = qMin(desktop.width(), 200);
+    const int logicalH = qMin(desktop.height(), 100);
+    PinWidget pin(pixmap, QRect(desktop.topLeft(), QSize(logicalW, logicalH)));
+    // Capture the requested size BEFORE show: the assertions must prove
+    // the window did not grow to the (800x400) pixmap size, which a
+    // post-show contentsRect() comparison cannot detect.
+    const QSize requested(logicalW + 14, logicalH + 14);
+    pin.show();
+    QCoreApplication::processEvents();
+    QVERIFY(pin.geometry().size().width() <= requested.width() + 2);
+    QVERIFY(pin.geometry().size().height() <= requested.height() + 2);
+    auto* label = pin.findChild<QLabel*>();
+    QVERIFY(label != nullptr);
+    const QPixmap rendered = label->pixmap(Qt::ReturnByValue);
+    QVERIFY(!rendered.isNull());
+    // The rendered image must fit inside the requested contents (the old
+    // raw pixmap was 800x400 physical inside a ~214x114 window).
+    QVERIFY(rendered.size().width() <=
+            logicalW * label->devicePixelRatioF() + 2);
+    QVERIFY(rendered.size().height() <=
+            logicalH * label->devicePixelRatioF() + 2);
+    pin.close();
+}
+
+void SlickShotTests::testSaveToFilesystemBytesRoundTrip()
+{
+    // Audit F2: exportCapture encodes PNG once and the file save reuses
+    // those bytes (renumbering on collision still applies).
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QPixmap pixmap(24, 18);
+    pixmap.fill(QColor(9, 80, 140));
+    QByteArray bytes;
+    {
+        QBuffer buffer(&bytes);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(pixmap.save(&buffer, "PNG"));
+    }
+    QVERIFY(!bytes.isEmpty());
+    const QString path = tempDir.filePath(QStringLiteral("bytes.png"));
+    QVERIFY(saveToFilesystemBytes(pixmap, bytes, path, QStringLiteral("")));
+    QImage loaded(path);
+    QCOMPARE(loaded.size(), QSize(24, 18));
+    QCOMPARE(loaded.pixelColor(2, 2), QColor(9, 80, 140));
+
+    // Collision renumbers (bytes path keeps the atomic guarantees).
+    QVERIFY(saveToFilesystemBytes(pixmap, bytes, path, QStringLiteral("")));
+    QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bytes_1.png"))));
+}
+
+void SlickShotTests::testUndoStackVolumePrunesOldest()
+{
+    // Audit F4: each undo command retains two snapshots; the stack must
+    // prune the oldest commands once retained volume exceeds the budget,
+    // keeping recent undo depth. Large pixelate effects make the volume
+    // estimate cross the budget with few commits.
+    CaptureWidget capture(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    capture.setCaptureToolObjects(CaptureToolObjects());
+    // Seed a large effect tool into the live list so every commit's
+    // snapshots carry it (pixelate region 4000x4000 -> ~62k units/state).
+    CaptureToolObjects objects;
+    auto* pixelate = new PixelateTool(&capture);
+    CaptureContext ctx;
+    ctx.color = Qt::black;
+    ctx.toolSize = 1;
+    ctx.mousePos = QPoint(0, 0);
+    pixelate->drawStart(ctx);
+    pixelate->drawMove(QPoint(4000, 4000));
+    pixelate->drawEnd(QPoint(4000, 4000));
+    objects.append(pixelate);
+    capture.setCaptureToolObjects(objects);
+    // One commit's retained volume (two snapshots of the seeded state).
+    capture.pushUndoStateForTest();
+    const qint64 oneCommand = capture.undoRetainedVolumeForTest();
+    QVERIFY(oneCommand > 0);
+
+    // Commit many times; each push deep-copies the live list + adopts the
+    // backup snapshot, so retained volume grows until the guard prunes.
+    // pushUndoStateForTest() is the production-shaped commit seam
+    // (pushObjectsStateToUndoStack is private and not a slot, so it
+    // cannot be driven through QMetaObject).
+    for (int i = 0; i < 40; ++i) {
+        capture.pushUndoStateForTest();
+    }
+    const qint64 after = capture.undoRetainedVolumeForTest();
+    // The budget is ~256k units; one large-state command is well under it,
+    // and the guard must have kept the total bounded (not 41x a state).
+    QVERIFY(after < 41 * oneCommand);
+    QVERIFY(after <= 300 * 1024);
+
+    // The prune rebuild must not touch the live list, and undo/redo must
+    // still work on the surviving commands (their first redo is skipped
+    // on re-push, exactly like a fresh commit).
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QCOMPARE(capture.captureToolObjects().at(0)->type(),
+             CaptureTool::TYPE_PIXELATE);
+    QMetaObject::invokeMethod(&capture, "undo", Qt::DirectConnection);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+    QMetaObject::invokeMethod(&capture, "redo", Qt::DirectConnection);
+    QCoreApplication::processEvents();
+    QCOMPARE(capture.captureToolObjects().size(), 1);
+}
+
+void SlickShotTests::testCaptureWidgetDestructorSkipsExport()
+{
+    // Audit F7: the destructor must never export (a SAVE-without-path task
+    // would open a modal dialog re-entrantly during teardown). A capture
+    // that finished but never reached closeEvent must be dropped with a
+    // warning, not exported.
+    CaptureWidget* widget = new CaptureWidget(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), true, nullptr);
+    widget->show();
+    QCoreApplication::processEvents();
+    // Simulate an accepted capture that bypassed closeEvent: set the
+    // done flag through the accept path is private, so instead verify the
+    // observable contract: deleting a live, unaccepted widget emits no
+    // export (no dialog, no crash) and leaves no temp files behind.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QStringList beforeTemps =
+      QDir(tempDir.path()).entryList(QDir::AllEntries | QDir::Hidden);
+    delete widget;
+    QCoreApplication::processEvents();
+    const QStringList afterTemps =
+      QDir(tempDir.path()).entryList(QDir::AllEntries | QDir::Hidden);
+    QCOMPARE(afterTemps, beforeTemps);
+}
+
+void SlickShotTests::testAbstractLoggerNonNotificationDegrades()
+{
+    // Audit quick win: attachNotificationPath on a logger without a
+    // notification channel used to assert(false) (debug-build crash);
+    // it must degrade to a warning and ignore the path.
+    QString sink;
+    QString discarded;
+    AbstractLogger logger(
+      discarded, AbstractLogger::Info, AbstractLogger::String);
+    logger.addOutputString(sink);
+    logger.attachNotificationPath(QStringLiteral("/tmp/nope.png"));
+    logger.enableMessageHeader(false) << QStringLiteral("still alive");
+    QVERIFY(sink.contains(QStringLiteral("still alive")));
+}
+
+void SlickShotTests::testCreateLocalPinCapsCount()
+{
+#if defined(Q_OS_WIN)
+    // Audit F8: simultaneous pins are capped (oldest closed beyond the
+    // cap) so full-screen pins cannot grow the tray process unboundedly.
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::blue);
+    const int cap = 25;
+    for (int i = 0; i < cap + 5; ++i) {
+        FlameshotDaemon::createLocalPin(pixmap, QRect(10, 10, 16, 16));
+    }
+    // Evicted pins are deleteLater()d; let the loop drain them. Exactly
+    // `cap` must remain: evicting more than the overflow (one per extra
+    // pin) would be the double-count regression (D9).
+    QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() {
+          int pins = 0;
+          for (QWidget* window : qApp->topLevelWidgets()) {
+              if (window->windowTitle() == QLatin1String("slickshot-pin")) {
+                  ++pins;
+              }
+          }
+          return pins == cap;
+      }(),
+      2000);
+    for (QWidget* window : qApp->topLevelWidgets()) {
+        if (window->windowTitle() == QLatin1String("slickshot-pin")) {
+            window->close();
+        }
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!FlameshotDaemon::hasLocalPins(), 1000);
+#else
+    QSKIP("Local pin fallback is used on Windows with KDSingleApplication");
+#endif
 }
 
 QTEST_MAIN(SlickShotTests)

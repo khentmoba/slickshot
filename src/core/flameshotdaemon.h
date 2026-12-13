@@ -40,6 +40,12 @@ public:
     static CaptureRequest buildEditPinRequest(const PinWidget& existing);
     static void editPin(PinWidget& pinned);
     static bool copyToClipboard(const QPixmap& capture);
+    // Bytes-aware variant: when a daemon instance is local, the copy tail
+    // (save-after-copy file) reuses the caller's already-encoded PNG bytes
+    // instead of re-encoding. The IPC path ignores the bytes (it must
+    // serialize the pixmap for the receiver).
+    static bool copyToClipboard(const QPixmap& capture,
+                                const QByteArray& pngBytes);
     static void copyToClipboard(const QString& text,
                                 const QString& notification = "");
     static bool isThisInstanceHostingWidgets();
@@ -74,6 +80,13 @@ signals:
 #endif
 
 private:
+    // Bounds simultaneous pins: each retains its original + current
+    // pixmap (two full buffers once rotated), so an uncapped list of
+    // full-screen pins can grow the tray process to GB-scale resident
+    // set. Beyond the cap the oldest pin is closed (WA_DeleteOnClose
+    // destroys it and the destroyed() connection leaves the list).
+    static constexpr int kMaxPins = 25;
+
     FlameshotDaemon();
     ~FlameshotDaemon() override;
     void quitIfIdle();
@@ -85,6 +98,9 @@ private:
     // receiver): this side owns the tail and runs full saveToClipboard().
     bool attachScreenshotToClipboard(const QPixmap& pixmap,
                                      bool remoteReceiver = false);
+    bool attachScreenshotToClipboard(const QPixmap& pixmap,
+                                     const QByteArray& pngBytes,
+                                     bool remoteReceiver);
 
     void attachPin(const QByteArray& data);
     void attachScreenshotToClipboard(const QByteArray& screenshot);
