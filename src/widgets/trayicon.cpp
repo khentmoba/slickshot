@@ -289,16 +289,13 @@ void TrayIcon::initScreenMenu()
         // in validatedScreenIndex() was meaningless. QPointer nulls itself
         // on removal, and null falls back to the cursor screen.
         const QPointer<QScreen> guardedScreen(screen);
-        connect(screenAction,
-                &QAction::triggered,
-                this,
-                [this, guardedScreen]() {
+        connect(
+          screenAction, &QAction::triggered, this, [this, guardedScreen]() {
 #if defined(Q_OS_WIN)
-                    // Wait and hide the menu
-                    QTimer::singleShot(60, this, [this, guardedScreen]() {
-                        startGuiCaptureOnScreen(
-                          static_cast<QScreen*>(guardedScreen));
-                    });
+              // Wait and hide the menu
+              QTimer::singleShot(60, this, [this, guardedScreen]() {
+                  startGuiCaptureOnScreen(static_cast<QScreen*>(guardedScreen));
+              });
 #else
                     // Wait and hide the menu
                     QTimer::singleShot(100, this, [this, guardedScreen]() {
@@ -306,7 +303,7 @@ void TrayIcon::initScreenMenu()
                           static_cast<QScreen*>(guardedScreen));
                     });
 #endif
-                });
+          });
     }
 #endif
 }

@@ -368,11 +368,10 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
     QScreen* targetScreen = nullptr;
     for (QScreen* s : QGuiApplication::screens()) {
         const qreal sDpr = s->devicePixelRatio();
-        const QRect phys = QRect(
-          QPoint(qRound(s->geometry().x() * sDpr),
-                 qRound(s->geometry().y() * sDpr)),
-          QSize(qRound(s->geometry().width() * sDpr),
-                qRound(s->geometry().height() * sDpr)));
+        const QRect phys = QRect(QPoint(qRound(s->geometry().x() * sDpr),
+                                        qRound(s->geometry().y() * sDpr)),
+                                 QSize(qRound(s->geometry().width() * sDpr),
+                                       qRound(s->geometry().height() * sDpr)));
         if (phys.contains(physTopLeft)) {
             targetScreen = s;
             break;
@@ -383,11 +382,11 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
         const QPoint origin = targetScreen->geometry().topLeft();
         const QPoint physOrigin(qRound(origin.x() * targetDpr),
                                 qRound(origin.y() * targetDpr));
-        return QRect(
-          origin + QPoint(qRound((window.x - physOrigin.x()) / targetDpr),
-                          qRound((window.y - physOrigin.y()) / targetDpr)),
-          QSize(qRound(window.width / targetDpr),
-                qRound(window.height / targetDpr)));
+        return QRect(origin +
+                       QPoint(qRound((window.x - physOrigin.x()) / targetDpr),
+                              qRound((window.y - physOrigin.y()) / targetDpr)),
+                     QSize(qRound(window.width / targetDpr),
+                           qRound(window.height / targetDpr)));
     }
     return QRect(qRound(window.x / dpr),
                  qRound(window.y / dpr),

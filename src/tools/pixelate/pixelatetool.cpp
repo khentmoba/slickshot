@@ -322,30 +322,31 @@ void PixelateTool::scheduleCompute(const QPixmap& pixmap,
     // A tiny effect could finish before setFuture() and, with a direct
     // connection, emit REQ_REPAINT_EFFECT synchronously -- re-entering
     // composition with a second painter on the same pixmap.
-    connect(watcher,
-            &QFutureWatcher<QImage>::finished,
-            this,
-            [this, watcher, generation, pendingKey, guard]() {
-                watcher->deleteLater();
-                if (guard == nullptr || !m_pendingCompute ||
-                    m_computeGeneration != generation) {
-                    return;
-                }
-                m_pendingCompute = false;
-                m_pendingWatcher = nullptr;
-                m_pendingSource = QImage();
-                m_pendingFringe = {};
-                m_cachedEffect = watcher->result();
-                EffectKey installed = pendingKey;
-                installed.composeGeneration =
-                  CaptureToolObjects::currentBelowVersion();
-                m_effectKey = installed;
-                m_effectValid = !m_cachedEffect.isNull();
-                if (m_effectValid) {
-                    emit requestAction(REQ_REPAINT_EFFECT);
-                }
-            },
-            Qt::QueuedConnection);
+    connect(
+      watcher,
+      &QFutureWatcher<QImage>::finished,
+      this,
+      [this, watcher, generation, pendingKey, guard]() {
+          watcher->deleteLater();
+          if (guard == nullptr || !m_pendingCompute ||
+              m_computeGeneration != generation) {
+              return;
+          }
+          m_pendingCompute = false;
+          m_pendingWatcher = nullptr;
+          m_pendingSource = QImage();
+          m_pendingFringe = {};
+          m_cachedEffect = watcher->result();
+          EffectKey installed = pendingKey;
+          installed.composeGeneration =
+            CaptureToolObjects::currentBelowVersion();
+          m_effectKey = installed;
+          m_effectValid = !m_cachedEffect.isNull();
+          if (m_effectValid) {
+              emit requestAction(REQ_REPAINT_EFFECT);
+          }
+      },
+      Qt::QueuedConnection);
     watcher->setFuture(future);
 }
 

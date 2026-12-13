@@ -252,35 +252,36 @@ void InvertTool::scheduleCompute(const QPixmap& pixmap,
     // composition with a second painter on the same pixmap.
     auto* watcher = new QFutureWatcher<QImage>(this);
     m_pendingWatcher = watcher;
-    connect(watcher,
-            &QFutureWatcher<QImage>::finished,
-            this,
-            [this, watcher, generation, pendingKey, guard]() {
-                watcher->deleteLater();
-                if (guard == nullptr || !m_pendingCompute ||
-                    m_computeGeneration != generation) {
-                    return; // stale (moved/invalidated/destroyed)
-                }
-                m_pendingCompute = false;
-                m_pendingWatcher = nullptr;
-                m_pendingSample = QImage();
-                m_cachedEffect = watcher->result();
-                // Adopt the CURRENT generation key: the source pixels are
-                // unchanged by this install (only the placeholder paint
-                // happened in between), so the effect keys on the live
-                // generation instead of the schedule-time one -- otherwise
-                // a layer-0/unversioned effect re-misses forever because
-                // the repaint recompose bumps the generation it keys on.
-                EffectKey installed = pendingKey;
-                installed.composeGeneration =
-                  CaptureToolObjects::currentBelowVersion();
-                m_effectKey = installed;
-                m_effectValid = !m_cachedEffect.isNull();
-                if (m_effectValid) {
-                    emit requestAction(REQ_REPAINT_EFFECT);
-                }
-            },
-            Qt::QueuedConnection);
+    connect(
+      watcher,
+      &QFutureWatcher<QImage>::finished,
+      this,
+      [this, watcher, generation, pendingKey, guard]() {
+          watcher->deleteLater();
+          if (guard == nullptr || !m_pendingCompute ||
+              m_computeGeneration != generation) {
+              return; // stale (moved/invalidated/destroyed)
+          }
+          m_pendingCompute = false;
+          m_pendingWatcher = nullptr;
+          m_pendingSample = QImage();
+          m_cachedEffect = watcher->result();
+          // Adopt the CURRENT generation key: the source pixels are
+          // unchanged by this install (only the placeholder paint
+          // happened in between), so the effect keys on the live
+          // generation instead of the schedule-time one -- otherwise
+          // a layer-0/unversioned effect re-misses forever because
+          // the repaint recompose bumps the generation it keys on.
+          EffectKey installed = pendingKey;
+          installed.composeGeneration =
+            CaptureToolObjects::currentBelowVersion();
+          m_effectKey = installed;
+          m_effectValid = !m_cachedEffect.isNull();
+          if (m_effectValid) {
+              emit requestAction(REQ_REPAINT_EFFECT);
+          }
+      },
+      Qt::QueuedConnection);
     watcher->setFuture(future);
 }
 
