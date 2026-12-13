@@ -47,6 +47,25 @@ constexpr double kScRgbWhiteNits = 80.0;
 constexpr qint64 kFrameTimeoutMs = 500;
 constexpr UINT kFramePollMs = 100;
 
+// Warn-once per contention episode (audit 8): HDR mutex contention
+// (the +5 s warm-up holds g_captureMutex) silently degraded the first
+// capture to 8-bit GDI with no trace at normal verbosity. Warn at
+// normal verbosity once per episode; the flag is reset when an HDR
+// capture succeeds through the DXGI path, so a later episode warns
+// again. Kept OUT of logFallback (review D5): every other fallback
+// (rotated output, D3D11 failures, ...) must not consume the warning
+// or print the misleading "contended" message.
+static std::atomic<bool> g_hdrContentionWarned{ false };
+
+void logHdrContention()
+{
+    if (!g_hdrContentionWarned.exchange(true)) {
+        qWarning().nospace()
+          << "Windows HDR capture contended (warm-up in progress); "
+             "falling back to GDI for this capture.";
+    }
+}
+
 void logFallback(const char* reason, HRESULT hr = S_OK)
 {
 #ifdef FLAMESHOT_DEBUG_CAPTURE
@@ -710,6 +729,7 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
         // its remainder. On contention, fall back to GDI for this capture.
         std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
         if (!lock.owns_lock()) {
+            logHdrContention();
             return {};
         }
         if (g_hdrVerdictInvalidationPending.exchange(false)) {
@@ -777,6 +797,7 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     {
         std::unique_lock<std::mutex> lock(g_captureMutex, std::try_to_lock);
         if (!lock.owns_lock()) {
+            logHdrContention();
             return {};
         }
         // Drop unplugged outputs so an old HMONITOR cannot retain GPU
@@ -844,6 +865,9 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     if (image.isNull()) {
         return {};
     }
+    // HDR path succeeded: clear the contention warn-once so a later
+    // contention episode warns again (review D5).
+    g_hdrContentionWarned.store(false);
     QPixmap pixmap = QPixmap::fromImage(image);
     // Same device pixel ratio as QScreen::grabWindow() gives a full screen grab
     pixmap.setDevicePixelRatio(screen->devicePixelRatio());

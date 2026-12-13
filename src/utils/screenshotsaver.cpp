@@ -585,6 +585,10 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     // reliable failure signal. (hasImage() is still unFAILable here: the
     // offscreen platform and lazy providers report false while holding
     // valid image/png data -- hence the format+size check.)
+    // Perf (audit 7): the encoded array is already materialized (we
+    // encoded it), so data(mime) reads the local provider's bytes, not
+    // a fresh encode. Keep the size check here -- it costs nothing --
+    // but the setPixmap path above no longer forces an encode.
     const auto holdsEncodedImage = [](const QMimeData* held,
                                       const QString& mime) {
         return held != nullptr && held->hasFormat(mime) &&
@@ -644,18 +648,23 @@ bool writeCaptureToClipboard(const QPixmap& capture)
         // Without this a locked/hung clipboard owner turned a failed copy
         // into a false captureTaken success. Presence + non-trivial size
         // (see saveToClipboardMime) replaces the old decode round-trip.
+        // Perf (audit 7): on Windows setPixmap is lazy (delayed
+        // rendering -- no encode until a paste target asks). Reading
+        // data(mime) here MATERIALIZES the encode synchronously on the
+        // UI thread, defeating that lazy path on every copy-only
+        // capture. Verify by format presence only (hasFormat + the
+        // format list): a locked/failed clipboard holds no image
+        // format at all, which is the detectable failure; the
+        // false-success risk a bare hasImage() carried (only
+        // application/x-qt-image offered) is still caught because the
+        // serialized image/png|jpeg formats themselves must be present.
         const QMimeData* held = QApplication::clipboard()->mimeData();
-        const auto holdsNonTrivial = [held](const char* mime) {
+        const auto holdsSerializedImage = [held]() {
             return held != nullptr &&
-                   held->hasFormat(QString::fromLatin1(mime)) &&
-                   held->data(QString::fromLatin1(mime)).size() > 64;
+                   (held->hasFormat(QStringLiteral("image/png")) ||
+                    held->hasFormat(QStringLiteral("image/jpeg")));
         };
-        // Require the serialized format to be actually present (retrieving
-        // data() materializes it on real platforms): a bare hasImage() can
-        // be true while only application/x-qt-image is offered, which
-        // other apps cannot paste from.
-        const bool holdsImage =
-          holdsNonTrivial("image/png") || holdsNonTrivial("image/jpeg");
+        const bool holdsImage = holdsSerializedImage();
         if (holdsImage) {
             copied = true;
         } else {

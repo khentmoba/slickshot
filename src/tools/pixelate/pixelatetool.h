@@ -23,6 +23,7 @@ public:
     CaptureTool* copy(QObject* parent = nullptr) override;
     void process(QPainter& painter, const QPixmap& pixmap) override;
     bool flushPending() override;
+    bool hasPendingCompute() const override { return m_pendingCompute; }
     void drawSearchArea(QPainter& painter, const QPixmap& pixmap) override;
     void paintMousePreview(QPainter& painter,
                            const CaptureContext& context) override;

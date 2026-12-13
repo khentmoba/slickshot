@@ -87,6 +87,48 @@ public slots:
     void exportCapture(const QPixmap& p,
                        const QRect& selection,
                        const CaptureRequest& req);
+    // Async-PNG export: when a task needs PNG bytes (PRINT_RAW, PNG-path
+    // SAVE, save-after-copy), the encode runs on the thread pool and the
+    // remaining dispatch (geometry print, file save, clipboard, pin,
+    // upload, captureTaken/captureFailed) lands back on the GUI thread.
+    // Non-PNG exports dispatch immediately via exportCapture(). The
+    // capture pixmap is held by value in the pool task, never a raw
+    // pointer into a widget that may be destroyed.
+    void exportCaptureWithPng(const QPixmap& capture,
+                              const QByteArray& pngBytes,
+                              const QRect& selection,
+                              const CaptureRequest& req);
+    // Same, but @p owner (the capture widget) stays alive -- hidden, not
+    // deleted -- until the pool encode finishes, then is closed from the
+    // completion callback (review D3). A null owner means the caller
+    // keeps the capture in progress itself (screen/full/instant guards).
+    void exportCaptureWithPng(const QPixmap& capture,
+                              const QByteArray& pngBytes,
+                              const QRect& selection,
+                              const CaptureRequest& req,
+                              QWidget* owner);
+    // Synchronous dispatch core of exportCaptureWithPng(): runs on the
+    // GUI thread with any needed PNG bytes already encoded (or encodes
+    // lazily as before when preencodedPng is empty). When the encode is
+    // still pending and @p owner is non-null, the owner is kept alive
+    // (detached from WA_DeleteOnClose destruction) until completion and
+    // closed from the callback; a null owner defers to the callers'
+    // capture-in-progress guard.
+    void exportCapture(const QPixmap& capture,
+                       const QRect& selection,
+                       const CaptureRequest& req,
+                       const QByteArray& preencodedPng);
+    void exportCaptureWithPngImpl(const QPixmap& capture,
+                                  const QByteArray& pngBytes,
+                                  const QRect& selection,
+                                  const CaptureRequest& req,
+                                  QWidget* owner);
+
+public:
+    // Marks @p widget as finishing its async export (hidden, must not be
+    // re-shown or closed by duplicate activations). Called by
+    // CaptureWidget at the start of its deferred close.
+    void markPendingExport(QWidget* widget);
 
 private:
     Flameshot();
@@ -118,6 +160,15 @@ private:
     // claiming m_captureInProgress, so a second delayed request cannot
     // schedule a twin grab. Cleared when the delayed entry point runs.
     bool m_delayedCapturePending = false;
+    // Owner kept alive across a pending export (reviews D3, D10, D11):
+    // set by CaptureWidget when its close defers for the effect poll
+    // (BEFORE hiding), and by the PNG-encode path while the pool encode
+    // runs. Non-null means "a capture is finishing": duplicate gui()
+    // calls must never re-show/close that widget, and the flag is
+    // cleared only after the completion dispatch, and only by the
+    // callback that owns it. (Declared here, NOT under `public slots:`:
+    // a data member inside a slots section breaks moc -- review D13.)
+    QPointer<QWidget> m_pendingExportOwner;
 
     QPointer<CaptureWidget> m_captureWindow;
     QPointer<InfoWindow> m_infoWindow;

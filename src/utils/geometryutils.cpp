@@ -51,23 +51,32 @@ QRect logicalRectForPixmap(const QRect& rect, const QPixmap& pixmap)
     return logicalToPixmap(rect, pixmap.devicePixelRatio());
 }
 
-qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
-                                 const QRect& desktopLogical)
+QSizeF effectiveDesktopPixelRatioXY(const QPixmap& pixmap,
+                                    const QRect& desktopLogical)
 {
     if (pixmap.isNull() || desktopLogical.isEmpty()) {
-        return 1.0;
+        return QSizeF(1.0, 1.0);
     }
     if (pixmap.devicePixelRatio() > 1.0) {
-        return pixmap.devicePixelRatio();
+        const qreal dpr = pixmap.devicePixelRatio();
+        return QSizeF(dpr, dpr);
     }
     // Multi-monitor windowsScreenshot composites tag DPR 1.0 (the
     // single-monitor fast path tags the real screen DPR and is handled
-    // above), so derive the ratio from the pixmap size relative to the
-    // logical desktop.
-    const qreal ratioX = qreal(pixmap.width()) / qreal(desktopLogical.width());
+    // above), so derive each axis' ratio from the pixmap size relative
+    // to the logical desktop. Axes can differ on rotated/mixed desktops.
+    const qreal ratioX =
+      qMax<qreal>(1.0, qreal(pixmap.width()) / qreal(desktopLogical.width()));
     const qreal ratioY =
-      qreal(pixmap.height()) / qreal(desktopLogical.height());
-    return qMax(1.0, qMax(ratioX, ratioY));
+      qMax<qreal>(1.0, qreal(pixmap.height()) / qreal(desktopLogical.height()));
+    return QSizeF(ratioX, ratioY);
+}
+
+qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
+                                 const QRect& desktopLogical)
+{
+    const QSizeF xy = effectiveDesktopPixelRatioXY(pixmap, desktopLogical);
+    return qMax(xy.width(), xy.height());
 }
 
 QList<QRect> logicalToPhysicalDesktopParts(const QRect& logicalRegion,

@@ -23,6 +23,13 @@ QSize logicalSize(const QSize& physical, qreal dpr);
 QRect logicalRectForPixmap(const QRect& rect, const QPixmap& pixmap);
 qreal effectiveDesktopPixelRatio(const QPixmap& pixmap,
                                  const QRect& desktopLogical);
+// Per-axis variant: a DPR-1.0-tagged composite (multi-monitor
+// windowsScreenshot) can carry different X and Y scales on rotated /
+// mixed-axis desktops, which a single qMax() ratio collapses. Callers
+// that size or crop by axis use this; the uniform-ratio helper above
+// stays for the uniform case.
+QSizeF effectiveDesktopPixelRatioXY(const QPixmap& pixmap,
+                                    const QRect& desktopLogical);
 QRect logicalToPhysicalDesktop(const QRect& logicalRegion,
                                const QList<QRect>& logicalScreens,
                                const QList<QRect>& physicalScreens);

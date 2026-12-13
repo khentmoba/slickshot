@@ -239,10 +239,24 @@ bool PinWidget::scrollEvent(QWheelEvent* event)
         const qreal ih = qMax<qreal>(1.0, m_pixmap.height());
         const qreal baseScale = qMax<qreal>(0.001, m_scaleFactor);
         const qreal minScale = qMin(MIN_SIZE / iw, MIN_SIZE / ih) / baseScale;
+        // Review D6: same desktop bound as updatePixmap()'s display clamp,
+        // so the step accumulator cannot park past the ceiling here.
+        QSize desktopSize;
+        for (const QScreen* screen : QGuiApplication::screens()) {
+            desktopSize = desktopSize.expandedTo(screen->size());
+        }
+        const qreal desktopW = desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION)
+                                                     : desktopSize.width();
+        const qreal desktopH = desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION)
+                                                     : desktopSize.height();
         const qreal maxDimW = qMin<qreal>(
-          maximumWidth(), qMin(iw * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION));
+          maximumWidth(),
+          qMin<qreal>(qMin(iw * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION),
+                      desktopW));
         const qreal maxDimH = qMin<qreal>(
-          maximumHeight(), qMin(ih * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION));
+          maximumHeight(),
+          qMin<qreal>(qMin(ih * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION),
+                      desktopH));
         const qreal maxScale = qMin(maxDimW / iw, maxDimH / ih) / baseScale;
         m_currentStepScaleFactor =
           qBound(qMin(minScale, maxScale), nextStep, qMax(minScale, maxScale));
@@ -392,14 +406,31 @@ void PinWidget::updatePixmap()
       m_expanding ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
     const qreal iw = qMax<qreal>(1.0, m_pixmap.width());
     const qreal ih = qMax<qreal>(1.0, m_pixmap.height());
-    const qreal maxW = qMin<qreal>(
-      maximumWidth(), qMin(iw * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION));
-    const qreal maxH = qMin<qreal>(
-      maximumHeight(), qMin(ih * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION));
+    // Zoom dimensions clamp to the virtual desktop (audit 9), mirroring
+    // construction's desktop clamp: maximumWidth() is effectively
+    // unbounded (its default is QWIDGETSIZE_MAX), so wheel zoom could
+    // drive the settled smooth-scale to the 16384 px cap -- a ~600 MB
+    // pixmap on the UI thread. The desktop size is the same bound the
+    // constructor already enforces.
+    QSize desktopSize;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktopSize = desktopSize.expandedTo(screen->size());
+    }
+    const qreal desktopW =
+      desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION) : desktopSize.width();
+    const qreal desktopH =
+      desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION) : desktopSize.height();
+    const qreal maxW =
+      qMin<qreal>(qMin(iw * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION), desktopW);
+    const qreal maxH =
+      qMin<qreal>(qMin(ih * MAX_SCALE_FACTOR, MAX_PIN_DIMENSION), desktopH);
+    // Keep the window's own cap as a hard ceiling too.
+    const qreal cappedW = qMin(maxW, qreal(maximumWidth()));
+    const qreal cappedH = qMin(maxH, qreal(maximumHeight()));
     const qreal nw =
-      qBound(MIN_SIZE, iw * m_currentStepScaleFactor * m_scaleFactor, maxW);
+      qBound(MIN_SIZE, iw * m_currentStepScaleFactor * m_scaleFactor, cappedW);
     const qreal nh =
-      qBound(MIN_SIZE, ih * m_currentStepScaleFactor * m_scaleFactor, maxH);
+      qBound(MIN_SIZE, ih * m_currentStepScaleFactor * m_scaleFactor, cappedH);
 
     const QSize scaledSize = m_pixmap.size().scaled(nw, nh, aspectRatio);
     // Audit: on Windows/Unix discrete wheels report NoScrollPhase, which
@@ -410,7 +441,18 @@ void PinWidget::updatePixmap()
     // step*scaleFactor, so folding afterwards keeps the same product,
     // and a later pinch sees step == 1.0 with the zoom in scaleFactor.
     // (On macOS ScrollEnd folds first; this is then a multiply by 1.0.)
-    m_scaleFactor *= m_currentStepScaleFactor;
+    // Review D6: clamp the folded state to the same desktop bound the
+    // display size just took, so aggressive wheel/pinch zoom stops at
+    // the ceiling instead of parking m_scaleFactor past it (dead
+    // zoom-out for many notches). The bounds here mirror cappedW/H.
+    {
+        const qreal folded =
+          qMax<qreal>(0.001, m_scaleFactor * m_currentStepScaleFactor);
+        const qreal maxFold = qMin(cappedW / iw, cappedH / ih);
+        const qreal minFold = qMin(MIN_SIZE / iw, MIN_SIZE / ih);
+        m_scaleFactor =
+          qBound(qMin(minFold, maxFold), folded, qMax(minFold, maxFold));
+    }
     m_currentStepScaleFactor = 1.0;
     m_expanding = false;
     const QSize logicalSize =
@@ -459,9 +501,24 @@ void PinWidget::pinchTriggered(QPinchGesture* gesture)
             const qreal iw = qMax<qreal>(1.0, m_pixmap.width());
             const qreal ih = qMax<qreal>(1.0, m_pixmap.height());
             const qreal minScale = qMin(MIN_SIZE / iw, MIN_SIZE / ih);
+            // Review D6: desktop bound mirrors updatePixmap() -- pinch
+            // state must not park past the display ceiling either.
+            QSize desktopSize;
+            for (const QScreen* screen : QGuiApplication::screens()) {
+                desktopSize = desktopSize.expandedTo(screen->size());
+            }
+            const qreal desktopW = desktopSize.isEmpty()
+                                     ? qreal(MAX_PIN_DIMENSION)
+                                     : desktopSize.width();
+            const qreal desktopH = desktopSize.isEmpty()
+                                     ? qreal(MAX_PIN_DIMENSION)
+                                     : desktopSize.height();
             const qreal maxScale =
-              qMin(MAX_SCALE_FACTOR,
-                   qMin(MAX_PIN_DIMENSION / iw, MAX_PIN_DIMENSION / ih));
+              qMin<qreal>(MAX_SCALE_FACTOR,
+                          qMin<qreal>(MAX_PIN_DIMENSION / iw,
+                                      qMin<qreal>(MAX_PIN_DIMENSION / ih,
+                                                  qMin<qreal>(desktopW / iw,
+                                                              desktopH / ih))));
             m_scaleFactor = qBound(qMin(minScale, maxScale),
                                    m_scaleFactor * step,
                                    qMax(minScale, maxScale));
