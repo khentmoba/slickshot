@@ -32,8 +32,13 @@ SelectionWidget::SelectionWidget(QColor c, QWidget* parent)
     setAttribute(Qt::WA_TransparentForMouseEvents);
     // Keep the transparent overlay stationary. Moving a large child widget
     // otherwise invalidates its entire old and new footprint in the parent.
-    QWidget::setGeometry(parent->rect());
-    parent->installEventFilter(this);
+    // Audit: the header defaults parent to nullptr; guard the deref so a
+    // parentless construction cannot crash in the constructor body. The
+    // sole caller always passes the capture widget.
+    if (parent != nullptr) {
+        QWidget::setGeometry(parent->rect());
+        parent->installEventFilter(this);
+    }
 
     m_animation = new QPropertyAnimation(this, "selectionGeometry", this);
     m_animation->setEasingCurve(QEasingCurve::InOutQuad);

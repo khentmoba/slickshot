@@ -609,6 +609,18 @@ void FlameshotDaemon::getLatestAvailableVersion()
     }
     m_updateCheckInFlight = true;
     QNetworkReply* reply = m_networkCheckUpdates->get(requestCheckUpdates);
+    // Audit: bound the buffered response during download, not only after
+    // it finishes. Qt buffers the whole body in memory before finished;
+    // a fast oversized response (compromised/misbehaving endpoint,
+    // captive-portal junk) otherwise grows daemon memory well past the
+    // cap enforced in handleReplyCheckUpdates. Abort once the cap is
+    // exceeded; the finished handler then reports a failed check.
+    constexpr qint64 kUpdateCheckMaxBytes = 1024 * 1024;
+    connect(reply, &QNetworkReply::readyRead, reply, [reply]() {
+        if (reply->bytesAvailable() > kUpdateCheckMaxBytes) {
+            reply->abort();
+        }
+    });
     // Audit R7: reuse the shared AppUpdate trust policy instead of an
     // inline copy that was looser (no trailing-slash boundary).
     connect(reply, &QNetworkReply::redirected, reply, [reply](const QUrl& url) {

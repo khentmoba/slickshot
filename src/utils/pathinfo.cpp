@@ -19,8 +19,13 @@ const QString PathInfo::blackIconPath()
 
 QStringList PathInfo::translationsPaths()
 {
-    QString binaryPath =
-      QFileInfo(qApp->applicationDirPath()).absoluteFilePath();
+    // Audit: guard the pre-init case (qApp is null before the application
+    // object exists), matching ConfigHandler/CommandLineParser. Callers
+    // all run after init today; this keeps the helper safe for tests and
+    // early startup code.
+    const QString binaryPath =
+      qApp != nullptr ? QFileInfo(qApp->applicationDirPath()).absoluteFilePath()
+                      : QStringLiteral(".");
     QString trPath = QDir::toNativeSeparators(binaryPath + "/translations");
 #if defined(Q_OS_UNIX)
     return QStringList()

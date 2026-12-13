@@ -21,6 +21,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStringDecoder>
+#include <QTemporaryFile>
 #include <QVBoxLayout>
 
 GeneralConf::GeneralConf(QWidget* parent)
@@ -296,19 +297,30 @@ void GeneralConf::importConfiguration()
         return;
     }
 
-    QSettings candidate(fileName, QSettings::IniFormat);
+    // Audit: validate the exact bytes that will be committed, not the
+    // path. Re-opening fileName for validation while writing the earlier
+    // `raw` snapshot let a concurrent edit slip unvalidated content into
+    // the live config (TOCTOU). Validate a temp copy of the snapshot.
+    QTemporaryFile candidateFile;
+    candidateFile.setAutoRemove(true);
+    if (!candidateFile.open() || candidateFile.write(raw) != raw.size() ||
+        !candidateFile.flush()) {
+        QMessageBox::about(this, tr("Error"), tr("Unable to read file."));
+        return;
+    }
+    const QString candidatePath = candidateFile.fileName();
+    QSettings candidate(candidatePath, QSettings::IniFormat);
     if (candidate.status() != QSettings::NoError) {
         QMessageBox::about(
           this, tr("Error"), tr("Selected file is not a valid configuration."));
         return;
     }
-
     // Audit R3: parseability alone is not enough -- a syntactically valid
     // file with semantically bad values (bad colors, out-of-range ints,
     // unknown keys) would become the live config and brick the next
     // capture behind the modal resolver. Validate the candidate with the
     // same checks the live config runs before committing it.
-    if (!ConfigHandler::isValidConfigFile(fileName)) {
+    if (!ConfigHandler::isValidConfigFile(candidatePath)) {
         QMessageBox::about(
           this,
           tr("Error"),
@@ -343,8 +355,35 @@ void GeneralConf::exportFileConfiguration()
         QMessageBox::about(this, tr("Error"), tr("Unable to read file."));
         return;
     }
-    const QByteArray raw = sourceFile.readAll();
+    // Audit: bound the export read like import does (1 MiB). A huge or
+    // corrupt hand-placed config must not be slurped fully into memory.
+    constexpr qint64 kMaxConfigBytes = 1024 * 1024;
+    QByteArray raw;
+    bool tooLarge = false;
+    while (!sourceFile.atEnd()) {
+        const qint64 remaining = kMaxConfigBytes + 1 - raw.size();
+        if (remaining <= 0) {
+            tooLarge = true;
+            break;
+        }
+        const QByteArray chunk =
+          sourceFile.read(qMin(remaining, qint64(65536)));
+        if (chunk.isEmpty()) {
+            break;
+        }
+        raw.append(chunk);
+    }
+    const bool readFailed = sourceFile.error() != QFile::NoError;
     sourceFile.close();
+    if (tooLarge || raw.size() > kMaxConfigBytes) {
+        QMessageBox::about(
+          this, tr("Error"), tr("Configuration file is too large."));
+        return;
+    }
+    if (readFailed) {
+        QMessageBox::about(this, tr("Error"), tr("Unable to read file."));
+        return;
+    }
 
     QSaveFile targetFile(fileName);
     if (!targetFile.open(QFile::WriteOnly) ||

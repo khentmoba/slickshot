@@ -8,6 +8,7 @@
 #include <QIcon>
 #include <QMap>
 #include <QStringList>
+#include <atomic>
 
 class QDir;
 class QString;
@@ -48,6 +49,12 @@ public:
 public slots:
     void runScan();
 
+    // Audit: cooperative cancellation. The parser sets this when it is
+    // destroyed mid-scan; runScan() checks it between directory walks
+    // and per .lnk so an abandoned scan unwinds promptly instead of
+    // leaking its worker/thread pair for the whole Start Menu walk.
+    void requestCancel() { m_cancelled.store(true, std::memory_order_relaxed); }
+
 signals:
     // Delivered queued to the GUI thread (the receiver lives there).
     void scanFinished(const QVector<slickshot::openwith::ScannedApp>& apps);
@@ -57,6 +64,7 @@ private:
     // (runScan), not in the constructor on the GUI thread.
     void loadGraphicAssociates();
     QStringList m_GraphicAppsList;
+    std::atomic<bool> m_cancelled{ false };
 };
 
 class WinLnkFileParser : public QObject
@@ -83,6 +91,9 @@ signals:
 private slots:
     void handleScanFinished(
       const QVector<slickshot::openwith::ScannedApp>& apps);
+    // Progressive icon fill-in (audit): extracts a batch of shell icons
+    // per event-loop turn so the first scan cannot freeze the GUI thread.
+    void fillNextIconBatch();
 
 private:
     void getImageFileExtAssociates(const QStringList& sListImgExt);
@@ -97,4 +108,16 @@ private:
     mutable bool m_graphicAppsLoaded = false;
     QThread* m_scanThread = nullptr;
     WinLnkScanWorker* m_scanWorker = nullptr;
+    // Audit: index of the next m_appList entry whose shell icon still
+    // needs extracting. handleScanFinished fills entries with placeholder
+    // icons immediately and queues fillNextIconBatch() turns to finish
+    // the rest without a multi-second GUI-thread stall.
+    int m_iconFillIndex = 0;
+    // Audit: the scan result whose scanFinished emission is deferred
+    // until the progressive icon fill completes. Callers copy
+    // getAppsByCategory() into their app map (and cache it) on
+    // scanFinished, so emitting early would snapshot blank-icon entries
+    // past the first batch with no later refresh. Emitted (and cleared)
+    // by the final fillNextIconBatch() turn; empty scans emit at once.
+    QVector<slickshot::openwith::ScannedApp> m_pendingScanResult;
 };
