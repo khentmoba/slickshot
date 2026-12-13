@@ -649,7 +649,21 @@ void Flameshot::full(const CaptureRequest& req)
     }
 
     bool ok = true;
-    QPixmap p(ScreenGrabber().grabFullDesktop(ok));
+    QPixmap p;
+    // Audit: a launcher "Full Screen" request carries the Monitor picker
+    // choice in the request, but full() grabbed the whole desktop and
+    // ignored it. Honor an in-range selection by grabbing that screen
+    // only; fall back to the full-desktop grab when the request names no
+    // monitor or the index is out of range (monitor unplugged since).
+    const int selectedMonitor = req.selectedMonitor();
+    if (req.hasSelectedMonitor() && selectedMonitor >= 0 &&
+        selectedMonitor < QGuiApplication::screens().size()) {
+        ScreenGrabber grabber;
+        QScreen* screen = QGuiApplication::screens().at(selectedMonitor);
+        p = grabber.grabScreen(screen, ok);
+    } else {
+        p = ScreenGrabber().grabFullDesktop(ok);
+    }
     if (ok) {
         QRect selection; // `flameshot full` does not support region selection
         exportCapture(p, selection, req);
@@ -1150,12 +1164,17 @@ void Flameshot::exportCapture(const QPixmap& capture,
             // cleanup never ran on the button path and leaked the dialog.
             delete dialog;
             if (rejected) {
+                // Audit: a one-shot CLI only exits on captureTaken/
+                // captureFailed (requestCaptureAndWait in main.cpp), so a
+                // bare return here parked the process in exec() forever.
+                emit captureFailed();
                 return;
             }
         }
 
         ImgUploaderBase* widget = ImgUploaderManager().uploader(capture);
         if (widget == nullptr) {
+            emit captureFailed();
             return;
         }
         widget->show();

@@ -68,13 +68,11 @@ DesktopAppData DesktopFileParser::parseDesktopFile(const QString& fileName,
                   line.mid(line.indexOf(QLatin1String("=")) + 1).trimmed();
             }
         } else if (line.startsWith(QLatin1String("Exec"))) {
-            if (line.contains(QLatin1String("%"))) {
-                res.exec =
-                  line.mid(line.indexOf(QLatin1String("=")) + 1).trimmed();
-            } else {
-                ok = false;
-                break;
-            }
+            // Audit: field codes are optional per the desktop-entry spec,
+            // so a plain `Exec=gimp` is valid and must not drop the entry.
+            // AppLauncherWidget appends the temp file when no %f/%u code
+            // was expanded (see launch()).
+            res.exec = line.mid(line.indexOf(QLatin1String("=")) + 1).trimmed();
         } else if (line.startsWith(QLatin1String("Type"))) {
             if (line.contains(QLatin1String("Application"))) {
                 isApplication = true;

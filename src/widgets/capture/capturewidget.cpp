@@ -465,6 +465,16 @@ void CaptureWidget::initButtons()
     // This will allow keyboard shortcuts for those buttons to work
     for (CaptureTool::Type t : allButtonTypes) {
         auto* b = new CaptureToolButton(t, this, &m_config);
+        if (!b->tool()) {
+            // Review D2: a null-tool button (factory has no case for this
+            // platform/type) must be fully inert -- skipping here keeps it
+            // out of the shortcut bindings, click handlers, visible-button
+            // list and m_tools, so setState()/initHelpMessage() can never
+            // dereference it. The button still exists (hidden) so layout
+            // bookkeeping that iterates children stays valid.
+            b->hide();
+            continue;
+        }
         b->setColor(m_uiColor);
         b->hide();
         // must be enabled for SelectionWidget's eventFilter to work correctly
@@ -765,6 +775,9 @@ void CaptureWidget::initHelpMessage()
             continue;
         }
         auto* tool = m_tools[toolType];
+        if (tool == nullptr) {
+            continue; // Review D2: null-tool entries must not dereference
+        }
         QString shortcut =
           m_config.shortcut(QVariant::fromValue(toolType).toString());
         shortcut.replace("Return", "Enter");
@@ -2064,7 +2077,9 @@ void CaptureWidget::initSelection()
 
 void CaptureWidget::setState(CaptureToolButton* b)
 {
-    if (captureFailed() || !b) {
+    // Review D2: defense in depth -- a null-tool button is skipped in
+    // initButtons(), but never activate one if it somehow reaches here.
+    if (captureFailed() || !b || !b->tool()) {
         return;
     }
 

@@ -27,6 +27,7 @@ class AppLauncherWidget : public QWidget
     Q_OBJECT
 public:
     explicit AppLauncherWidget(const QPixmap& p, QWidget* parent = nullptr);
+    ~AppLauncherWidget() override;
     static void scheduleTempFileRemoval(const QString& path, int delayMs);
 
 private slots:

@@ -8,11 +8,10 @@
   "configurePresets": [
     {
       "name": "windows",
-      "displayName": "Windows (Qt 6.9.3 MSVC)",
+      "displayName": "Windows (Qt MSVC via CMAKE_PREFIX_PATH)",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_PREFIX_PATH": "C:/Qt/6.9.3/msvc2022_64"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     },
     {

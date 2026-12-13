@@ -222,6 +222,16 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
     m_lineEdit->setFocus();
 }
 
+AppLauncherWidget::~AppLauncherWidget()
+{
+    // Audit: closing the dialog without launching left the setAutoRemove
+    // (false) temp PNG behind until the 120 s stale sweep. After a
+    // successful launch m_tempFile is null (releaseTempFile), so this
+    // only cleans the un-launched case; the delayed removal scheduled
+    // on success still owns its own path.
+    removeTempFile();
+}
+
 void AppLauncherWidget::scheduleTempFileRemoval(const QString& path,
                                                 int delayMs)
 {

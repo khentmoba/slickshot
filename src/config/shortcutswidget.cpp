@@ -49,10 +49,23 @@ ShortcutsWidget::ShortcutsWidget(QWidget* parent)
 #endif
 
     initInfoTable();
+    // Audit (perf): fileChanged fires for every settings write, but only
+    // shortcut-key edits change this table. The old wiring rebuilt every
+    // tool on each write (debounced tool-size flushes during a capture
+    // with Settings open triggered repeated rebuilds). Compare the cheap
+    // rendered rows -- read via ConfigHandler::shortcut(), no tool
+    // construction -- and skip the rebuild when nothing changed.
+    m_renderedShortcutRows = renderedShortcutRows();
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::fileChanged,
             this,
-            &ShortcutsWidget::populateInfoTable);
+            [this]() {
+                const QStringList current = renderedShortcutRows();
+                if (current != m_renderedShortcutRows) {
+                    m_renderedShortcutRows = current;
+                    populateInfoTable();
+                }
+            });
 }
 
 void ShortcutsWidget::initInfoTable()
@@ -88,8 +101,67 @@ void ShortcutsWidget::initInfoTable()
     m_table->resizeRowsToContents();
 }
 
+QStringList ShortcutsWidget::renderedShortcutRows()
+{
+    // Cheap discriminating values only: every value loadShortcuts() renders
+    // from, read straight from config with no tool construction (tool
+    // descriptions are static per build). Review D1: the key must cover
+    // copyOnDoubleClick (the "Left Double-click" row), every appended
+    // non-button/global action, and the Windows replaceSnippingTool rows
+    // -- an incomplete key left the table stale when those changed
+    // elsewhere (e.g. GeneralConf) while this widget lived. Non-const
+    // because ConfigHandler getters are non-const.
+    QStringList rows;
+    auto* config = &m_config;
+    const auto buttonTypes = CaptureToolButton::getIterableButtonTypes();
+    for (const CaptureTool::Type& t : buttonTypes) {
+        const QString shortcutName = QVariant::fromValue(t).toString();
+        rows << shortcutName << config->shortcut(shortcutName);
+    }
+    rows << QStringLiteral("copyOnDoubleClick:")
+         << (config->copyOnDoubleClick() ? QStringLiteral("1")
+                                         : QStringLiteral("0"));
+    static const QStringList extraActions = {
+        QStringLiteral("TYPE_TOGGLE_PANEL"),
+        QStringLiteral("TYPE_GRAB_COLOR"),
+        QStringLiteral("TYPE_RESIZE_LEFT"),
+        QStringLiteral("TYPE_RESIZE_RIGHT"),
+        QStringLiteral("TYPE_RESIZE_UP"),
+        QStringLiteral("TYPE_RESIZE_DOWN"),
+        QStringLiteral("TYPE_SYM_RESIZE_LEFT"),
+        QStringLiteral("TYPE_SYM_RESIZE_RIGHT"),
+        QStringLiteral("TYPE_SYM_RESIZE_UP"),
+        QStringLiteral("TYPE_SYM_RESIZE_DOWN"),
+        QStringLiteral("TYPE_SELECT_ALL"),
+        QStringLiteral("TYPE_MOVE_LEFT"),
+        QStringLiteral("TYPE_MOVE_RIGHT"),
+        QStringLiteral("TYPE_MOVE_UP"),
+        QStringLiteral("TYPE_MOVE_DOWN"),
+        QStringLiteral("TYPE_COMMIT_CURRENT_TOOL"),
+        QStringLiteral("TYPE_DELETE_CURRENT_TOOL"),
+        QStringLiteral("TYPE_CANCEL"),
+        QStringLiteral("TYPE_CLOSE_ACTIVE_PIN_WINDOW"),
+        QStringLiteral("TAKE_SCREENSHOT"),
+        QStringLiteral("TAKE_SCREENSHOT_INSTANT"),
+        QStringLiteral("TAKE_SCREENSHOT_NO_OVERLAY"),
+        QStringLiteral("SCREENSHOT_HISTORY"),
+    };
+    for (const QString& name : extraActions) {
+        rows << name << config->shortcut(name);
+    }
+#if defined(Q_OS_WIN)
+    rows << QStringLiteral("replaceSnippingTool:")
+         << (config->replaceSnippingTool() ? QStringLiteral("1")
+                                           : QStringLiteral("0"));
+#endif
+    return rows;
+}
+
 void ShortcutsWidget::populateInfoTable()
 {
+    // Review D1: keep the rebuild gate in sync with what was just rendered,
+    // so the next unrelated fileChanged does not rebuild redundantly once.
+    m_renderedShortcutRows = renderedShortcutRows();
     loadShortcuts();
     m_table->setRowCount(m_shortcuts.size());
 
