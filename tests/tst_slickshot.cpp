@@ -2923,25 +2923,26 @@ void SlickShotTests::testDaemonClipboardFallsBackWithoutResidentDaemon()
     // the image on this clipboard; on the daemon path this process sees
     // nothing and only the success return is observable.
     //
-    // The offscreen platform plugin cannot round-trip clipboard images
-    // (QClipboard::image() stays null even after a direct setImage in CI),
-    // so gate the image assertion on a direct-write capability probe:
-    // only assert when THIS platform demonstrably reads images back.
+    // Assert via mime-data decode, NOT QClipboard::image(): the fallback
+    // path (saveToClipboardMime) publishes serialized image/png bytes
+    // without setImageData, and the offscreen platform's image() accessor
+    // cannot reconstruct an image from that alone (it returns null even
+    // though the bytes are held and decode fine -- the same reason
+    // writeCaptureToClipboard verifies by decoding, not hasImage()).
     const bool pixmapCopied = FlameshotDaemon::copyToClipboard(probe);
     QVERIFY(pixmapCopied);
     QCoreApplication::processEvents();
     if (directWriteLanded) {
-        QGuiApplication::clipboard()->setImage(probe.toImage());
-        QCoreApplication::processEvents();
-        if (!QGuiApplication::clipboard()->image().isNull()) {
-            // Platform round-trips images: the fallback copy above must
-            // have landed one too -- re-run and assert.
-            QGuiApplication::clipboard()->clear();
-            QCoreApplication::processEvents();
-            QVERIFY(FlameshotDaemon::copyToClipboard(probe));
-            QCoreApplication::processEvents();
-            QVERIFY(!QGuiApplication::clipboard()->image().isNull());
-        }
+        const QMimeData* held = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(held != nullptr);
+        const bool holdsPng =
+          held->hasFormat(QStringLiteral("image/png")) &&
+          !QImage::fromData(held->data(QStringLiteral("image/png"))).isNull();
+        const bool holdsJpeg =
+          held->hasFormat(QStringLiteral("image/jpeg")) &&
+          !QImage::fromData(held->data(QStringLiteral("image/jpeg"))).isNull();
+        QVERIFY(holdsPng || holdsJpeg ||
+                !QGuiApplication::clipboard()->image().isNull());
     }
 
     FlameshotDaemon::createPin(probe, QRect(0, 0, 4, 4));
