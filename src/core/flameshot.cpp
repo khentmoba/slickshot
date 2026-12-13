@@ -979,7 +979,11 @@ Flameshot::ConfigResolution Flameshot::resolveAnyConfigErrors()
                          [resolved]() { *resolved = true; });
         resolver->exec();
         delete resolver;
-        qApp->processEvents();
+        // Flush only non-user events: a plain processEvents() here also
+        // delivered queued mouse/key input before gui() claimed the
+        // capture, one refactor away from a re-entrancy bug. The
+        // ExcludeUserInputEvents flush still drains a late fileChanged.
+        qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
     }
     return *resolved ? ConfigResolution::Resolved : ConfigResolution::Rejected;
 }

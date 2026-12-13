@@ -7,6 +7,9 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
+
+class QComboBox;
 
 class ArrowTool : public AbstractTwoPointTool
 {
@@ -60,4 +63,8 @@ private:
     mutable int m_cachedHeadThickness = -1;
     mutable ArrowStyle m_cachedHeadStyle = ArrowStyle::Default;
     mutable bool m_cachedHeadReversed = false;
+    // Reused across toggles instead of rebuilding the widget subtree per
+    // activation (the combo index is re-seeded from m_arrowStyle).
+    QPointer<QWidget> m_confW;
+    QPointer<QComboBox> m_styleSelector;
 };

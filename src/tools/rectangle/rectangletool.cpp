@@ -47,9 +47,10 @@ void RectangleTool::process(QPainter& painter, const QPixmap& pixmap)
     QBrush orig_brush = painter.brush();
     painter.setPen(
       QPen(color(), size(), Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin));
-    painter.setBrush(QBrush(color()));
-    // Audit: the size()==0 branch was dead (setToolSize bounds to >= 1);
-    // draw the rounded path for every reachable size.
+    // Hollow outline only: stroke the rounded path without filling it.
+    // Audit regression (83bb7ec2): deleting the size()==0 drawRect branch
+    // left the fillPath unconditional, painting a solid color block.
+    painter.setBrush(Qt::NoBrush);
     {
         QPainterPath path;
         int offset =
@@ -62,7 +63,7 @@ void RectangleTool::process(QPainter& painter, const QPixmap& pixmap)
             std::abs(points().first.y() - points().second.y()) + offset * 2),
           size(),
           size());
-        painter.fillPath(path, color());
+        painter.drawPath(path);
     }
     painter.setPen(orig_pen);
     painter.setBrush(orig_brush);

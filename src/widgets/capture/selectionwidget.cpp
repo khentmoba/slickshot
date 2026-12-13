@@ -92,7 +92,7 @@ SelectionWidget::SideType SelectionWidget::getMouseSide(
         return RIGHT_SIDE;
     } else if (m_BArea.contains(localPos)) {
         return BOTTOM_SIDE;
-    } else if (rect().contains(localPos)) {
+    } else if (selectionRect().contains(localPos)) {
         return CENTER;
     } else {
         return NO_SIDE;
@@ -186,7 +186,7 @@ QRect SelectionWidget::fullGeometry() const
     return m_selectionGeometry + QMargins(MARGIN, MARGIN, MARGIN, MARGIN);
 }
 
-QRect SelectionWidget::rect() const
+QRect SelectionWidget::selectionRect() const
 {
     return m_selectionGeometry;
 }
@@ -495,10 +495,10 @@ void SelectionWidget::paintEvent(QPaintEvent*)
     // High-contrast dual stroke: outer dark boundary ensures clear definition
     // on bright screen content, inner accent stroke pops on dark content
     p.setPen(QPen(QColor(0, 0, 0, 180), 1));
-    p.drawRect(rect() + QMargins(0, 0, -1, -1));
+    p.drawRect(selectionRect() + QMargins(0, 0, -1, -1));
 
     p.setPen(QPen(m_color, 1));
-    p.drawRect(rect().adjusted(1, 1, -2, -2));
+    p.drawRect(selectionRect().adjusted(1, 1, -2, -2));
 
     p.setRenderHint(QPainter::Antialiasing, !m_squareHandles);
     for (auto rectangle : handlerAreas()) {
@@ -661,7 +661,7 @@ void SelectionWidget::symResizeDown()
 
 void SelectionWidget::updateAreas()
 {
-    QRect r = rect();
+    QRect r = selectionRect();
     m_TLArea.moveTo(r.topLeft() + m_areaOffset);
     m_TRArea.moveTo(r.topRight() + m_areaOffset);
     m_BLArea.moveTo(r.bottomLeft() + m_areaOffset);

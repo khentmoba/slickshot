@@ -369,6 +369,14 @@ void AppUpdateInstaller::fail(const QString& message)
 QNetworkReply* AppUpdateInstaller::get(const QUrl& url,
                                        const QString& expectedFileName)
 {
+    // Abort+delete any in-flight reply before overwriting the pointer:
+    // a retry path calling get() twice would otherwise leak the first
+    // reply and leave the cancel handler aborting only the latest.
+    if (m_reply != nullptr) {
+        m_reply->abort();
+        m_reply->deleteLater();
+        m_reply = nullptr;
+    }
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::UserVerifiedRedirectPolicy);

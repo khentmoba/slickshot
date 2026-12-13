@@ -589,10 +589,25 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     // encoded it), so data(mime) reads the local provider's bytes, not
     // a fresh encode. Keep the size check here -- it costs nothing --
     // but the setPixmap path above no longer forces an encode.
+    // Prefer the image variant where offered: it proves a real image
+    // transferred without forcing data(mime) to materialize (which on
+    // real platforms eagerly serializes / PNG-encodes the whole capture
+    // on every copy, M6). Raw-bytes-only providers offer no variant, so
+    // the byte-size proof stands there -- we encoded `array` ourselves
+    // just above, so an empty/small read-back is the reliable failure
+    // signal. (hasFormat() alone is NOT proof: a lazy provider can list
+    // a format whose rendering then fails and returns no bytes.)
     const auto holdsEncodedImage = [](const QMimeData* held,
                                       const QString& mime) {
-        return held != nullptr && held->hasFormat(mime) &&
-               held->data(mime).size() > static_cast<int>(mime.size()) + 64;
+        if (held == nullptr || !held->hasFormat(mime)) {
+            return false;
+        }
+        const QVariant image = held->imageData();
+        if (!image.isNull()) {
+            const QImage img = qvariant_cast<QImage>(image);
+            return !img.isNull() && img.width() > 0 && img.height() > 0;
+        }
+        return held->data(mime).size() > static_cast<int>(mime.size()) + 64;
     };
 #if defined(USE_WAYLAND_CLIPBOARD)
     if (QGuiApplication::platformName() == "wayland") {
@@ -659,12 +674,25 @@ bool writeCaptureToClipboard(const QPixmap& capture)
         // application/x-qt-image offered) is still caught because the
         // serialized image/png|jpeg formats themselves must be present.
         const QMimeData* held = QApplication::clipboard()->mimeData();
-        const auto holdsSerializedImage = [held]() {
-            return held != nullptr &&
-                   (held->hasFormat(QStringLiteral("image/png")) ||
-                    held->hasFormat(QStringLiteral("image/jpeg")));
+        // Prefer the image variant: data(mime) here would force Qt to
+        // PNG-encode the just-set pixmap (the expensive path). The
+        // raw-bytes fallback keeps the byte-size proof for providers
+        // that offer no image variant; hasFormat() alone is not proof
+        // (a lazy provider can list a format whose rendering fails).
+        const auto holdsSerializedImage = [held](const char* mime) {
+            if (held == nullptr ||
+                !held->hasFormat(QString::fromLatin1(mime))) {
+                return false;
+            }
+            const QVariant image = held->imageData();
+            if (!image.isNull()) {
+                const QImage img = qvariant_cast<QImage>(image);
+                return !img.isNull() && img.width() > 0 && img.height() > 0;
+            }
+            return held->data(QString::fromLatin1(mime)).size() > 64;
         };
-        const bool holdsImage = holdsSerializedImage();
+        const bool holdsImage = holdsSerializedImage("image/png") ||
+                                holdsSerializedImage("image/jpeg");
         if (holdsImage) {
             copied = true;
         } else {

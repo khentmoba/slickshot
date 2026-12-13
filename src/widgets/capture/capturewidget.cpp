@@ -811,7 +811,7 @@ void CaptureWidget::showxywh()
         area |= QRect(x0, y0, xybox.width(), xybox.height());
     }
     update(area.intersected(rect()));
-    int timeout = m_showSelectionGeometryHideTime;
+    const int timeout = qBound(0, m_showSelectionGeometryHideTime, 600000);
     if (timeout != 0) {
         m_xywhTimer.start(timeout);
     }

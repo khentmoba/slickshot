@@ -73,10 +73,19 @@ CaptureLauncher::CaptureLauncher(QDialog* parent)
     // must not trip the watchdog -- re-arm while a capture is running and
     // only give up (recover the button) when no capture is in flight.
     m_captureWatchdog->setSingleShot(true);
+    // Cap the re-arms: a capture wedged with isCaptureInProgress() stuck
+    // true otherwise leaves the launcher button disabled with a running
+    // timer forever. Grace is delay + 30.6 s, then up to 6×10 s re-arms
+    // while progress lasts, then forced recovery.
     connect(m_captureWatchdog, &QTimer::timeout, this, [this]() {
-        if (Flameshot::instance()->isCaptureInProgress()) {
+        if (Flameshot::instance()->isCaptureInProgress() &&
+            ++m_watchdogRearms <= 6) {
             m_captureWatchdog->start(10000);
             return;
+        }
+        if (Flameshot::instance()->isCaptureInProgress()) {
+            qWarning() << "CaptureLauncher: capture still in progress after"
+                       << "watchdog grace; recovering launcher UI";
         }
         disconnectCaptureSlots();
         m_countdownTimer->stop();
@@ -212,6 +221,8 @@ void CaptureLauncher::startCapture()
     const int delaySeconds = qBound(0, ui->delayTime->value(), 600);
     // Arm before dispatch: user delay + hide-UI delay + generous grace
     // for the overlay. Stopped by onCaptureTaken/onCaptureFailed.
+    // Reset the re-arm count so each capture gets its full grace (D1).
+    m_watchdogRearms = 0;
     m_captureWatchdog->start(delaySeconds * 1000 + 600 + 30000);
 
     if (delaySeconds > 0) {

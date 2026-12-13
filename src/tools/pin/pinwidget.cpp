@@ -38,19 +38,9 @@ PinWidget::PinWidget(const QPixmap& pixmap,
   : QWidget(parent)
   , m_originalPixmap(pixmap)
   , m_pixmap(pixmap)
-  // Audit: DPR-1.0 multi-monitor composites must size by the effective
-  // desktop ratio, not the tag -- otherwise the pin opens at physical size.
-  , m_displaySize(GeometryUtils::logicalSize(
-      pixmap.size(),
-      [pixmap]() {
-          QRect desktop;
-          for (const QScreen* screen : QGuiApplication::screens()) {
-              desktop |= screen->geometry();
-          }
-          return !desktop.isEmpty()
-                   ? GeometryUtils::effectiveDesktopPixelRatio(pixmap, desktop)
-                   : pixmap.devicePixelRatio();
-      }()))
+  // m_displaySize is computed once in the ctor body and shared with the
+  // geometry clamp below (the initializer-list copy was a second full
+  // screen iteration on the pin path).
   , m_layout(new QVBoxLayout(this))
   , m_label(new QLabel())
   , m_shadowEffect(new QGraphicsDropShadowEffect(this))
@@ -119,6 +109,7 @@ PinWidget::PinWidget(const QPixmap& pixmap,
         : pixmap.devicePixelRatio();
     const QSize logical =
       GeometryUtils::logicalSize(pixmap.size(), effectiveDpr);
+    m_displaySize = logical;
     if (!pinGeometry.isValid() || pinGeometry.width() <= 0 ||
         pinGeometry.height() <= 0) {
         QScreen* screen = QGuiAppCurrentScreen().currentScreen();

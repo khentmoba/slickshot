@@ -36,6 +36,7 @@ private:
     class TabScrollArea;
 
     void applyTheme();
+    void syncErrorGate();
     QTabWidget* m_tabWidget;
     QList<TabScrollArea*> m_scrollAreas;
 

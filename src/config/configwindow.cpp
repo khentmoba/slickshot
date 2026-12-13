@@ -99,7 +99,10 @@ ConfigWindow::ConfigWindow(QWidget* parent)
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::fileChanged,
             this,
-            &ConfigWindow::updateChildren);
+            [this]() {
+                syncErrorGate();
+                emit updateChildren();
+            });
 
     // general
     m_generalConfig = new GeneralConf();
@@ -298,6 +301,23 @@ void ConfigWindow::keyPressEvent(QKeyEvent* e)
     }
 }
 
+void ConfigWindow::syncErrorGate()
+{
+    // Re-assert the error gate from live state on every config change:
+    // error/errorResolved only fire on transitions, so a window opened
+    // before the first validation pass (or reopened while broken) would
+    // otherwise leave tabs editable against fallback values.
+    const bool hasError = ConfigHandler().hasError();
+    for (QWidget* widget : { static_cast<QWidget*>(m_generalConfig),
+                             static_cast<QWidget*>(m_visuals),
+                             static_cast<QWidget*>(m_filenameEditor),
+                             static_cast<QWidget*>(m_shortcuts) }) {
+        if (widget != nullptr) {
+            widget->setEnabled(!hasError);
+        }
+    }
+}
+
 void ConfigWindow::initErrorIndicator(QWidget* tab, QWidget* widget)
 {
     auto* label = new QLabel(tab);
@@ -328,20 +348,41 @@ void ConfigWindow::initErrorIndicator(QWidget* tab, QWidget* widget)
         widget->layout()->addWidget(btnResolve);
     }
 
-    // Sigslots
-    connect(
-      ConfigHandler::getInstance(), &ConfigHandler::error, widget, [=, this]() {
-          widget->setEnabled(false);
-          label->show();
-          btnResolve->show();
-      });
+    // Sigslots. Receiver is this ConfigWindow (guarded by
+    // QPointer) rather than the tab widget, and updateChildren()
+    // re-asserts the gate on every fileChanged, so the enabled state
+    // holds regardless of signal-emission timing (opened-before-first-
+    // validation, queued deliveries, reopen).
+    const QPointer<QWidget> guardedWidget(widget);
+    const QPointer<QLabel> guardedLabel(label);
+    const QPointer<QPushButton> guardedButton(btnResolve);
+    connect(ConfigHandler::getInstance(),
+            &ConfigHandler::error,
+            this,
+            [guardedWidget, guardedLabel, guardedButton]() {
+                if (guardedWidget != nullptr) {
+                    guardedWidget->setEnabled(false);
+                }
+                if (guardedLabel != nullptr) {
+                    guardedLabel->show();
+                }
+                if (guardedButton != nullptr) {
+                    guardedButton->show();
+                }
+            });
     connect(ConfigHandler::getInstance(),
             &ConfigHandler::errorResolved,
-            widget,
-            [=]() {
-                widget->setEnabled(true);
-                label->hide();
-                btnResolve->hide();
+            this,
+            [guardedWidget, guardedLabel, guardedButton]() {
+                if (guardedWidget != nullptr) {
+                    guardedWidget->setEnabled(true);
+                }
+                if (guardedLabel != nullptr) {
+                    guardedLabel->hide();
+                }
+                if (guardedButton != nullptr) {
+                    guardedButton->hide();
+                }
             });
     connect(btnResolve, &QPushButton::clicked, this, [this]() {
         ConfigResolver().exec();

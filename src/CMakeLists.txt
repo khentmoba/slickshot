@@ -412,9 +412,9 @@ else()
     set(LAUNCHER_EXECUTABLE "flameshot")
 endif()
 
-# Install binary
+# Install binary. No EXPORT set: nothing consumes a FlameshotConfig.cmake,
+# and a dangling export name is silently dropped by CMake (dead config).
 install(TARGETS flameshot
-        EXPORT flameshot-targets
         BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if (WIN32)

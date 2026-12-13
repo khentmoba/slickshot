@@ -21,8 +21,6 @@ public:
                   QObject* parent = nullptr);
     explicit ButtonHandler(QObject* parent = nullptr);
 
-    void hideSectionUnderMouse(const QPoint& p);
-
     bool isVisible() const;
     bool buttonsAreInside() const;
     size_t size() const;
@@ -38,15 +36,6 @@ public slots:
     void show();
 
 private:
-    QVector<QPoint> horizontalPoints(const QPoint& center,
-                                     const int elements,
-                                     const bool leftToRight) const;
-    QVector<QPoint> verticalPoints(const QPoint& center,
-                                   const int elements,
-                                   const bool upToDown) const;
-
-    int calculateShift(int elements, bool reverse) const;
-
     QRect intersectWithAreas(const QRect& rect);
 
     QVector<CaptureToolButton*> m_vectorButtons;
@@ -66,17 +55,9 @@ private:
     bool m_blockedLeft{ false };
     bool m_blockedBotton{ false };
     bool m_blockedTop{ false };
-    bool m_oneHorizontalBlocked{ false };
-    bool m_horizontalyBlocked{ false };
-    bool m_allSidesBlocked{ false };
 
     // aux methods
     void init();
     void resetRegionTrack();
     void updateBlockedSides();
-    void expandSelection();
-    void positionButtonsInside(int index);
-    void ensureSelectionMinimumSize();
-    void moveButtonsToPoints(const QVector<QPoint>& points, int& index);
-    void adjustHorizontalCenter(QPoint& center);
 };

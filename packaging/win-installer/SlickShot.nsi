@@ -64,6 +64,21 @@ Section "Install"
 
   SetOutPath "$INSTDIR"
   File /r "${STAGING}\*.*"
+
+  ; Clear the legacy Flameshot autostart entry left by a predecessor
+  ; install, so an upgrade does not keep launching the old binary.
+  ; Ownership-checked (review D7): only delete when the entry points at
+  ; this install's flameshot.exe, mirroring ConfigHandler's legacy-run
+  ; match -- a genuine separate Flameshot install keeps its entry.
+  ReadRegStr $2 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Flameshot"
+  StrCmp $2 '"$INSTDIR\${APP_EXE}"' legacy_run_ours
+  StrCmp $2 '$INSTDIR\${APP_EXE}' legacy_run_ours
+  StrCmp $2 '$INSTDIR\${APP_EXE} ' legacy_run_ours
+  Goto legacy_run_done
+  legacy_run_ours:
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Flameshot"
+  legacy_run_done:
+
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"

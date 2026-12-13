@@ -1075,7 +1075,7 @@ void GeneralConf::initShowSelectionGeometry()
     int timeout =
       ConfigHandler().value("showSelectionGeometryHideTime").toInt();
     m_xywhTimeout = new QSpinBox();
-    m_xywhTimeout->setRange(0, INT_MAX);
+    m_xywhTimeout->setRange(0, 600000);
     m_xywhTimeout->setToolTip(
       tr("Milliseconds before geometry display hides; 0 means do not hide"));
     m_xywhTimeout->setValue(timeout);

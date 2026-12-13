@@ -166,13 +166,22 @@ void TextTool::closeEditor()
 
 QWidget* TextTool::configurationWidget()
 {
-    // Delete any previous config widget first: callers may ask for a fresh
-    // one before the old one was adopted, and overwriting m_confW leaked
-    // the old widget plus its live signal connections into this tool.
+    // Reuse the existing config widget when one is alive: UtilityPanel
+    // deleteLater()s the adopted widget on switch/clear, and rebuilding
+    // the whole subtree per tool toggle churned allocations on the
+    // interaction path. Values are re-seeded from the tool below, so the
+    // reused widget always reflects current state. (A widget already
+    // scheduled for deletion is guarded by QPointer going null; the
+    // panel clears its own pointer synchronously.)
     if (!m_confW.isNull()) {
-        m_confW->hide();
-        delete m_confW;
-        m_confW = nullptr;
+        m_confW->setFontFamily(m_font.family());
+        m_confW->setItalic(m_font.italic());
+        m_confW->setUnderline(m_font.underline());
+        m_confW->setStrikeOut(m_font.strikeOut());
+        m_confW->setWeight(m_font.weight());
+        m_confW->setShadow(m_shadow);
+        m_confW->setTextAlignment(m_alignment);
+        return m_confW;
     }
     m_confW = new TextConfig();
     connect(

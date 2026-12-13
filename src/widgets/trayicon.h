@@ -1,6 +1,8 @@
+#pragma once
+
 #include <QSystemTrayIcon>
 
-#pragma once
+class QRect;
 
 class QAction;
 
@@ -35,6 +37,9 @@ private:
 
     QMenu* m_menu{ nullptr };
     QMenu* m_screenMenu{ nullptr };
+    // Last screen list the submenu was built from; lets aboutToShow skip
+    // the rebuild when nothing changed (hotplug churn protection).
+    QStringList m_lastScreenMenuKeys;
     QAction* m_captureAction;
     QAction* m_launcherAction;
     QAction* m_infoAction;

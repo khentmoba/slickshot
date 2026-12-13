@@ -30,6 +30,9 @@ private:
     // capture never reports taken/failed (duplicate suppression in
     // Flameshot::requestCapture() silent-returns).
     QTimer* m_captureWatchdog{ nullptr };
+    // Re-arm count for the current capture; reset in startCapture().
+    // (A ctor-local captured by reference would dangle: review loop D1.)
+    int m_watchdogRearms{ 0 };
     int m_remainingSeconds;
     void connectCaptureSlots() const;
     void disconnectCaptureSlots() const;

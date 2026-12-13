@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QMenu>
 #include <QPointer>
+#include <QRect>
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
@@ -266,8 +267,27 @@ void TrayIcon::initScreenMenu()
         connect(m_menu, &QMenu::aboutToShow, this, &TrayIcon::initScreenMenu);
     }
 
-    m_screenMenu->clear();
     const QList<QScreen*> screens = QGuiApplication::screens();
+    // Skip the rebuild when the screen list is unchanged: aboutToShow
+    // fires on every menu open, and a hotplug storm would otherwise
+    // churn QAction destruction on the GUI thread during menu display.
+    // The screenAdded/screenRemoved connects remain the real trigger.
+    QStringList keys;
+    keys.reserve(screens.size());
+    for (const QScreen* screen : screens) {
+        const QRect geom = screen->geometry();
+        keys << screen->name() + QStringLiteral("@") +
+                  QString::number(geom.x()) + QStringLiteral(",") +
+                  QString::number(geom.y()) + QStringLiteral(",") +
+                  QString::number(geom.width()) + QStringLiteral("x") +
+                  QString::number(geom.height());
+    }
+    if (keys == m_lastScreenMenuKeys) {
+        return;
+    }
+    m_lastScreenMenuKeys = keys;
+
+    m_screenMenu->clear();
     m_screenMenu->menuAction()->setVisible(screens.size() > 1);
     if (screens.size() <= 1) {
         return;

@@ -177,63 +177,6 @@ void ButtonHandler::updatePosition(const QRect& selection)
     }
 }
 
-int ButtonHandler::calculateShift(int elements, bool reverse) const
-{
-    int shift = 0;
-    if (elements % 2 == 0) {
-        shift = m_buttonExtendedSize * (elements / 2) - (m_separator / 2);
-    } else {
-        shift =
-          m_buttonExtendedSize * ((elements - 1) / 2) + m_buttonBaseSize / 2;
-    }
-    if (!reverse) {
-        shift -= m_buttonBaseSize;
-    }
-
-    return shift;
-}
-// horizontalPoints is an auxiliary method for the button position computation.
-// starts from a known center and keeps adding elements horizontally
-// and returns the computed positions.
-QVector<QPoint> ButtonHandler::horizontalPoints(const QPoint& center,
-                                                const int elements,
-                                                const bool leftToRight) const
-{
-    QVector<QPoint> res;
-    // Distance from the center to start adding buttons
-    int shift = calculateShift(elements, leftToRight);
-
-    int x = leftToRight ? center.x() - shift : center.x() + shift;
-    QPoint i(x, center.y());
-    while (elements > res.length()) {
-        res.append(i);
-        leftToRight ? i.setX(i.x() + m_buttonExtendedSize)
-                    : i.setX(i.x() - m_buttonExtendedSize);
-    }
-    return res;
-}
-
-// verticalPoints is an auxiliary method for the button position computation.
-// starts from a known center and keeps adding elements vertically
-// and returns the computed positions.
-QVector<QPoint> ButtonHandler::verticalPoints(const QPoint& center,
-                                              const int elements,
-                                              const bool upToDown) const
-{
-    QVector<QPoint> res;
-    // Distance from the center to start adding buttons
-    int shift = calculateShift(elements, upToDown);
-
-    int y = upToDown ? center.y() - shift : center.y() + shift;
-    QPoint i(center.x(), y);
-    while (elements > res.length()) {
-        res.append(i);
-        upToDown ? i.setY(i.y() + m_buttonExtendedSize)
-                 : i.setY(i.y() - m_buttonExtendedSize);
-    }
-    return res;
-}
-
 QRect ButtonHandler::intersectWithAreas(const QRect& rect)
 {
     QRect res;
@@ -284,89 +227,19 @@ void ButtonHandler::updateBlockedSides()
     pointB.setY(pointA.y());
     m_blockedTop =
       !(screenRegion.contains(pointA) && screenRegion.contains(pointB));
-    // Auxiliary
-    m_oneHorizontalBlocked =
-      (!m_blockedRight && m_blockedLeft) || (m_blockedRight && !m_blockedLeft);
-    m_horizontalyBlocked = (m_blockedRight && m_blockedLeft);
-    m_allSidesBlocked =
-      (m_blockedBotton && m_horizontalyBlocked && m_blockedTop);
-}
-
-void ButtonHandler::expandSelection()
-{
-    int& s = m_buttonExtendedSize;
-    m_selection = m_selection + QMargins(s, s, s, s);
-    m_selection = intersectWithAreas(m_selection);
-}
-
-void ButtonHandler::positionButtonsInside(int index)
-{
-    // Position the buttons in the botton-center of the main but inside of the
-    // selection.
-    QRect mainArea = m_selection;
-    mainArea = intersectWithAreas(mainArea);
-    const int buttonsPerRow = (mainArea.width()) / (m_buttonExtendedSize);
-    if (buttonsPerRow == 0) {
-        return;
-    }
-    QPoint center =
-      QPoint(mainArea.center().x(), mainArea.bottom() - m_buttonExtendedSize);
-
-    while (m_vectorButtons.size() > index) {
-        int addCounter = buttonsPerRow;
-        addCounter = qBound(0, addCounter, m_vectorButtons.size() - index);
-        QVector<QPoint> positions = horizontalPoints(center, addCounter, true);
-        moveButtonsToPoints(positions, index);
-        center.setY(center.y() - m_buttonExtendedSize);
-    }
-
-    m_buttonsAreInside = true;
-}
-
-void ButtonHandler::ensureSelectionMinimumSize()
-{
-    // Detect if a side is smaller than a button in order to prevent collision
-    // and redimension the base area to the base size of a single button per
-    // side
-    if (m_selection.width() < m_buttonBaseSize) {
-        if (!m_blockedLeft) {
-            m_selection.setX(m_selection.x() -
-                             (m_buttonBaseSize - m_selection.width()) / 2);
-        }
-        m_selection.setWidth(m_buttonBaseSize);
-    }
-    if (m_selection.height() < m_buttonBaseSize) {
-        if (!m_blockedTop) {
-            m_selection.setY(m_selection.y() -
-                             (m_buttonBaseSize - m_selection.height()) / 2);
-        }
-        m_selection.setHeight(m_buttonBaseSize);
-    }
-}
-
-void ButtonHandler::moveButtonsToPoints(const QVector<QPoint>& points,
-                                        int& index)
-{
-    for (const QPoint& p : points) {
-        auto* button = m_vectorButtons[index];
-        button->move(p);
-        ++index;
-    }
-}
-
-void ButtonHandler::adjustHorizontalCenter(QPoint& center)
-{
-    if (m_blockedLeft) {
-        center.setX(center.x() + m_buttonExtendedSize / 2);
-    } else if (m_blockedRight) {
-        center.setX(center.x() - m_buttonExtendedSize / 2);
-    }
 }
 
 // setButtons redefines the buttons of the button handler
 void ButtonHandler::setButtons(const QVector<CaptureToolButton*>& v)
 {
     if (v.isEmpty()) {
+        // Clear stale state instead of retaining the previous buttons and
+        // backdrop when the button list becomes empty.
+        m_vectorButtons.clear();
+        m_buttonsAreInside = false;
+        if (m_toolbarBackdrop) {
+            m_toolbarBackdrop->hide();
+        }
         return;
     }
 

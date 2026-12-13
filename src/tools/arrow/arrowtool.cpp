@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QWidget>
 #include <cmath>
 
@@ -283,6 +284,16 @@ void ArrowTool::onSizeChanged(int size)
 
 QWidget* ArrowTool::configurationWidget()
 {
+    // Reuse the existing widget when alive (UtilityPanel deleteLater()s
+    // the adopted widget on switch/clear; rebuilding per toggle churned
+    // the interaction path). Re-seed the selector from m_arrowStyle.
+    if (!m_confW.isNull()) {
+        if (!m_styleSelector.isNull()) {
+            const QSignalBlocker blocker(m_styleSelector);
+            m_styleSelector->setCurrentIndex(static_cast<int>(m_arrowStyle));
+        }
+        return m_confW;
+    }
     auto* widget = new QWidget();
     auto* layout = new QHBoxLayout(widget);
     auto* label = new QLabel(tr("Arrow style:"), widget);
@@ -300,6 +311,8 @@ QWidget* ArrowTool::configurationWidget()
     layout->addWidget(label);
     layout->addWidget(styleSelector);
 
+    m_confW = widget;
+    m_styleSelector = styleSelector;
     return widget;
 }
 
