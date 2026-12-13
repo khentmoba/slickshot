@@ -550,9 +550,15 @@ void CaptureWidget::handleButtonRightClick(CaptureToolButton* b)
         return;
     }
 
+    // Guard: setState() below may destroy this widget via a tool's
+    // pressed() -> REQ_CLOSE_GUI; the QPointer reads null afterwards.
+    const QPointer<CaptureWidget> self(this);
     // if button already selected, do not deselect it on right click
     if (!m_activeButton || m_activeButton != b) {
         setState(b);
+        if (self.isNull()) {
+            return;
+        }
     }
     if (!m_panel->isVisible()) {
         m_panel->show();
@@ -1632,7 +1638,14 @@ void CaptureWidget::mouseReleaseEvent(QMouseEvent* e)
         m_panel->activeLayerIndex() == -1 &&
         (e->pos() - m_mousePressedPos).manhattanLength() <=
           MOUSE_DISTANCE_TO_START_MOVING) {
+        // Guard: selectWindowAt() emits geometrySettled, whose handler may
+        // close this widget (ACCEPT_ON_SELECT); the QPointer reads null
+        // afterwards and the tail must not touch freed children.
+        const QPointer<CaptureWidget> self(this);
         selectWindowAt(e->pos());
+        if (self.isNull()) {
+            return;
+        }
     }
 
     if (e->button() == Qt::LeftButton && m_colorPicker->isVisible()) {
@@ -1685,7 +1698,13 @@ void CaptureWidget::selectWindowAt(const QPoint& pos)
     m_selection->setGeometry(local);
     m_selection->show();
     m_context.selection = extendedRect(local);
+    // Guard: geometrySettled may close this widget (ACCEPT_ON_SELECT --
+    // instant capture); the tail below must not run on freed memory.
+    const QPointer<CaptureWidget> self(this);
     emit m_selection->geometrySettled();
+    if (self.isNull()) {
+        return;
+    }
     updateSelectionState();
     updateCursor();
 }
@@ -2057,12 +2076,19 @@ void CaptureWidget::initSelection()
         OverlayMessage::pop();
     });
     connect(m_selection, &SelectionWidget::geometrySettled, this, [this]() {
+        // Guard: the ACCEPT_ON_SELECT branch below closes (and, via
+        // WA_DeleteOnClose, destroys) this widget; the QPointer reads null
+        // afterwards so the tail returns before touching freed children.
+        const QPointer<CaptureWidget> self(this);
         if (m_selection->isVisibleTo(this)) {
             auto& req = m_context.request;
             if (req.tasks() & CaptureRequest::ACCEPT_ON_SELECT) {
                 req.removeTask(CaptureRequest::ACCEPT_ON_SELECT);
                 m_captureDone = true;
                 close();
+                if (self.isNull()) {
+                    return;
+                }
             }
             m_buttonHandler->updatePosition(m_selection->geometry());
             m_buttonHandler->show();
@@ -2119,11 +2145,18 @@ void CaptureWidget::setState(CaptureToolButton* b)
             releaseActiveTool();
         }
     }
+    // Snapshot everything the post-pressed() tail needs: pressed() can
+    // synchronously close this widget (the Copy/Save/Pin/Accept/Exit
+    // tools emit REQ_CLOSE_GUI), which deletes it -- and with it every
+    // child, including b and its prototype tool. Reading b->tool() or
+    // writing m_activeTool after that point is a use-after-free.
+    CaptureTool* const buttonTool = b->tool();
+    const bool wasActive = m_activeButton == b;
     if (m_activeButton != b) {
         auto backup = m_activeTool;
         // The tool is active during the pressed().
         // This must be done in order to handle tool requests correctly.
-        m_activeTool = b->tool();
+        m_activeTool = buttonTool;
         // Exporting action tools (the ones that emit REQ_CAPTURE_DONE_OK)
         // must be a no-op before any selection exists â€” reachable by
         // keyboard shortcuts, they would otherwise export the whole screen
@@ -2131,7 +2164,7 @@ void CaptureWidget::setState(CaptureToolButton* b)
         // nothing, so it stays available (Ctrl+W must work with no
         // selection); drawing tools merely activate. This is the single gate.
         bool exportsSelection = false;
-        switch (b->tool()->type()) {
+        switch (buttonTool->type()) {
             case CaptureTool::TYPE_ACCEPT:
             case CaptureTool::TYPE_COPY:
             case CaptureTool::TYPE_SAVE:
@@ -2154,20 +2187,27 @@ void CaptureWidget::setState(CaptureToolButton* b)
             if (exportsSelection) {
                 flushPendingEffects();
             }
+            const QPointer<CaptureWidget> self(this);
             m_activeTool->pressed(m_context);
+            // Audit: pressed() may have closed this widget (WA_DeleteOnClose
+            // destroys it synchronously). Stop here -- every member below
+            // (m_activeTool, b, its tool) is freed memory.
+            if (self.isNull()) {
+                return;
+            }
         }
         m_activeTool = backup;
     }
 
-    if (b->tool()->isSelectable()) {
-        if (m_activeButton != b) {
+    if (buttonTool->isSelectable()) {
+        if (!wasActive) {
             if (m_activeButton) {
                 m_activeButton->setChecked(false);
             }
             m_activeButton = b;
             m_activeButton->setChecked(true);
             m_panel->setActiveLayer(-1);
-            m_panel->setToolWidget(b->tool()->configurationWidget());
+            m_panel->setToolWidget(buttonTool->configurationWidget());
         } else if (m_activeButton) {
             m_panel->clearToolWidget();
             m_activeButton->setChecked(false);
@@ -2183,7 +2223,7 @@ void CaptureWidget::setState(CaptureToolButton* b)
         emit colorChanged(m_context.color);
         updateCursor();
         updateSelectionState();
-        updateTool(b->tool());
+        updateTool(buttonTool);
     }
 }
 
@@ -2280,8 +2320,10 @@ void CaptureWidget::handleToolSignal(CaptureTool::Request r)
             // repaint -- do not commit the tool or close the capture.
             // Non-bumping: the install adopted the live generation, and a
             // fresh bump here would make its own key miss again (D1 loop).
+            // drawToolsData() already invalidates every tool's padded
+            // rect, so the old blanket update() just re-blitted the whole
+            // desktop per completion for no visual gain.
             drawToolsData(true, QRect(), false);
-            update();
             break;
         default:
             break;
@@ -2493,7 +2535,13 @@ void CaptureWidget::selectAll()
     }
     m_selection->show();
     m_selection->setGeometry(rect());
+    // Guard: geometrySettled may close this widget (ACCEPT_ON_SELECT);
+    // m_buttonHandler below would then be freed.
+    const QPointer<CaptureWidget> self(this);
     emit m_selection->geometrySettled();
+    if (self.isNull()) {
+        return;
+    }
     m_buttonHandler->show();
     updateSelectionState();
 }
@@ -3707,6 +3755,9 @@ void CaptureWidget::cancel()
     }
     if (m_selection) {
         m_selection->hide();
+        // No lifetime guard needed here (unlike the other emit sites): the
+        // just-hidden selection bars the handler's ACCEPT_ON_SELECT close
+        // branch (isVisibleTo check), and nothing follows the emit.
         emit m_selection->geometrySettled();
     }
 }

@@ -229,6 +229,9 @@ const QImage& ColorGrabWidget::cachedImage(const QPoint& physicalCenter) const
 {
     // The screenshot is live (annotations are recomposited into it). If its
     // cache key changed since we sampled, the cached window is stale.
+    // After teardown invalidation the cache is empty (setPixmapPtr clears
+    // it), so this returns a null image and getColorAtPoint() samples
+    // nothing instead of a stale pre-teardown color.
     if (m_pixmapPtr == nullptr) {
         return m_cachedImage;
     }

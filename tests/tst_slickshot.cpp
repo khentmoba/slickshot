@@ -258,6 +258,8 @@ private slots:
     void testCircleCountClampAndCopyOutline();
     void testLauncherBackslashDigitPath();
     void testCaptureWidgetFailedGrabNoCrash();
+    void testCaptureWidgetActionToolCloseDoesNotCrash();
+    void testColorGrabberTeardownServesNoStaleColor();
     void testCreatePinRejectsNullCapture();
     void testHitTestDoesNotRepaintNearMissAtFarRadius();
     void testEffectCacheIgnoresAboveLayerEdits();
@@ -5782,6 +5784,67 @@ void SlickShotTests::testCaptureWidgetFailedGrabNoCrash()
     // (cancel is a private slot; invoke it by name.)
     QMetaObject::invokeMethod(widget, "cancel");
     delete widget;
+}
+
+void SlickShotTests::testCaptureWidgetActionToolCloseDoesNotCrash()
+{
+    // Regression (audit finding 1): an action tool's pressed() (Copy here)
+    // emits REQ_CLOSE_GUI, and close() destroys the CaptureWidget via
+    // WA_DeleteOnClose. setState() must stop before touching the freed
+    // widget/button/tool instead of writing m_activeTool and dereferencing
+    // b->tool() on freed objects.
+    CaptureRequest req(CaptureRequest::GRAPHICAL_MODE);
+    req.addTask(CaptureRequest::ACCEPT_ON_SELECT);
+    auto* widget = new CaptureWidget(req, false, nullptr);
+    QVERIFY(widget->isCaptureValid());
+    widget->resize(400, 300);
+    widget->show();
+    QCoreApplication::processEvents();
+
+    // ctrl+A runs selectAll(), which emits geometrySettled -- the
+    // ACCEPT_ON_SELECT handler closes the widget. selectAll() must not
+    // keep touching m_buttonHandler after the close (finding 1 too).
+    QPointer<CaptureWidget> guard(widget);
+    QTest::keyClick(widget, Qt::Key_A, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    QVERIFY(guard.isNull());
+
+    // Fresh widget: select a region, then activate Copy via its shortcut.
+    // Copy's pressed() closes the widget inside setState(); returning
+    // cleanly (widget gone) is the proof.
+    auto* widget2 = new CaptureWidget(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), false, nullptr);
+    QVERIFY(widget2->isCaptureValid());
+    widget2->resize(400, 300);
+    widget2->show();
+    QCoreApplication::processEvents();
+    QTest::keyClick(widget2, Qt::Key_A, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    QVERIFY(widget2->isVisible());
+    QPointer<CaptureWidget> guard2(widget2);
+    QTest::keyClick(widget2, Qt::Key_C, Qt::ControlModifier);
+    QCoreApplication::processEvents();
+    QVERIFY(guard2.isNull());
+}
+
+void SlickShotTests::testColorGrabberTeardownServesNoStaleColor()
+{
+    // Regression (audit finding 5): setPixmapPtr(nullptr) at teardown must
+    // clear the cached window, so a late app-wide filter event cannot hand
+    // back a pre-teardown color from the dead screenshot.
+    QScreen* screen = QGuiAppCurrentScreen().currentScreen();
+    QVERIFY(screen != nullptr);
+    QPixmap pixmap(8, 8);
+    pixmap.fill(QColor(255, 0, 0));
+    ColorGrabWidget grabber(&pixmap);
+    const QPoint center = screen->geometry().topLeft() + QPoint(4, 4);
+    // Warm the cache with the live pixmap, then tear down: the stale
+    // window must be gone, not served.
+    const QColor before = grabber.getColorAtPoint(center);
+    QVERIFY(before.isValid());
+    grabber.setPixmapPtr(nullptr);
+    const QColor after = grabber.getColorAtPoint(center);
+    QVERIFY(!after.isValid());
 }
 
 void SlickShotTests::testCreatePinRejectsNullCapture()

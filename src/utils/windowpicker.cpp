@@ -358,6 +358,36 @@ QRect WindowPicker::windowRectAt(const QPoint& globalPos)
     if (!window.valid) {
         return {};
     }
+    // Resolve the picked window's OWN screen (mirrors the Windows branch
+    // above): a window on a monitor with a different scale would otherwise
+    // be rescaled by the cursor screen's DPR and land at the wrong logical
+    // rect. X11 geometry is in root-window (physical) coordinates, so find
+    // the screen whose physical rect contains the window's top-left, then
+    // convert relative to that screen's physical origin.
+    const QPoint physTopLeft(window.x, window.y);
+    QScreen* targetScreen = nullptr;
+    for (QScreen* s : QGuiApplication::screens()) {
+        const qreal sDpr = s->devicePixelRatio();
+        const QRect phys = QRect(QPoint(qRound(s->geometry().x() * sDpr),
+                                        qRound(s->geometry().y() * sDpr)),
+                                 QSize(qRound(s->geometry().width() * sDpr),
+                                       qRound(s->geometry().height() * sDpr)));
+        if (phys.contains(physTopLeft)) {
+            targetScreen = s;
+            break;
+        }
+    }
+    if (targetScreen != nullptr) {
+        const qreal targetDpr = targetScreen->devicePixelRatio();
+        const QPoint origin = targetScreen->geometry().topLeft();
+        const QPoint physOrigin(qRound(origin.x() * targetDpr),
+                                qRound(origin.y() * targetDpr));
+        return QRect(origin +
+                       QPoint(qRound((window.x - physOrigin.x()) / targetDpr),
+                              qRound((window.y - physOrigin.y()) / targetDpr)),
+                     QSize(qRound(window.width / targetDpr),
+                           qRound(window.height / targetDpr)));
+    }
     return QRect(qRound(window.x / dpr),
                  qRound(window.y / dpr),
                  qRound(window.width / dpr),

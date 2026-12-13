@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QGuiApplication>
 #include <QMenu>
+#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
@@ -282,20 +283,27 @@ void TrayIcon::initScreenMenu()
                                       .arg(geom.height());
 
         QAction* screenAction = m_screenMenu->addAction(screenDescription);
-        // Capture the screen POINTER, not the index: a reorder/removal in
-        // the deferral window must not drift to a different monitor (D8).
-        connect(screenAction, &QAction::triggered, this, [this, screen]() {
+        // Guard the screen pointer (like CaptureLauncher): the raw pointer
+        // was carried across the 60-100 ms deferral below, so unplugging
+        // that monitor in the window left a dangling value whose comparison
+        // in validatedScreenIndex() was meaningless. QPointer nulls itself
+        // on removal, and null falls back to the cursor screen.
+        const QPointer<QScreen> guardedScreen(screen);
+        connect(
+          screenAction, &QAction::triggered, this, [this, guardedScreen]() {
 #if defined(Q_OS_WIN)
-            // Wait and hide the menu
-            QTimer::singleShot(
-              60, this, [this, screen]() { startGuiCaptureOnScreen(screen); });
+              // Wait and hide the menu
+              QTimer::singleShot(60, this, [this, guardedScreen]() {
+                  startGuiCaptureOnScreen(static_cast<QScreen*>(guardedScreen));
+              });
 #else
-            // Wait and hide the menu
-            QTimer::singleShot(100, this, [this, screen]() {
-                startGuiCaptureOnScreen(screen);
-            });
+                    // Wait and hide the menu
+                    QTimer::singleShot(100, this, [this, guardedScreen]() {
+                        startGuiCaptureOnScreen(
+                          static_cast<QScreen*>(guardedScreen));
+                    });
 #endif
-        });
+          });
     }
 #endif
 }
