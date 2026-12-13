@@ -11,7 +11,10 @@ CaptureRequest::CaptureRequest(CaptureRequest::CaptureMode mode,
                                QVariant data,
                                CaptureRequest::ExportTask tasks)
   : m_mode(mode)
-  , m_delay(delay)
+  // Audit: saturate the delay at 10 minutes so an out-of-range value from
+  // any caller cannot park the process (the CLI checker rejects these
+  // earlier; this is the backstop for programmatic callers).
+  , m_delay(delay > 600000u ? 600000u : delay)
   , m_tasks(tasks)
   , m_data(std::move(data))
   , m_selectedMonitor(-1)

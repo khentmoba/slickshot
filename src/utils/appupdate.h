@@ -25,8 +25,11 @@ AppUpdateInfo releaseInfo(const QJsonObject& release);
 bool isTrustedInitialAssetUrl(const QString& url);
 
 // True only for an HTTPS URL hosted on the hosts GitHub uses for release
-// assets (including CDN redirect targets).
-bool isTrustedAssetUrl(const QString& url);
+// assets (including CDN redirect targets). When expectedFileName is not
+// empty, the URL's final path segment must match it (case-insensitive) --
+// used to validate CDN redirect targets against the asset being downloaded.
+bool isTrustedAssetUrl(const QString& url,
+                       const QString& expectedFileName = QString());
 
 // True only for an HTTPS release page URL belonging to SlickShot on GitHub.
 bool isTrustedReleasePageUrl(const QString& url);

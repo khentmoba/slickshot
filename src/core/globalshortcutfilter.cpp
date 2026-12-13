@@ -39,6 +39,8 @@ bool GlobalShortcutFilter::s_winShiftSConsumed = false;
 bool GlobalShortcutFilter::s_prntScrConsumed = false;
 bool GlobalShortcutFilter::s_replaceSnippingTool = false;
 bool GlobalShortcutFilter::s_intlBackslashCapture = false;
+bool GlobalShortcutFilter::s_hotkeyRegistered[3] = { false, false, false };
+bool GlobalShortcutFilter::s_hotkeyWarned[3] = { false, false, false };
 
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
@@ -269,10 +271,44 @@ LRESULT CALLBACK GlobalShortcutFilter::lowLevelKeyboardProc(int nCode,
     return CallNextHookEx(s_keyboardHook, nCode, wParam, lParam);
 }
 
-void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
+// Audit: register one fallback hotkey, warning at most once per failure
+// episode (reset on success) so a permanently-conflicting app does not
+// spam the log every watchdog tick. A member function (not a free helper)
+// because the registration state is private.
+bool GlobalShortcutFilter::registerOneHotkey(int id,
+                                             UINT modifiers,
+                                             UINT vk,
+                                             const char* label)
+{
+    const bool ok = RegisterHotKey(NULL, id, modifiers | MOD_NOREPEAT, vk) ||
+                    RegisterHotKey(NULL, id, modifiers, vk);
+    if (!ok && !s_hotkeyWarned[id - 1]) {
+        s_hotkeyWarned[id - 1] = true;
+        qWarning() << "Flameshot:" << label
+                   << "hotkey could not be registered (error " << GetLastError()
+                   << ")";
+    }
+    if (ok) {
+        s_hotkeyWarned[id - 1] = false;
+    }
+    s_hotkeyRegistered[id - 1] = ok;
+    return ok;
+}
+
+bool GlobalShortcutFilter::hotkeysNeedRetry() const
+{
+    if (!s_replaceSnippingTool) {
+        return false;
+    }
+    return !s_hotkeyRegistered[0] || !s_hotkeyRegistered[1] ||
+           !s_hotkeyRegistered[2];
+}
+
+void GlobalShortcutFilter::reinstallHookOnly()
 {
     const bool needHook = s_replaceSnippingTool || s_intlBackslashCapture;
-    if ((!needHook || forceReinstall) && s_keyboardHook != nullptr) {
+    if (s_keyboardHook != nullptr) {
+        // Force-reinstall when needed; clear when interception is off.
         UnhookWindowsHookEx(s_keyboardHook);
         s_keyboardHook = nullptr;
     }
@@ -280,9 +316,6 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
         s_keyboardHook = SetWindowsHookEx(
           WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
         if (s_keyboardHook == nullptr) {
-            // Without the hook, Win+Shift+S/PrtSc interception is dead;
-            // surface it (mirrors Flameshot::registerGlobalHotkeys) instead
-            // of failing silently.
             qWarning() << "Flameshot: low-level keyboard hook could not be "
                           "installed (error "
                        << GetLastError() << ")";
@@ -290,30 +323,55 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
             s_prntScrConsumed = false;
         }
     }
+}
 
-    UnregisterHotKey(NULL, 1);
-    UnregisterHotKey(NULL, 2);
-    UnregisterHotKey(NULL, 3);
+void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
+{
+    const bool needHook = s_replaceSnippingTool || s_intlBackslashCapture;
+    if (forceReinstall) {
+        // Audit: the watchdog path reinstalls only the hook; the
+        // RegisterHotKey trio below is re-registered only for IDs that
+        // previously failed (or on config change, which funnels here).
+        reinstallHookOnly();
+    } else {
+        if (!needHook && s_keyboardHook != nullptr) {
+            UnhookWindowsHookEx(s_keyboardHook);
+            s_keyboardHook = nullptr;
+        }
+        if (needHook && s_keyboardHook == nullptr) {
+            s_keyboardHook = SetWindowsHookEx(
+              WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
+            if (s_keyboardHook == nullptr) {
+                qWarning() << "Flameshot: low-level keyboard hook could not "
+                              "be installed (error "
+                           << GetLastError() << ")";
+                s_winShiftSConsumed = false;
+                s_prntScrConsumed = false;
+            }
+        }
+    }
+
     if (s_replaceSnippingTool) {
-        // Fallback hotkeys in case hook is temporarily bypassed
-        if (!RegisterHotKey(NULL, 1, MOD_NOREPEAT, VK_SNAPSHOT) &&
-            !RegisterHotKey(NULL, 1, 0, VK_SNAPSHOT)) {
-            qWarning() << "Flameshot: PrintScreen hotkey could not be "
-                          "registered (error "
-                       << GetLastError() << ")";
+        // Fallback hotkeys in case the hook is temporarily bypassed.
+        // Audit: (re)register only IDs that are not currently registered,
+        // so a healthy sync does not churn all three chords. forceReinstall
+        // (watchdog/display/power) retries only failed registrations.
+        if (!s_hotkeyRegistered[0]) {
+            registerOneHotkey(1, 0, VK_SNAPSHOT, "PrintScreen");
         }
-        if (!RegisterHotKey(NULL, 2, MOD_SHIFT | MOD_NOREPEAT, VK_SNAPSHOT) &&
-            !RegisterHotKey(NULL, 2, MOD_SHIFT, VK_SNAPSHOT)) {
-            qWarning() << "Flameshot: Shift+PrintScreen hotkey could not be "
-                          "registered (error "
-                       << GetLastError() << ")";
+        if (!s_hotkeyRegistered[1]) {
+            registerOneHotkey(2, MOD_SHIFT, VK_SNAPSHOT, "Shift+PrintScreen");
         }
-        if (!RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'S') &&
-            !RegisterHotKey(NULL, 3, MOD_WIN | MOD_SHIFT, 'S')) {
-            qWarning() << "Flameshot: Win+Shift+S hotkey could not be "
-                          "registered (error "
-                       << GetLastError() << ")";
+        if (!s_hotkeyRegistered[2]) {
+            registerOneHotkey(3, MOD_WIN | MOD_SHIFT, 'S', "Win+Shift+S");
         }
+    } else {
+        UnregisterHotKey(NULL, 1);
+        UnregisterHotKey(NULL, 2);
+        UnregisterHotKey(NULL, 3);
+        s_hotkeyRegistered[0] = s_hotkeyRegistered[1] = s_hotkeyRegistered[2] =
+          false;
+        s_hotkeyWarned[0] = s_hotkeyWarned[1] = s_hotkeyWarned[2] = false;
     }
 }
 #endif
@@ -340,12 +398,16 @@ GlobalShortcutFilter::GlobalShortcutFilter(QObject* parent)
 
     // Audit R1: periodic watchdog. Windows silently removes a timed-out
     // WH_KEYBOARD_LL hook; without this the interception stayed dead
-    // until a display change. syncHotkeys(true) force-reinstalls when
-    // the hook is needed and clears it when it is not.
+    // until a display change. Audit: reinstall only the hook (no
+    // RegisterHotKey churn); failed hotkey registrations are retried
+    // separately, at most once per failure episode.
     m_hookWatchdog = new QTimer(this);
     m_hookWatchdog->setInterval(kHookWatchdogIntervalMs);
     connect(m_hookWatchdog, &QTimer::timeout, this, [this]() {
         if (s_replaceSnippingTool || s_intlBackslashCapture) {
+            reinstallHookOnly();
+        }
+        if (hotkeysNeedRetry()) {
             syncHotkeys(true);
         }
     });
@@ -383,6 +445,12 @@ GlobalShortcutFilter::~GlobalShortcutFilter()
     UnregisterHotKey(NULL, 1);
     UnregisterHotKey(NULL, 2);
     UnregisterHotKey(NULL, 3);
+    // Audit D1: keep the cached registration state truthful across
+    // teardown/recreation cycles (mirrors the syncHotkeys() else-branch),
+    // or a recreated filter would skip re-registering dead chords forever.
+    s_hotkeyRegistered[0] = s_hotkeyRegistered[1] = s_hotkeyRegistered[2] =
+      false;
+    s_hotkeyWarned[0] = s_hotkeyWarned[1] = s_hotkeyWarned[2] = false;
 #endif
 }
 

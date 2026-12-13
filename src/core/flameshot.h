@@ -70,6 +70,13 @@ public:
     static Origin origin();
     void setExternalWidget(bool b);
     bool haveExternalWidget();
+    // Audit: true while a capture is in progress or a delayed capture is
+    // pending (requestCapture() would silent-return). Callers that disable
+    // UI pending a captureTaken/captureFailed must check this first.
+    bool isCaptureInProgress() const
+    {
+        return m_captureInProgress || m_delayedCapturePending;
+    }
 
 signals:
     void captureTaken(QPixmap p);

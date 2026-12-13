@@ -348,6 +348,20 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
 
 CaptureWidget::~CaptureWidget()
 {
+    // Audit: invalidate the eyedropper/magnifier raw pixmap pointers now,
+    // while m_context is still alive. QObject children (the side panel and
+    // its grabber, the magnifier) are destroyed from the base-class
+    // destructor AFTER these members, so their app-wide event filters could
+    // otherwise dereference a freed screenshot.
+    if (!m_teardownInvalidated) {
+        m_teardownInvalidated = true;
+        if (m_sidePanel) {
+            m_sidePanel->invalidateGrabberPixmap();
+        }
+        if (m_magnifier) {
+            m_magnifier->setScreenshotPtr(nullptr);
+        }
+    }
     // Flush any debounced tool size/color so a capture completed right
     // after adjusting them still persists the values.
     flushPersistToolSettings();
@@ -1345,7 +1359,11 @@ void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
                     this,
                     &CaptureWidget::handleToolSignal);
             copyTool.pressed(m_context);
-            qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
+            // Audit: pressed() synchronously closed this widget
+            // (WA_DeleteOnClose). Pumping events here could run the delete
+            // while this member function is still on the stack. Return
+            // immediately; the export already happened in closeEvent().
+            return;
         }
     }
 }
@@ -2869,11 +2887,18 @@ void CaptureWidget::drawGrid(QPainter& painter)
     }
     const auto scale{ m_context.screenshot.devicePixelRatio() };
     auto topLeft = mapToGlobal(m_context.selection.topLeft() / scale);
-    // Audit F13: C++ % is negative for negative coords, snapping the grid
-    // origin the wrong way on monitors left of/above the primary.
+    // Audit: gridSize is in PHYSICAL pixels (drawGridDots steps by
+    // gridSize/scale), so the lattice origin must align to physical grid
+    // multiples in global physical space -- the old logical modulo landed
+    // the origin off-lattice at fractional DPI (125%/150%/175%), exactly
+    // like snapToGrid. Floor-modulo keeps negative monitors correct.
     const int gs = m_gridSize;
-    topLeft.rx() -= ((topLeft.x() % gs) + gs) % gs;
-    topLeft.ry() -= ((topLeft.y() % gs) + gs) % gs;
+    const int physX = qRound(topLeft.x() * scale);
+    const int physY = qRound(topLeft.y() * scale);
+    topLeft.setX(qRound(
+      (physX - CaptureGridTileCache::floorPhysicalModulo(physX, gs)) / scale));
+    topLeft.setY(qRound(
+      (physY - CaptureGridTileCache::floorPhysicalModulo(physY, gs)) / scale));
     topLeft = mapFromGlobal(topLeft);
 
     // Dots run from the grid origin up to the selection's far edge. The tile
@@ -2900,25 +2925,34 @@ void CaptureWidget::drawGrid(QPainter& painter)
         return;
     }
 
-    switch (m_gridTileCache.request(key)) {
-        case CaptureGridTileCache::Request::UseCachedTile: {
+    // Audit: a dense lattice (grid 5 on a 4K selection ≈ 330k dot draws)
+    // made the FIRST paint pay the full per-dot cost before the tile
+    // promoted on the second identical paint. Build the tile on first
+    // paint when the estimated dot count is large.
+    // Audit D7: request() must be called ONCE per paint and its result
+    // reused. Calling it twice consumed the pending key immediately
+    // (DrawDirect -> BuildTile), rendering a tile on every new extent --
+    // including per-frame during selection-resize drags.
+    const auto request = m_gridTileCache.request(key);
+    const bool buildNow =
+      request == CaptureGridTileCache::Request::BuildTile ||
+      (request == CaptureGridTileCache::Request::DrawDirect &&
+       CaptureGridTileCache::shouldBuildTileNow(key, 20000));
+    if (request == CaptureGridTileCache::Request::UseCachedTile) {
+        const int margin = gridTileMargin(scale);
+        painter.drawImage(topLeft - QPoint(margin, margin),
+                          m_gridTileCache.tile());
+        return;
+    }
+    if (buildNow) {
+        m_gridTileCache.setTile(
+          key, renderGridTile(limit, key.dpr, scale, m_gridSize, uicolor));
+        if (!m_gridTileCache.tile().isNull()) {
             const int margin = gridTileMargin(scale);
             painter.drawImage(topLeft - QPoint(margin, margin),
                               m_gridTileCache.tile());
             return;
         }
-        case CaptureGridTileCache::Request::BuildTile:
-            m_gridTileCache.setTile(
-              renderGridTile(limit, key.dpr, scale, m_gridSize, uicolor));
-            if (!m_gridTileCache.tile().isNull()) {
-                const int margin = gridTileMargin(scale);
-                painter.drawImage(topLeft - QPoint(margin, margin),
-                                  m_gridTileCache.tile());
-                return;
-            }
-            break;
-        case CaptureGridTileCache::Request::DrawDirect:
-            break;
     }
     drawDirect();
 }
@@ -3181,8 +3215,15 @@ QPoint CaptureWidget::snapToGrid(const QPoint& point) const
     QPoint snapPoint = mapToGlobal(point);
 
     const int gridSize = qMax(1, m_gridSize);
-    snapPoint.setX(qRound(snapPoint.x() / double(gridSize)) * gridSize);
-    snapPoint.setY(qRound(snapPoint.y() / double(gridSize)) * gridSize);
+    // Audit: gridSize is physical pixels (drawGridDots steps by
+    // gridSize/scale). Snapping in logical pixels landed endpoints off the
+    // drawn dots at every non-1.0 DPI. Snap in physical space instead, so
+    // a snapped point always lies on the drawn lattice.
+    const qreal scale = m_context.screenshot.devicePixelRatio();
+    snapPoint.setX(CaptureGridTileCache::snapCoordinateToPhysicalGrid(
+      snapPoint.x(), scale, gridSize));
+    snapPoint.setY(CaptureGridTileCache::snapCoordinateToPhysicalGrid(
+      snapPoint.y(), scale, gridSize));
 
     return mapFromGlobal(snapPoint);
 }

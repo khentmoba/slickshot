@@ -82,20 +82,43 @@ bool AppUpdate::isTrustedInitialAssetUrl(const QString& value)
            hasRepoReleasePath(url);
 }
 
-bool AppUpdate::isTrustedAssetUrl(const QString& value)
+bool AppUpdate::isTrustedAssetUrl(const QString& value,
+                                  const QString& expectedFileName)
 {
     const QUrl url(value);
     if (!hasSafeHttpsAuthority(url)) {
         return false;
     }
     const QString host = url.host().toLower();
+    bool trusted = false;
     if (host == QLatin1String("github.com")) {
-        return hasRepoReleasePath(url);
+        trusted = hasRepoReleasePath(url);
+    } else {
+        // GitHub redirects release asset downloads to these CDN hosts.
+        trusted =
+          host == QLatin1String("objects.githubusercontent.com") ||
+          host == QLatin1String("github-releases.githubusercontent.com") ||
+          host == QLatin1String("release-assets.githubusercontent.com");
     }
-    // GitHub redirects release asset downloads to these CDN hosts.
-    return host == QLatin1String("objects.githubusercontent.com") ||
-           host == QLatin1String("github-releases.githubusercontent.com") ||
-           host == QLatin1String("release-assets.githubusercontent.com");
+    if (!trusted) {
+        return false;
+    }
+    // Audit (defense in depth): when the caller knows the asset being
+    // downloaded, require the final path segment to match it -- but only
+    // for github.com, whose release URLs carry the real filename. CDN
+    // redirect targets use opaque UUID paths (the filename lives only in
+    // the response-content-disposition query item), so a path check there
+    // would reject every legitimate download; content is authenticated by
+    // the sha256 verification instead.
+    if (!expectedFileName.isEmpty() && host == QLatin1String("github.com")) {
+        const QString path = url.path(QUrl::FullyDecoded);
+        const QString fileName =
+          path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        if (fileName.compare(expectedFileName, Qt::CaseInsensitive) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool AppUpdate::isTrustedReleasePageUrl(const QString& value)

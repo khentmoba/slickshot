@@ -16,6 +16,17 @@ inline QPixmap scaleHistoryPreview(const QPixmap& pixmap)
     if (pixmap.isNull()) {
         return pixmap;
     }
+    // Audit: scaledToHeight/Width scale up too, so a tiny capture becomes a
+    // blurry upscaled preview (plus a wasted allocation/encode). Only scale
+    // when the pixmap actually exceeds the preview box.
+    const qint64 logicalW =
+      qRound64(pixmap.width() / pixmap.devicePixelRatio());
+    const qint64 logicalH =
+      qRound64(pixmap.height() / pixmap.devicePixelRatio());
+    if (logicalW <= HISTORYPIXMAP_MAX_PREVIEW_WIDTH &&
+        logicalH <= HISTORYPIXMAP_MAX_PREVIEW_HEIGHT) {
+        return pixmap;
+    }
     if (static_cast<qint64>(pixmap.height()) *
           HISTORYPIXMAP_MAX_PREVIEW_WIDTH >=
         static_cast<qint64>(pixmap.width()) *

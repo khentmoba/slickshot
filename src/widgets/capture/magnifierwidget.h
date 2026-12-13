@@ -19,6 +19,11 @@ public:
                              bool isSquare,
                              QWidget* parent = nullptr);
 
+    // Audit: nulled by CaptureWidget at the top of its destructor while
+    // m_context is still alive, so paint/sampling can never dereference a
+    // freed screenshot during teardown ordering.
+    void setScreenshotPtr(const QPixmap* p) { m_screenshot = p; }
+
     static QPoint physicalPixelAt(const QPoint& logicalPos,
                                   qreal dpr,
                                   const QSize& physicalSize);

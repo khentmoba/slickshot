@@ -25,11 +25,11 @@
 WinLnkFileParser::WinLnkFileParser(QObject* parent)
   : QObject(parent)
 {
-    QStringList sListImgFileExt;
-    for (const auto& ext : QImageWriter::supportedImageFormats()) {
-        sListImgFileExt.append(ext);
-    }
-    this->getImageFileExtAssociates(sListImgFileExt);
+    // Audit D9: do NOT sweep the OpenWithList registry here -- this
+    // constructor runs on the GUI thread (the parser is a member of
+    // AppLauncherWidget). On Windows the async worker does the sweep in
+    // runScan(); the parser's own list only fed the non-Windows sync path,
+    // where the registry read is a no-op anyway.
 }
 
 WinLnkFileParser::~WinLnkFileParser()
@@ -38,13 +38,30 @@ WinLnkFileParser::~WinLnkFileParser()
     // lifetime. Nothing self-deletes on finished (the old
     // finished -> deleteLater left m_scanThread dangling: every
     // close-after-scan dereferenced freed memory, and a rescan was
-    // permanently blocked). quit() + wait() joins an in-progress walk
-    // (bounded Start Menu reads), then the parser deletes both itself.
+    // permanently blocked).
+    //
+    // Audit: do NOT wait() unbounded. runScan() is a synchronous slot that
+    // quit() cannot interrupt, so destroying the parser mid-scan (closing
+    // Open With) froze the UI for the whole Start Menu walk. Wait briefly
+    // for a cooperative finish, then abandon the thread: disconnect the
+    // finish handler and leak the worker/thread pair (the scan owns no
+    // GUI state and its result is discarded) rather than blocking the UI.
     if (m_scanThread != nullptr) {
+        disconnect(m_scanThread, &QThread::finished, this, nullptr);
         m_scanThread->quit();
-        m_scanThread->wait();
-        delete m_scanWorker;
-        delete m_scanThread;
+        if (m_scanThread->wait(250)) {
+            delete m_scanWorker;
+            delete m_scanThread;
+        } else {
+            // Scan still running: abandon it. The worker emits
+            // scanFinished into a dead receiver (disconnected above) and
+            // the thread exits; the leaked pair is reclaimed at process
+            // exit. Deliberately NOT deleted here -- the worker is still
+            // executing on it.
+            qWarning() << "WinLnkFileParser: abandoning in-progress scan "
+                          "thread on destruction";
+            m_scanThread->setParent(nullptr);
+        }
         m_scanWorker = nullptr;
         m_scanThread = nullptr;
     }
@@ -63,6 +80,10 @@ void WinLnkFileParser::startScanAsync()
     // quits its thread; the parser keeps ownership (no self-delete --
     // audit D12) and nulls the members in onScanThreadFinished so a
     // later startScanAsync() can run a fresh scan.
+    //
+    // Audit: the worker is constructed on the GUI thread (its QObject
+    // parent is the parser's thread); move the registry read out of the
+    // constructor into runScan(), which already runs on the worker thread.
     connect(m_scanThread,
             &QThread::started,
             m_scanWorker,
@@ -107,7 +128,16 @@ void WinLnkFileParser::handleScanFinished(
 WinLnkScanWorker::WinLnkScanWorker(QObject* parent)
   : QObject(parent)
 {
-    // Same graphic-app associates as the parser (read once, worker-local).
+    // Audit: the OpenWithList registry sweep used to run here -- i.e. on
+    // the GUI thread, before the async benefit started. It now runs at the
+    // top of runScan(), on the worker thread.
+}
+
+void WinLnkScanWorker::loadGraphicAssociates()
+{
+    if (!m_GraphicAppsList.isEmpty()) {
+        return;
+    }
     QStringList sListImgFileExt;
     for (const auto& ext : QImageWriter::supportedImageFormats()) {
         sListImgFileExt.append(ext);
@@ -130,6 +160,7 @@ WinLnkScanWorker::WinLnkScanWorker(QObject* parent)
 
 void WinLnkScanWorker::runScan()
 {
+    loadGraphicAssociates();
     // Walk only: resolve .lnk targets, dedupe, categorize. No icons here.
     QStringList sListMenuFilter;
     sListMenuFilter << "Accessibility"

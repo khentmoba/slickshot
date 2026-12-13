@@ -219,6 +219,12 @@ private slots:
     void testVersionNumberStripsOnlyLeadingV();
     void testPinWidgetEmptyGeometryFallsBackToPixmapSize();
     void testGridOriginFloorModForNegativeCoordinates();
+    void testGridSnapLandsOnPhysicalLattice();
+    void testHistoryPreviewDoesNotUpscale();
+    void testArrowToolZeroLengthDrawsNothing();
+    void testDefaultShortcutSuppressedByEnterBinding();
+    void testCaptureRequestDelaySaturates();
+    void testCurrentScreenOrNullNoFallback();
     void testStartupLaunchGetterPureOutsideTestMode();
     void testMonitorPreviewRegionThumbnailMatchesCrop();
     void testConfigBadKeyDoesNotBlockUnrelatedWrites();
@@ -472,6 +478,34 @@ void SlickShotTests::testAppUpdateTrustedHosts()
       QStringLiteral("https://github-releases.githubusercontent.com/asset")));
     QVERIFY(AppUpdate::isTrustedAssetUrl(
       QStringLiteral("https://release-assets.githubusercontent.com/asset")));
+
+    // Audit F15/D2: with an expected filename, github.com release URLs
+    // must carry that asset (case-insensitive). CDN redirect targets use
+    // opaque UUID paths (filename only in query params), so the filename
+    // check must NOT apply there -- it would reject every real download.
+    QVERIFY(AppUpdate::isTrustedAssetUrl(
+      QStringLiteral(
+        "https://github.com/khentmoba/slickshot/releases/download/v1/"
+        "SLICKSHOT-SETUP.exe"),
+      QStringLiteral("SlickShot-setup.exe")));
+    QVERIFY(!AppUpdate::isTrustedAssetUrl(
+      QStringLiteral(
+        "https://github.com/khentmoba/slickshot/releases/download/v1/"
+        "other.exe"),
+      QStringLiteral("SlickShot-setup.exe")));
+    QVERIFY(AppUpdate::isTrustedAssetUrl(
+      QStringLiteral("https://release-assets.githubusercontent.com/"
+                     "github-production-release-asset/1450471138/"
+                     "d5a461c7-0000-4000-8000-000000000000"
+                     "?response-content-disposition=attachment%3B%20filename%3D"
+                     "SlickShot-setup.exe"),
+      QStringLiteral("SlickShot-setup.exe")));
+    QVERIFY(AppUpdate::isTrustedAssetUrl(
+      QStringLiteral("https://objects.githubusercontent.com/some-uuid-path"),
+      QStringLiteral("SlickShot-setup.exe")));
+    // No expected filename: host policy only (existing callers/tests).
+    QVERIFY(AppUpdate::isTrustedAssetUrl(
+      QStringLiteral("https://objects.githubusercontent.com/anything")));
 
     // Arbitrary hosts, including lookalikes and plain HTTP, are never trusted
     // as a download or redirect target.
@@ -1906,6 +1940,26 @@ void SlickShotTests::testSaveToClipboardMimeRoundTrip()
 {
     if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
         QSKIP("Uses the clipboard; runs only on the offscreen platform.");
+    }
+    // Audit D3: the mime path must verify read-back, not blanket-true.
+    {
+        QPixmap probe(16, 16);
+        probe.fill(Qt::green);
+        QVERIFY(saveToClipboardMime(probe, QStringLiteral("png")));
+    }
+    // Audit F2: the setPixmap path must verify the clipboard holds an
+    // image (and retry via serialized bytes) instead of assuming success.
+    // Decode-based check (offscreen hasImage() is unreliable for
+    // setData-only mime data -- see screenshotsaver).
+    {
+        QPixmap probe(32, 24);
+        probe.fill(QColor(200, 30, 30));
+        QVERIFY(writeCaptureToClipboard(probe));
+        const QMimeData* held = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(held != nullptr);
+        QVERIFY(held->hasFormat(QStringLiteral("image/png")));
+        QVERIFY(
+          !QImage::fromData(held->data(QStringLiteral("image/png"))).isNull());
     }
     QPixmap capture(64, 48);
     capture.fill(QColor(12, 34, 56));
@@ -4249,6 +4303,158 @@ void SlickShotTests::testGridOriginFloorModForNegativeCoordinates()
     QCOMPARE(floored, -1920);
     const int y = 37;
     QCOMPARE(y - ((y % grid) + grid) % grid, 30);
+    // Audit (physical helper): same property via the production helper.
+    QCOMPARE(CaptureGridTileCache::floorPhysicalModulo(-1915, 10), 5);
+    QCOMPARE(CaptureGridTileCache::floorPhysicalModulo(37, 10), 7);
+    QCOMPARE(CaptureGridTileCache::floorPhysicalModulo(-1920, 10), 0);
+    QCOMPARE(CaptureGridTileCache::floorPhysicalModulo(100, 0), 0);
+}
+
+void SlickShotTests::testGridSnapLandsOnPhysicalLattice()
+{
+    // Audit F1: gridSize is physical pixels. snapToGrid returns an integer
+    // LOGICAL point, and drawn dots sit at fractional logical positions at
+    // fractional DPRs, so the snapped point cannot always be exactly on the
+    // physical lattice -- but it must be within half a logical pixel of it
+    // (the best any integer-logical API can do), and never farther from the
+    // lattice than the old purely-logical snap was.
+    const int grid = 10;
+    const auto latticeDistance = [grid](int physical) {
+        const int rem = ((physical % grid) + grid) % grid;
+        return qMin(rem, grid - rem);
+    };
+    for (qreal dpr : { 1.0, 1.25, 1.5, 1.75, 2.0 }) {
+        for (int logical : { 0, 3, 7, 13, 37, 100, -5, -23 }) {
+            const int snappedLogical =
+              CaptureGridTileCache::snapCoordinateToPhysicalGrid(
+                logical, dpr, grid);
+            const int snappedPhysical = qRound(snappedLogical * dpr);
+            const int dist = latticeDistance(snappedPhysical);
+            QVERIFY2(
+              dist <= (dpr + 1.0) / 2.0 + 0.5,
+              qPrintable(QStringLiteral(
+                           "dpr=%1 logical=%2 snappedLogical=%3 physical=%4 "
+                           "latticeDistance=%5")
+                           .arg(dpr)
+                           .arg(logical)
+                           .arg(snappedLogical)
+                           .arg(snappedPhysical)
+                           .arg(dist)));
+            // The old logical snap could coincidentally land on the lattice
+            // at isolated points (logical 0 is on-lattice at any DPR), so
+            // per-point dominance is not guaranteed; the half-logical-pixel
+            // bound above is the contract. Spot-check the canonical
+            // improvement case instead: logical 7 at 150% used to snap to
+            // logical 10 (physical 15, distance 5 from the lattice).
+            if (qFuzzyCompare(dpr, 1.5) && logical == 7) {
+                const int oldDist = latticeDistance(qRound(10 * dpr));
+                QVERIFY(dist < oldDist);
+            }
+        }
+    }
+    // shouldBuildTileNow: dense lattice builds immediately, sparse does not.
+    CaptureGridTileCache::Key dense{
+        QPointF(3840, 2160), 1.0, 1.0, 5, qRgb(0, 0, 0)
+    };
+    QVERIFY(CaptureGridTileCache::shouldBuildTileNow(dense, 20000));
+    CaptureGridTileCache::Key sparse{
+        QPointF(200, 150), 1.0, 1.0, 10, qRgb(0, 0, 0)
+    };
+    QVERIFY(!CaptureGridTileCache::shouldBuildTileNow(sparse, 20000));
+}
+
+void SlickShotTests::testHistoryPreviewDoesNotUpscale()
+{
+    QPixmap tiny(20, 20);
+    tiny.fill(Qt::blue);
+    QCOMPARE(scaleHistoryPreview(tiny).size(), QSize(20, 20));
+    QPixmap smallAtDpr(100, 100);
+    smallAtDpr.setDevicePixelRatio(2.0); // logical 50x50: already fits
+    QCOMPARE(scaleHistoryPreview(smallAtDpr).size(), QSize(100, 100));
+}
+
+void SlickShotTests::testArrowToolZeroLengthDrawsNothing()
+{
+    ArrowTool arrow;
+    CaptureContext ctx;
+    ctx.color = Qt::red;
+    ctx.toolSize = 50;
+    ctx.mousePos = QPoint(100, 100);
+    arrow.drawStart(ctx);
+    arrow.drawMove(QPoint(100, 100)); // zero-length drag
+    arrow.drawEnd(QPoint(100, 100));
+
+    QPixmap canvas(400, 400);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter painter(&canvas);
+        arrow.process(painter, canvas);
+    }
+    const QImage img = canvas.toImage();
+    bool anyPainted = false;
+    for (int y = 0; y < img.height() && !anyPainted; ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            if (qAlpha(img.pixel(x, y)) != 0) {
+                anyPainted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(!anyPainted);
+}
+
+void SlickShotTests::testDefaultShortcutSuppressedByEnterBinding()
+{
+    ConfigHandler config;
+    // Snapshot any pre-existing explicit binding so the test restores it.
+    QSettings raw(ConfigHandler().configFilePath(), QSettings::IniFormat);
+    const QString acceptKey = QStringLiteral("Shortcuts/TYPE_ACCEPT");
+    const QVariant origAccept = raw.value(acceptKey);
+    const QString pencilKey = QStringLiteral("Shortcuts/TYPE_PENCIL");
+    const QVariant origPencil = raw.value(pencilKey);
+
+    config.resetValue(QStringLiteral("TYPE_ACCEPT"));
+    // Audit D5: seed the STORED "Enter" spelling (representation()) directly,
+    // not via setShortcut() -- the latter stores the process()ed "Return",
+    // which the old raw-string comparison already matched, so the test
+    // would pass on the unfixed code. The "Enter" spelling is the actual
+    // regression case.
+    raw.setValue(pencilKey, QStringLiteral("Enter"));
+    raw.sync();
+    QVERIFY(config.shortcut(QStringLiteral("TYPE_ACCEPT")).isEmpty());
+    QVERIFY(!config.shortcut(QStringLiteral("TYPE_PENCIL")).isEmpty());
+
+    config.resetValue(QStringLiteral("TYPE_PENCIL"));
+    if (origAccept.isValid()) {
+        raw.setValue(acceptKey, origAccept);
+    } else {
+        raw.remove(acceptKey);
+    }
+    if (origPencil.isValid()) {
+        raw.setValue(pencilKey, origPencil);
+    } else {
+        raw.remove(pencilKey);
+    }
+    raw.sync();
+}
+
+void SlickShotTests::testCaptureRequestDelaySaturates()
+{
+    CaptureRequest huge(CaptureRequest::GRAPHICAL_MODE, 2147483647u);
+    QCOMPARE(huge.delay(), 600000u);
+    CaptureRequest normal(CaptureRequest::GRAPHICAL_MODE, 5000u);
+    QCOMPARE(normal.delay(), 5000u);
+    CaptureRequest zero(CaptureRequest::GRAPHICAL_MODE, 0u);
+    QCOMPARE(zero.delay(), 0u);
+}
+
+void SlickShotTests::testCurrentScreenOrNullNoFallback()
+{
+    QGuiAppCurrentScreen finder;
+    QScreen* offscreen = finder.currentScreenOrNull(QPoint(-10000, -10000));
+    QVERIFY(offscreen == nullptr);
+    QScreen* onscreen = finder.currentScreenOrNull(QCursor::pos());
+    QVERIFY(onscreen != nullptr);
 }
 
 void SlickShotTests::testStartupLaunchGetterPureOutsideTestMode()

@@ -47,6 +47,29 @@ QScreen* QGuiAppCurrentScreen::currentScreen(const QPoint& pos)
     return m_currentScreen;
 }
 
+QScreen* QGuiAppCurrentScreen::currentScreenOrNull()
+{
+    return currentScreenOrNull(QCursor::pos());
+}
+
+QScreen* QGuiAppCurrentScreen::currentScreenOrNull(const QPoint& pos)
+{
+    m_currentScreen = screenAt(pos);
+#if defined(Q_OS_MACOS)
+    // Same edge correction as currentScreen(), minus the fallback/log.
+    if (!m_currentScreen && pos.x() > 0) {
+        m_currentScreen = screenAt(QPoint(pos.x() - 1, pos.y()));
+    }
+    if (!m_currentScreen && pos.y() > 0) {
+        m_currentScreen = screenAt(QPoint(pos.x(), pos.y() - 1));
+    }
+    if (!m_currentScreen && pos.x() > 0 && pos.y() > 0) {
+        m_currentScreen = screenAt(QPoint(pos.x() - 1, pos.y() - 1));
+    }
+#endif
+    return m_currentScreen;
+}
+
 QScreen* QGuiAppCurrentScreen::screenAt(const QPoint& pos)
 {
     m_currentScreen = qGuiApp->screenAt(pos);

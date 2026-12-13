@@ -70,16 +70,42 @@ void sweepStaleTempFiles()
 // parsed app map after the first scan: repeat "Open With" opens reuse it
 // (and skip the scan) instead of blocking the UI thread on the full scan
 // again. A fresh process (the usual one-shot CLI) still scans once.
+//
+// Audit: the cache is TTL-bound. The long-lived daemon used to cache the
+// map for the process lifetime, so newly installed apps never appeared
+// until restart. Entries older than kAppMapTtlSecs are treated as stale
+// and rescanned.
+constexpr qint64 kAppMapTtlSecs = 5 * 60;
+
 struct CachedAppMap
 {
     QMap<QString, QVector<DesktopAppData>> map;
     bool valid = false;
+    QDateTime scannedAt;
 };
 
 CachedAppMap& cachedAppMap()
 {
     static CachedAppMap cache;
     return cache;
+}
+
+bool cachedAppMapFresh()
+{
+    const CachedAppMap& cache = cachedAppMap();
+    if (!cache.valid || !cache.scannedAt.isValid()) {
+        return false;
+    }
+    return cache.scannedAt.secsTo(QDateTime::currentDateTimeUtc()) <
+           kAppMapTtlSecs;
+}
+
+void markCachedAppMap(const QMap<QString, QVector<DesktopAppData>>& map)
+{
+    CachedAppMap& cache = cachedAppMap();
+    cache.map = map;
+    cache.valid = true;
+    cache.scannedAt = QDateTime::currentDateTimeUtc();
 }
 
 } // namespace
@@ -111,7 +137,7 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
     initListWidget();
 
 #if defined(Q_OS_WIN)
-    if (cachedAppMap().valid) {
+    if (cachedAppMapFresh()) {
         m_appsMap = cachedAppMap().map;
         initAppMap();
         while (m_tabWidget->count() > 0) {
@@ -126,8 +152,7 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
                 this,
                 [this](const QVector<slickshot::openwith::ScannedApp>&) {
                     initAppMap();
-                    cachedAppMap().map = m_appsMap;
-                    cachedAppMap().valid = true;
+                    markCachedAppMap(m_appsMap);
                     // Rebuild tabs if the populated map changes them (empty on
                     // first scan); simplest correct behaviour: clear and
                     // re-init.
@@ -418,8 +443,10 @@ void AppLauncherWidget::initAppMap()
 {
     // Reuse the first launch's parsed map within this process (see
     // CachedAppMap): the unified form below is a pure function of the scan.
+    // Audit: TTL-bound -- a stale entry falls through to a rescan instead
+    // of being served forever by the long-lived daemon.
     CachedAppMap& cache = cachedAppMap();
-    if (cache.valid) {
+    if (cachedAppMapFresh()) {
         m_appsMap = cache.map;
         return;
     }
@@ -458,8 +485,7 @@ void AppLauncherWidget::initAppMap()
         m_appsMap.insert(QStringLiteral("Multimedia"), multimediaList);
     }
 
-    cache.map = m_appsMap;
-    cache.valid = true;
+    markCachedAppMap(m_appsMap);
 }
 
 void AppLauncherWidget::configureListView(QListWidget* widget)

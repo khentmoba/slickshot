@@ -174,6 +174,20 @@ QPainterPath ArrowTool::arrowHeadPath() const
     const auto pts = points();
     const QPoint head = m_reverseArrow ? pts.second : pts.first;
     const QPoint tail = m_reverseArrow ? pts.first : pts.second;
+    // Audit: a near-zero-length drag (first pixels of the press) must not
+    // paint a full arrowhead. The curved style already early-outs on zero
+    // length; the default style did not, producing an oversized blob that
+    // only corrected once the drag grew.
+    if (head == tail) {
+        m_cachedHead = QPainterPath();
+        m_cachedHeadValid = false;
+        m_cachedHeadPoint = head;
+        m_cachedTailPoint = tail;
+        m_cachedHeadThickness = size();
+        m_cachedHeadStyle = m_arrowStyle;
+        m_cachedHeadReversed = m_reverseArrow;
+        return m_cachedHead;
+    }
     if (m_cachedHeadValid && m_cachedHeadPoint == head &&
         m_cachedTailPoint == tail && m_cachedHeadThickness == size() &&
         m_cachedHeadStyle == m_arrowStyle &&
@@ -329,6 +343,11 @@ void ArrowTool::process(QPainter& painter, const QPixmap& pixmap)
     const QPoint tail = m_reverseArrow ? pts.first : pts.second;
 
     Q_UNUSED(pixmap)
+    // Audit: skip painting a zero/tiny arrow entirely (see arrowHeadPath).
+    if (head == tail) {
+        m_arrowPath = QPainterPath();
+        return;
+    }
     painter.setPen(QPen(color(), size()));
     if (m_arrowStyle == ArrowStyle::Default) {
         painter.drawLine(getShorterLine(head, tail, size()));

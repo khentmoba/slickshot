@@ -101,7 +101,8 @@ void AppUpdateInstaller::downloadChecksum()
     }
     m_redirectBlocked = false;
     m_sizeExceeded = false;
-    QNetworkReply* reply = get(QUrl(m_info.checksumUrl));
+    QNetworkReply* reply =
+      get(QUrl(m_info.checksumUrl), QUrl(m_info.checksumUrl).fileName());
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
         if (reply->bytesAvailable() > kMaxChecksumBytes) {
             m_sizeExceeded = true;
@@ -207,7 +208,8 @@ void AppUpdateInstaller::downloadInstaller()
       tr("Downloading SlickShot %1...").arg(m_info.version));
     m_progress->setRange(0, 0);
 
-    QNetworkReply* reply = get(QUrl(m_info.installerUrl));
+    QNetworkReply* reply =
+      get(QUrl(m_info.installerUrl), QUrl(m_info.installerUrl).fileName());
     const auto drainChunk = [this, reply]() {
         if (!m_installerFile || m_writeError || m_sizeExceeded) {
             return;
@@ -364,7 +366,8 @@ void AppUpdateInstaller::fail(const QString& message)
     deleteLater();
 }
 
-QNetworkReply* AppUpdateInstaller::get(const QUrl& url)
+QNetworkReply* AppUpdateInstaller::get(const QUrl& url,
+                                       const QString& expectedFileName)
 {
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -373,12 +376,14 @@ QNetworkReply* AppUpdateInstaller::get(const QUrl& url)
     request.setTransferTimeout(kTransferTimeoutMs);
     QNetworkReply* reply = m_network->get(request);
     // Approve every redirect explicitly before Qt sends a request to the
-    // target host so an untrusted server is never contacted.
+    // target host so an untrusted server is never contacted. Audit: CDN
+    // redirect targets must also serve the expected asset filename.
     connect(reply,
             &QNetworkReply::redirected,
             this,
-            [this, reply](const QUrl& redirectUrl) {
-                if (AppUpdate::isTrustedAssetUrl(redirectUrl.toString())) {
+            [this, reply, expectedFileName](const QUrl& redirectUrl) {
+                if (AppUpdate::isTrustedAssetUrl(redirectUrl.toString(),
+                                                 expectedFileName)) {
                     emit reply->redirectAllowed();
                 } else {
                     m_redirectBlocked = true;
