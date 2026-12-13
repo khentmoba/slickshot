@@ -17,10 +17,12 @@
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMap>
 #include <QMessageBox>
 #include <QPointer>
 #include <QRect>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -65,6 +67,19 @@ ShortcutsWidget::ShortcutsWidget(QWidget* parent)
                     m_renderedShortcutRows = current;
                     populateInfoTable();
                 }
+#if defined(Q_OS_WIN)
+                // Keep the checkbox an honest mirror of actual registry
+                // state after external edits or another tool claiming
+                // ms-screenclip (H2). QSignalBlocker avoids re-entry into
+                // the clicked handler.
+                if (m_replaceSnippingToolCheckbox != nullptr) {
+                    const QSignalBlocker blocker(
+                      m_replaceSnippingToolCheckbox);
+                    m_replaceSnippingToolCheckbox->setChecked(
+                      m_config.replaceSnippingTool() &&
+                      SnippingToolManager::isSnippingToolReplaced());
+                }
+#endif
             });
 }
 
@@ -121,6 +136,22 @@ QStringList ShortcutsWidget::renderedShortcutRows()
     rows << QStringLiteral("copyOnDoubleClick:")
          << (config->copyOnDoubleClick() ? QStringLiteral("1")
                                          : QStringLiteral("0"));
+#if defined(Q_OS_WIN)
+    // Include the live registry verdict too: another tool claiming
+    // ms-screenclip (or a failed registry write) must refresh the table
+    // and the checkbox even when this config bool is unchanged (H2).
+    rows << QStringLiteral("snippingReplaced:")
+         << (SnippingToolManager::isSnippingToolReplaced()
+               ? QStringLiteral("1")
+               : QStringLiteral("0"));
+    // The "Capture screen" Print Screen row depends on the hijack
+    // verdict alone, which isSnippingToolReplaced() ANDs together
+    // (review D5): a hijack-only change must refresh it too.
+    rows << QStringLiteral("printScreenHijackDisabled:")
+         << (SnippingToolManager::isPrintScreenHijackDisabled()
+               ? QStringLiteral("1")
+               : QStringLiteral("0"));
+#endif
     static const QStringList extraActions = {
         QStringLiteral("TYPE_TOGGLE_PANEL"),
         QStringLiteral("TYPE_GRAB_COLOR"),
@@ -244,21 +275,37 @@ void ShortcutsWidget::loadShortcuts()
     m_shortcuts.clear();
     auto buttonTypes = CaptureToolButton::getIterableButtonTypes();
 
+    // Descriptions are static per type. Construct each prototype tool at
+    // most once per widget and cache its description string, instead of
+    // allocating a full tool (with config reads) on every table rebuild
+    // (H/M4). The tools still get built once to harvest the strings.
+    static const QMap<CaptureTool::Type, QString> kToolDescriptions = [] {
+        QMap<CaptureTool::Type, QString> descriptions;
+        for (const CaptureTool::Type& t :
+             CaptureToolButton::getIterableButtonTypes()) {
+            CaptureTool* tool = ToolFactory().CreateTool(t);
+            if (tool != nullptr) {
+                descriptions.insert(t, tool->description());
+                delete tool;
+            }
+        }
+        return descriptions;
+    }();
+
     // get shortcuts names from capture buttons
     for (const CaptureTool::Type& t : buttonTypes) {
-        CaptureTool* tool = ToolFactory().CreateTool(t);
-        if (tool == nullptr) {
+        const QString description = kToolDescriptions.value(t);
+        if (description.isNull()) {
             continue;
         }
         QString shortcutName = QVariant::fromValue(t).toString();
-        appendShortcut(shortcutName, tool->description());
+        appendShortcut(shortcutName, description);
         if (shortcutName == "TYPE_COPY") {
             if (m_config.copyOnDoubleClick()) {
-                m_shortcuts << (QStringList() << "" << tool->description()
+                m_shortcuts << (QStringList() << "" << description
                                               << tr("Left Double-click"));
             }
         }
-        delete tool;
     }
 
     // additional tools that don't have their own buttons

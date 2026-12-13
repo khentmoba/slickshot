@@ -41,7 +41,10 @@ public:
     QRect geometry() const;
     QRect fullGeometry() const;
 
-    QRect rect() const;
+    // Selection geometry (not QWidget::rect(), which is the widget's own
+    // bounds). The old rect() name hid QWidget::rect() and invited
+    // coordinate confusion.
+    QRect selectionRect() const;
 
 protected:
     bool eventFilter(QObject*, QEvent*) override;

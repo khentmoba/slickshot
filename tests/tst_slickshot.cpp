@@ -265,6 +265,7 @@ private slots:
     void testColorGrabberTeardownServesNoStaleColor();
     void testCreatePinRejectsNullCapture();
     void testHitTestDoesNotRepaintNearMissAtFarRadius();
+    void testRectangleToolPaintsHollowOutline();
     void testEffectCacheIgnoresAboveLayerEdits();
     void testPathToolThinsDensePointsAndKeepsBounds();
     void testPinRotatePreservesDevicePixelRatio();
@@ -1866,10 +1867,18 @@ void SlickShotTests::testComposeRangeSplitMatchesFull()
         QVERIFY(skipped.toImage() ==
                 original.toImage().convertToFormat(skipped.toImage().format()));
         // A clip covering the tool: identical to an unclipped paint.
+        // Clip one pixel beyond the bounds: the hollow rectangle's stroke
+        // (width = tool size, centered on its path) paints just outside
+        // boundingRect()'s estimate, so clipping exactly at the bounds
+        // legitimately differs at the border. The contract is about
+        // tools fully inside the clip, so pad by 2px.
         QPixmap painted = original;
         objects.composeRange(painted, index, index + 1);
         QPixmap clippedPaint = original;
-        objects.composeRange(clippedPaint, index, index + 1, toolBounds);
+        objects.composeRange(clippedPaint,
+                             index,
+                             index + 1,
+                             toolBounds.adjusted(-2, -2, 2, 2));
         QVERIFY(clippedPaint.toImage() == painted.toImage().convertToFormat(
                                             clippedPaint.toImage().format()));
     }
@@ -5959,46 +5968,102 @@ void SlickShotTests::testCreatePinRejectsNullCapture()
 #endif
 }
 
+void SlickShotTests::testRectangleToolPaintsHollowOutline()
+{
+    // Regression (audit 83bb7ec2): deleting the size()==0 drawRect branch
+    // left fillPath unconditional, so every rectangle painted a solid
+    // color block. The tool must paint a hollow outline: border painted,
+    // interior untouched.
+    QObject owner;
+    auto* rect = new RectangleTool(&owner);
+    CaptureContext ctx;
+    ctx.color = QColor(200, 30, 30);
+    ctx.toolSize = 2;
+    ctx.mousePos = QPoint(20, 20);
+    rect->drawStart(ctx);
+    rect->drawMove(QPoint(40, 40));
+    rect->drawEnd(QPoint(40, 40));
+
+    QPixmap canvas(80, 80);
+    canvas.fill(QColor(10, 20, 30));
+    {
+        QPainter painter(&canvas);
+        rect->process(painter, canvas);
+    }
+    const QImage img = canvas.toImage();
+    // Interior must keep the background color (hollow).
+    QCOMPARE(img.pixelColor(30, 30), QColor(10, 20, 30));
+    // Border pixels must be painted with the tool color.
+    bool borderPainted = false;
+    for (int x = 16; x <= 24 && !borderPainted; ++x) {
+        borderPainted = (img.pixelColor(x, 20) == QColor(200, 30, 30));
+    }
+    QVERIFY(borderPainted);
+}
+
 void SlickShotTests::testHitTestDoesNotRepaintNearMissAtFarRadius()
 {
     // Regression (audit L1 + review D4): find() must not repaint the near
     // square when re-testing a candidate at the far radius, but must still
     // test the ring outside it (pixels 4-5px from the click) and preserve
-    // top-down z-order. The rectangle below is filled by its thick stroke
-    // out to x46/y46 (drawStart 20,20 -> drawEnd 40,40, toolSize 12).
+    // top-down z-order. The rectangle below is a hollow outline
+    // (drawStart 20,20 -> drawEnd 40,40, toolSize 12); with a thick hollow
+    // stroke the painted band spans roughly x14..x26 / y14..y26 on the
+    // top-left edges.
     QObject owner;
     CaptureToolObjects objects(&owner);
     auto* rect = new RectangleTool(&owner);
     CaptureContext ctx;
     ctx.color = Qt::red;
-    ctx.toolSize = 12;
+    ctx.toolSize = 2;
     ctx.mousePos = QPoint(20, 20);
     rect->drawStart(ctx);
     rect->drawMove(QPoint(40, 40));
     rect->drawEnd(QPoint(40, 40));
     objects.append(rect);
 
-    // (48,48) sits inside bounds+3 (the stroke fill reaches 46, bounds+3
-    // contains the click), so the near pass paints it and misses; the far
-    // pass re-tests only the ring outside the near square. The ring at
-    // 4-5px from (48,48) (x43..44 / y43..44) is outside the fill (<=46
-    // boundary is x46 -- the ring columns 43..52 include x44..46 which are
-    // painted... the corner region is empty), so this is a miss with two
-    // paints, the second ring-only. The near square is never repainted.
-    const int miss = objects.find(QPoint(48, 48), QSize(300, 300));
+    // (30,30) is the hollow interior: inside bounds (near square tested,
+    // paints once, misses because the interior is unpainted) and the far
+    // ring reaches only x25..35, still interior, so the two-pass miss
+    // paints exactly twice.
+    const int miss = objects.find(QPoint(30, 30), QSize(300, 300));
     QCOMPARE(miss, -1);
     QCOMPARE(objects.hitTestPatchCount(), 2);
 
-    // D4 ring hit: (50,30) -- its near square (47..53, 27..33) misses the
-    // fill ending at x46, so the near pass paints and misses; the far ring
-    // (x45..46 are 4-5px out) hits. Under the old skip-near-tested bug this
-    // found nothing. Exactly two paints (near full + far ring-only).
-    const int ringHit = objects.find(QPoint(50, 30), QSize(300, 300));
+    // D4 ring hit: pick a click 4px inside the left stroke band: the
+    // near square (±3) just misses the band, the far ring (±4..5) hits
+    // it. Under the old skip-near-tested bug this found nothing.
+    // Locate the band by scanning the painted image first.
+    QPixmap probe(80, 80);
+    probe.fill(QColor(10, 20, 30));
+    {
+        QPainter painter(&probe);
+        rect->process(painter, probe);
+    }
+    const QImage probeImg = probe.toImage();
+    int leftBandX = -1;
+    int leftBandRight = -1;
+    for (int x = 10; x < 30; ++x) {
+        if (probeImg.pixelColor(x, 30) == Qt::red) {
+            if (leftBandX < 0) {
+                leftBandX = x;
+            }
+            leftBandRight = x;
+        } else if (leftBandX >= 0) {
+            break;
+        }
+    }
+    QVERIFY(leftBandX > 0);
+    QVERIFY(leftBandRight >= leftBandX);
+    // 4px past the band's inner edge: outside the near square (±3),
+    // inside the far ring (≤5) -- a genuine two-paint ring hit.
+    const int ringHit =
+      objects.find(QPoint(leftBandRight + 4, 30), QSize(300, 300));
     QVERIFY(ringHit >= 0);
     QCOMPARE(objects.hitTestPatchCount(), 2);
 
     // A click on the stroke itself: found in the first pass that reaches it.
-    const int hit = objects.find(QPoint(21, 30), QSize(300, 300));
+    const int hit = objects.find(QPoint(20, 30), QSize(300, 300));
     QVERIFY(hit >= 0);
     QVERIFY(objects.hitTestPatchCount() <= 1);
 

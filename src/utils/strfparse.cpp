@@ -23,12 +23,13 @@ std::vector<std::string> split(std::string const& s, char delimiter)
 
 std::vector<char> create_specifier_list()
 {
-
-    std::vector<char> allowed_specifier{ '%', 'Y', 'H', 'a', 'A', 'b', 'B', 'c',
-                                         'C', 'd', 'D', 'e', 'F', 'g', 'G', 'h',
-                                         'H', 'I', 'j', 'm', 'M', 'n', 'p', 'r',
-                                         'R', 'S', 't', 'T', 'u', 'U', 'V', 'w',
-                                         'W', 'x', 'X', 'y', 'Y', 'z', 'Z' };
+    // Static: the list never changes; rebuilding + sorting it on every
+    // save was pure per-call allocation churn.
+    static const std::vector<char> allowed_specifier{
+        '%', 'Y', 'H', 'a', 'A', 'b', 'B', 'c', 'C', 'd', 'D', 'e', 'F',
+        'g', 'G', 'h', 'H', 'I', 'j', 'm', 'M', 'n', 'p', 'r',    'R',
+        'S', 't', 'T', 'u', 'U', 'V', 'w', 'W', 'x', 'X', 'y', 'Y', 'z', 'Z'
+    };
     return allowed_specifier;
 }
 

@@ -188,7 +188,7 @@ static QMap<class QString, QSharedPointer<ValueHandler>>
     OPTION("copyOnDoubleClick"           ,Bool               ( false         )),
     OPTION("uploadClientSecret"          ,String             ( ""               )),
     OPTION("showSelectionGeometry"       , BoundedInt        ( 0, 5, 4       )),
-    OPTION("showSelectionGeometryHideTime", LowerBoundedInt  ( 0, 3000       )),
+    OPTION("showSelectionGeometryHideTime", BoundedInt       ( 0, 600000, 3000 )),
     OPTION("jpegQuality"                 , BoundedInt        ( 0,100,75      )),
     OPTION("reverseArrow"                ,Bool               ( false         )),
     OPTION("arrowStyle"                  ,BoundedInt         ( 0, 1, 0       )),

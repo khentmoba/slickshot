@@ -11,7 +11,8 @@
       "displayName": "Windows (Qt MSVC via CMAKE_PREFIX_PATH)",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_PREFIX_PATH": "$env{CMAKE_PREFIX_PATH}"
       }
     },
     {

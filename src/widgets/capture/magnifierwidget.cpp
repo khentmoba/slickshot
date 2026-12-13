@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QShowEvent>
 #include <cstring>
 
 MagnifierWidget::MagnifierWidget(const QPixmap* p,
@@ -28,9 +29,9 @@ MagnifierWidget::MagnifierWidget(const QPixmap* p,
   }())
   , m_readoutMetrics(m_readoutFont)
 {
-    if (parent) {
-        setFixedSize(parent->width(), parent->height());
-    }
+    // Do not size from the parent here: it may not have its final size
+    // yet (native resize after setScreen()). showEvent() sizes to the
+    // parent then, and CaptureWidget::resizeEvent re-syncs afterwards.
     setAttribute(Qt::WA_TransparentForMouseEvents);
     m_color.setAlpha(130);
 }
@@ -206,9 +207,20 @@ void MagnifierWidget::drawColorReadout(QPainter& painter,
     painter.restore();
 }
 
+void MagnifierWidget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (QWidget* p = parentWidget()) {
+        const QSize parentSize = p->size();
+        if (!parentSize.isEmpty() && size() != parentSize) {
+            setFixedSize(parentSize);
+        }
+    }
+}
+
 void MagnifierWidget::paintEvent(QPaintEvent*)
 {
-    if (m_screenshot == nullptr || m_screenshot->isNull()) {
+    if (m_screenshot == nullptr || m_screenshot->isNull() || size().isEmpty()) {
         return;
     }
     QPainter p(this);

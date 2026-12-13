@@ -94,7 +94,10 @@ const QList<QString>& History::history()
             m_thumbs.append(fileName);
         } else {
             QFile file(path() + fileName);
-            file.remove();
+            if (!file.remove()) {
+                qWarning() << "History: failed to remove overflow preview"
+                           << fileName << ":" << file.errorString();
+            }
         }
     }
     return m_thumbs;

@@ -150,9 +150,11 @@ QString AbstractLogger::messageHeader(Channel channel, Target target)
         messageChannel = "warning";
     } else if (channel == Error) {
         messageChannel = "error";
+    } else {
+        messageChannel = "info";
     }
 
-    if (target == Notification) {
+    if (target == Notification && !messageChannel.isEmpty()) {
         messageChannel[0] = messageChannel[0].toUpper();
         return "SlickShot " + messageChannel;
     } else {
