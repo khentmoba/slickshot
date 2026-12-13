@@ -101,6 +101,10 @@ private:
     QCursor m_idleCentralCursor;
     bool m_ignoreMouse = false;
     float m_aspectRatio = 0.0f;
+    // True once the current drag has a real ratio (captured at press from a
+    // non-empty rect, or seeded from the first establishing Ctrl-drag move
+    // of a brand-new selection). Until then m_aspectRatio is stale.
+    bool m_aspectEstablished = false;
 
     // naming convention for handles
     // T top, B bottom, R Right, L left

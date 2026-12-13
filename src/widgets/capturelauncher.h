@@ -4,7 +4,10 @@
 #pragma once
 
 #include <QDialog>
+#include <QPointer>
 #include <QTimer>
+
+class QScreen;
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -31,6 +34,18 @@ private:
     void connectCaptureSlots() const;
     void disconnectCaptureSlots() const;
     void updateCountdown();
+    // Rebuilds the monitor combo from the live QGuiApplication screens
+    // (preserving the selection by screen identity). Called once at
+    // construction and whenever a screen is added/removed, so a monitor
+    // unplugged while the launcher is open cannot leave a stale index.
+    void refreshMonitorCombo();
+    // Validated monitor index for the current selection; -1 (cursor
+    // monitor) when the stored index no longer exists.
+    int validatedSelectedMonitor() const;
+    // The user's explicit selection by identity (updated on combo
+    // activation), resolved against the CURRENT screen list so a
+    // reorder/removal cannot silently shift it to another monitor.
+    QPointer<QScreen> m_selectedScreen;
 
 private slots:
     void startCapture();

@@ -477,6 +477,13 @@ void CaptureWidget::initButtons()
         }
         b->setColor(m_uiColor);
         b->hide();
+        // CaptureToolButton tolerates a null tool (factory miss), but
+        // CaptureWidget dereferences it unconditionally. Skip BEFORE any
+        // shortcut wiring (the shortcut lambda calls setState(b)) so a
+        // configured shortcut for a missing tool can never reach it.
+        if (b->tool() == nullptr) {
+            continue;
+        }
         // must be enabled for SelectionWidget's eventFilter to work correctly
         b->setAttribute(Qt::WA_NoMousePropagation);
         makeChild(b);
@@ -798,8 +805,29 @@ void CaptureWidget::initHelpMessage()
     m_helpMessage = OverlayMessage::compileFromKeyMap(keyMap);
 }
 
+void CaptureWidget::flushPendingEffects()
+{
+    bool flushedAny = false;
+    for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
+        if (toolItem.isNull()) {
+            continue;
+        }
+        if (toolItem->flushPending()) {
+            flushedAny = true;
+        }
+    }
+    if (flushedAny) {
+        // Non-bumping recompose: the flushed effect installed the live
+        // generation, so this paint must not advance it (D1 loop). Only
+        // when something actually flushed -- a no-pending export keeps the
+        // already-composed screenshot untouched.
+        drawToolsData(true, QRect(), false);
+    }
+}
+
 QPixmap CaptureWidget::pixmap()
 {
+    flushPendingEffects();
     return m_context.selectedScreenshotArea();
 }
 
@@ -2120,6 +2148,12 @@ void CaptureWidget::setState(CaptureToolButton* b)
                 break;
         }
         if (!exportsSelection || !extendedSelection().isEmpty()) {
+            // Exporting action tools (Open App included) snapshot the
+            // screenshot area directly in pressed(); flush pending effect
+            // computes first so they never capture a placeholder.
+            if (exportsSelection) {
+                flushPendingEffects();
+            }
             m_activeTool->pressed(m_context);
         }
         m_activeTool = backup;
@@ -2237,6 +2271,18 @@ void CaptureWidget::handleToolSignal(CaptureTool::Request r)
             }
             break;
         }
+        case CaptureTool::REQ_REPAINT_EFFECT:
+            if (captureFailed()) {
+                break;
+            }
+            // An effect tool finished its background recompute (finding #6):
+            // recompose so the real effect replaces the placeholder. Only
+            // repaint -- do not commit the tool or close the capture.
+            // Non-bumping: the install adopted the live generation, and a
+            // fresh bump here would make its own key miss again (D1 loop).
+            drawToolsData(true, QRect(), false);
+            update();
+            break;
         default:
             break;
     }
@@ -3106,7 +3152,9 @@ void CaptureWidget::updateMagnifierArea()
     m_magnifierArea = area;
 }
 
-void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
+void CaptureWidget::drawToolsData(bool drawSelection,
+                                  const QRect& dirtyRect,
+                                  bool bumpGeneration)
 {
     invalidateDragBase();
 
@@ -3199,7 +3247,7 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
         }
         QPixmap& pixmapItem = m_recomposeScratch;
         m_captureToolObjects.composeRange(
-          pixmapItem, 0, m_captureToolObjects.size(), clip);
+          pixmapItem, 0, m_captureToolObjects.size(), clip, bumpGeneration);
         for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
             if (!toolItem.isNull()) {
                 update(paddedUpdateRect(toolItem->boundingRect()));
@@ -3254,7 +3302,7 @@ void CaptureWidget::drawToolsData(bool drawSelection, const QRect& dirtyRect)
     }
     QPixmap& pixmapItem = m_recomposeScratch;
     m_captureToolObjects.composeRange(
-      pixmapItem, 0, m_captureToolObjects.size());
+      pixmapItem, 0, m_captureToolObjects.size(), QRect(), bumpGeneration);
     QRect composedBounds;
     for (const auto& toolItem : m_captureToolObjects.captureToolObjects()) {
         if (!toolItem.isNull()) {
@@ -3699,9 +3747,10 @@ void CaptureWidget::drawErrorMessage(const QString& msg, QPainter* painter)
     textRect = {
         size().width() - w - 10, size().height() - h - 5, w + 100, h + 100
     };
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
-    // QCursor::pos(QScreen*) tolerates a null screen at best as an
-    // undocumented convenience; ask for the cursor without one instead.
+    // No logging/fallback variant: paintEvent reaches here on every frame
+    // while unfocused/in-error, and a cursor off-screen (or a dead screen)
+    // must not spam qCritical per paint. Null is tolerated below.
+    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreenOrNull();
     const QPoint cursorGlobal =
       currentScreen ? QCursor::pos(currentScreen) : QCursor::pos();
 

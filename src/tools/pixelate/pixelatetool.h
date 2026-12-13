@@ -5,7 +5,9 @@
 
 #include "tools/abstracttwopointtool.h"
 
+#include <QFutureWatcher>
 #include <QImage>
+#include <array>
 
 class PixelateTool : public AbstractTwoPointTool
 {
@@ -20,6 +22,7 @@ public:
 
     CaptureTool* copy(QObject* parent = nullptr) override;
     void process(QPainter& painter, const QPixmap& pixmap) override;
+    bool flushPending() override;
     void drawSearchArea(QPainter& painter, const QPixmap& pixmap) override;
     void paintMousePreview(QPainter& painter,
                            const CaptureContext& context) override;
@@ -62,11 +65,34 @@ private:
     };
 
     void invalidateCache();
+    // Off-thread recompute (finding #6): snapshots the fringe (secure mode)
+    // or the region copy (insecure mode) on the GUI thread, computes on the
+    // thread pool, installs + repaints when it finishes.
+    void scheduleCompute(const QPixmap& pixmap,
+                         const EffectKey& key,
+                         const QRect& selection,
+                         const QRect& selectionScaled,
+                         qreal pixelRatio,
+                         bool useInsecurePixelate);
+    // Thread-safe effect core operating only on QImage inputs (already
+    // snapshotted on the GUI thread). The synchronous computeEffect() and
+    // the background scheduleCompute() share it.
+    static QImage computeEffectImage(const QImage& sourceImage,
+                                     const QRect& selection,
+                                     const QRect& selectionScaled,
+                                     int toolSize,
+                                     qreal pixelRatio,
+                                     bool useInsecurePixelate,
+                                     const std::array<QImage, 4>* fringeImages);
     QImage computeEffect(const QPixmap& pixmap,
                          const QRect& selection,
                          const QRect& selectionScaled,
                          qreal pixelRatio,
                          bool useInsecurePixelate) const;
+    // GUI-thread fringe extraction for the secure path; returns false when
+    // no outside fringe exists (caller falls back to a black effect).
+    std::array<QImage, 4> extractFringe(const QPixmap& pixmap,
+                                        const QRect& selectionScaled) const;
 
     bool m_insecurePixelate = false;
     // True between drawStart and drawEnd: the live-drag preview.
@@ -79,4 +105,19 @@ private:
     bool m_hasEntrySourceKey = false;
     // Compose generation the entry sample belongs to (see process()).
     quint64 m_entryComposeGeneration = 0;
+    // Async recompute state (finding #6): key being computed in the
+    // background; a generation counter discards stale completions.
+    EffectKey m_pendingKey;
+    bool m_pendingCompute = false;
+    quint64 m_computeGeneration = 0;
+    // The in-flight watcher, kept so flushPending() can wait for it.
+    QFutureWatcher<QImage>* m_pendingWatcher = nullptr;
+    // Snapshots kept for the synchronous flush fallback.
+    QImage m_pendingSource;
+    std::array<QImage, 4> m_pendingFringe;
+    QRect m_pendingSelection;
+    QRect m_pendingScaled;
+    int m_pendingSize = 0;
+    qreal m_pendingPixelRatio = 1.0;
+    bool m_pendingInsecure = false;
 };

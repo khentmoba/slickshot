@@ -356,8 +356,14 @@ if( DEFINED ENV{GIT_HASH})
     target_compile_definitions(flameshot PRIVATE FLAMESHOT_GIT_HASH="${FLAMESHOT_GIT_HASH}")
 elseif (GIT_FOUND)
     message("git found: ${GIT_EXECUTABLE} in version     ${GIT_VERSION_STRING}")
-    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD OUTPUT_VARIABLE FLAMESHOT_GIT_HASH)
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+        OUTPUT_VARIABLE FLAMESHOT_GIT_HASH
+        RESULT_VARIABLE GIT_HASH_RESULT
+        ERROR_QUIET)
     string(REGEX REPLACE "\r*\n$" "" FLAMESHOT_GIT_HASH "${FLAMESHOT_GIT_HASH}")
+    if(GIT_HASH_RESULT OR FLAMESHOT_GIT_HASH STREQUAL "")
+        set(FLAMESHOT_GIT_HASH "-")
+    endif()
     target_compile_definitions(flameshot_lib PUBLIC FLAMESHOT_GIT_HASH="${FLAMESHOT_GIT_HASH}")
     target_compile_definitions(flameshot PRIVATE FLAMESHOT_GIT_HASH="${FLAMESHOT_GIT_HASH}")
     message("FLAMESHOT_GIT_HASH: ${FLAMESHOT_GIT_HASH}")

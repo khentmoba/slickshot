@@ -5,6 +5,7 @@
 
 #include "tools/abstracttwopointtool.h"
 
+#include <QFutureWatcher>
 #include <QImage>
 
 class InvertTool : public AbstractTwoPointTool
@@ -20,6 +21,7 @@ public:
 
     CaptureTool* copy(QObject* parent = nullptr) override;
     void process(QPainter& painter, const QPixmap& pixmap) override;
+    bool flushPending() override;
     void drawSearchArea(QPainter& painter, const QPixmap& pixmap) override;
     void paintMousePreview(QPainter& painter,
                            const CaptureContext& context) override;
@@ -61,6 +63,12 @@ private:
     };
 
     void invalidateCache();
+    // Off-thread recompute (finding #6): snapshot the sample, compute the
+    // inversion on the thread pool, and install + repaint when it finishes.
+    void scheduleCompute(const QPixmap& pixmap,
+                         const QRect& selection,
+                         const EffectKey& key,
+                         qreal pixelRatio);
 
     EffectKey m_effectKey;
     QImage m_cachedEffect;
@@ -72,4 +80,14 @@ private:
     bool m_hasEntrySourceKey = false;
     // Compose generation the entry sample belongs to (see process()).
     quint64 m_entryComposeGeneration = 0;
+    // Async recompute state (finding #6): the key currently being computed
+    // in the background, and a generation counter so a stale completion
+    // (after a move/invalidation) is discarded instead of installed.
+    EffectKey m_pendingKey;
+    bool m_pendingCompute = false;
+    quint64 m_computeGeneration = 0;
+    // The in-flight watcher, kept so flushPending() can wait for it.
+    QFutureWatcher<QImage>* m_pendingWatcher = nullptr;
+    // Sample snapshot kept for the synchronous flush fallback.
+    QImage m_pendingSample;
 };

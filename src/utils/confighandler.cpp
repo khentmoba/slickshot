@@ -7,6 +7,7 @@
 #include "utils/valuehandler.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -346,6 +347,59 @@ ConfigHandler::ConfigHandler()
                 m_errorCheckTimer.data(),
                 []() { ConfigHandler().checkAndHandleError(); });
         ensureFileWatched();
+        // Audit (runtimeconfig): editors that save via temp-file+rename
+        // (atomic save) replace the inode; a file-only inotify watch follows
+        // the old inode and is dropped, so fileChanged silently stops firing
+        // for the process lifetime. Also watch the parent directory and
+        // re-arm the file watch (and fire the same change handling) whenever
+        // the directory reports the config appearing/changing.
+        {
+            const QString configDir =
+              QFileInfo(m_settings.fileName()).absolutePath();
+            if (!configDir.isEmpty() &&
+                !m_configWatcher->directories().contains(configDir)) {
+                m_configWatcher->addPath(configDir);
+            }
+        }
+        // Track the last-seen config state so directory-only events (temp
+        // files, unrelated entries) don't fire spurious fileChanged.
+        static QDateTime s_lastSeenMtime;
+        static qint64 s_lastSeenSize = -1;
+        static bool s_lastSeenExists = false;
+        QObject::connect(
+          m_configWatcher.data(),
+          &QFileSystemWatcher::directoryChanged,
+          m_configWatcher.data(),
+          [](const QString& dirPath) {
+              const QString settingsFile = getInstance()->m_settings.fileName();
+              const QString configFile =
+                QDir(dirPath).filePath(QFileInfo(settingsFile).fileName());
+              const QFileInfo info(configFile);
+              const QDateTime mtime =
+                info.exists() ? info.lastModified() : QDateTime();
+              const qint64 sz = info.exists() ? info.size() : -1;
+              if (info.exists() == s_lastSeenExists &&
+                  mtime == s_lastSeenMtime && sz == s_lastSeenSize &&
+                  !info.exists()) {
+                  return; // still absent: nothing changed
+              }
+              if (info.exists() == s_lastSeenExists &&
+                  mtime == s_lastSeenMtime && sz == s_lastSeenSize) {
+                  return; // unchanged content: temp/unrelated entry
+              }
+              s_lastSeenExists = info.exists();
+              s_lastSeenMtime = mtime;
+              s_lastSeenSize = sz;
+              ConfigHandler().ensureFileWatched();
+              // Same handling as a direct file change.
+              m_configErrorsChecked = false;
+              emit getInstance()->fileChanged();
+              if (m_skipNextErrorCheck) {
+                  m_skipNextErrorCheck = false;
+                  return;
+              }
+              m_errorCheckTimer->start();
+          });
         // The context must outlive this first construction: ConfigHandler is
         // often a temporary, and everything the lambda touches is static.
         QObject::connect(m_configWatcher.data(),
@@ -1082,10 +1136,21 @@ void ConfigHandler::ensureFileWatched() const
             file.close();
         }
     }
-    if (m_configWatcher != nullptr && m_configWatcher->files().isEmpty() &&
+    if (m_configWatcher != nullptr &&
         qApp != nullptr // ensures that the organization name can be accessed
     ) {
-        m_configWatcher->addPath(m_settings.fileName());
+        // Re-add when missing (e.g. after an atomic-save rename dropped the
+        // file watch), not only when the list is empty: a stale watch on a
+        // replaced inode would otherwise block re-arming forever.
+        if (!m_configWatcher->files().contains(m_settings.fileName())) {
+            m_configWatcher->addPath(m_settings.fileName());
+        }
+        const QString configDir =
+          QFileInfo(m_settings.fileName()).absolutePath();
+        if (!configDir.isEmpty() &&
+            !m_configWatcher->directories().contains(configDir)) {
+            m_configWatcher->addPath(configDir);
+        }
     }
 }
 

@@ -828,7 +828,13 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     }
 
     // Lock released: convert the copied FP16 frame without serialising
-    // concurrent grabs behind g_captureMutex.
+    // concurrent grabs behind g_captureMutex. The conversion's own band
+    // parallelism already runs off-thread (convertScRgbToSdrWithLut queues
+    // bands on the global pool and only joins them here); keeping this
+    // synchronous preserves every ScreenGrabber caller's contract (they
+    // need the pixmap immediately to position the overlay). The remaining
+    // activation-path cost is the DXGI frame wait, already mitigated by
+    // the daemon warm-up (a ready duplication waits 0 ms).
     const QImage image =
       convertScRgbToSdrWithLut(attempt.frame.fp16.data(),
                                static_cast<qsizetype>(attempt.frame.rowBytes),

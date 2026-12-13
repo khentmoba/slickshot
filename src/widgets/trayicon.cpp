@@ -26,6 +26,15 @@ TrayIcon::TrayIcon(QObject* parent)
     initMenu();
     initScreenMenu();
 
+    // Refresh the screen submenu when displays change, so a hot-plugged
+    // or removed monitor is reflected without waiting for the next open.
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen*) {
+        initScreenMenu();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen*) {
+        initScreenMenu();
+    });
+
     setToolTip(QStringLiteral("SlickShot"));
 #if defined(Q_OS_MACOS)
     // Because of the following issues on MacOS "Catalina":
@@ -273,15 +282,18 @@ void TrayIcon::initScreenMenu()
                                       .arg(geom.height());
 
         QAction* screenAction = m_screenMenu->addAction(screenDescription);
-        connect(screenAction, &QAction::triggered, this, [this, i]() {
+        // Capture the screen POINTER, not the index: a reorder/removal in
+        // the deferral window must not drift to a different monitor (D8).
+        connect(screenAction, &QAction::triggered, this, [this, screen]() {
 #if defined(Q_OS_WIN)
             // Wait and hide the menu
             QTimer::singleShot(
-              60, this, [this, i]() { startGuiCaptureOnScreen(i); });
+              60, this, [this, screen]() { startGuiCaptureOnScreen(screen); });
 #else
             // Wait and hide the menu
-            QTimer::singleShot(
-              100, this, [this, i]() { startGuiCaptureOnScreen(i); });
+            QTimer::singleShot(100, this, [this, screen]() {
+                startGuiCaptureOnScreen(screen);
+            });
 #endif
         });
     }
@@ -300,6 +312,26 @@ void TrayIcon::startGuiCapture()
 #endif
 }
 
+int TrayIcon::validatedScreenIndex(int screenIndex) const
+{
+    return (screenIndex >= 0 && screenIndex < QGuiApplication::screens().size())
+             ? screenIndex
+             : -1;
+}
+
+int TrayIcon::validatedScreenIndex(QScreen* screen) const
+{
+    if (screen == nullptr) {
+        return -1;
+    }
+    return QGuiApplication::screens().indexOf(screen);
+}
+
+void TrayIcon::startGuiCaptureOnScreen(QScreen* screen)
+{
+    startGuiCaptureOnScreen(validatedScreenIndex(screen));
+}
+
 void TrayIcon::startGuiCaptureOnScreen(int screenIndex)
 {
 #if defined(Q_OS_WIN)
@@ -307,6 +339,9 @@ void TrayIcon::startGuiCaptureOnScreen(int screenIndex)
 #else
     CaptureRequest req(CaptureRequest::GRAPHICAL_MODE);
 #endif
-    req.setSelectedMonitor(screenIndex);
+    // The index was captured when the menu item was triggered; a monitor
+    // removed in the deferral window must fall back to the cursor screen
+    // instead of aborting the capture.
+    req.setSelectedMonitor(validatedScreenIndex(screenIndex));
     Flameshot::instance()->requestCapture(req);
 }

@@ -215,7 +215,12 @@ private:
     // composite of the outgoing object list, only that rect is recomposed;
     // otherwise the whole screenshot is rebuilt from origScreenshot.
     void drawToolsData(bool drawSelection = true,
-                       const QRect& dirtyRect = QRect());
+                       const QRect& dirtyRect = QRect(),
+                       bool bumpGeneration = true);
+    // Flushes every layer tool's pending background effect work
+    // synchronously and recomposes, so export never captures a
+    // placeholder. Called from pixmap()/closeEvent paths via pixmap().
+    void flushPendingEffects();
     void drawGrid(QPainter& painter);
     void drawCrosshairLines(QPainter& painter);
     void updateCrosshairStrips(const QPoint& pos);

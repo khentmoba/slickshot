@@ -26,6 +26,12 @@ private:
 
     void startGuiCapture();
     void startGuiCaptureOnScreen(int screenIndex);
+    void startGuiCaptureOnScreen(class QScreen* screen);
+    // Re-resolves a screen index captured at menu-trigger time against the
+    // live screen list; falls back to the cursor screen when stale (a
+    // monitor was unplugged/reordered in the deferral window).
+    int validatedScreenIndex(int screenIndex) const;
+    int validatedScreenIndex(class QScreen* screen) const;
 
     QMenu* m_menu{ nullptr };
     QMenu* m_screenMenu{ nullptr };

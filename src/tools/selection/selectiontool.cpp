@@ -48,7 +48,7 @@ void SelectionTool::process(QPainter& painter, const QPixmap& pixmap)
     Q_UNUSED(pixmap)
     painter.setPen(
       QPen(color(), size(), Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
-    painter.drawRect(QRect(points().first, points().second));
+    painter.drawRect(QRect(points().first, points().second).normalized());
 }
 
 void SelectionTool::pressed(CaptureContext& context)
