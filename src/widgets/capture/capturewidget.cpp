@@ -1698,7 +1698,13 @@ void CaptureWidget::selectWindowAt(const QPoint& pos)
     m_selection->setGeometry(local);
     m_selection->show();
     m_context.selection = extendedRect(local);
+    // Guard: geometrySettled may close this widget (ACCEPT_ON_SELECT --
+    // instant capture); the tail below must not run on freed memory.
+    const QPointer<CaptureWidget> self(this);
     emit m_selection->geometrySettled();
+    if (self.isNull()) {
+        return;
+    }
     updateSelectionState();
     updateCursor();
 }
@@ -3749,6 +3755,9 @@ void CaptureWidget::cancel()
     }
     if (m_selection) {
         m_selection->hide();
+        // No lifetime guard needed here (unlike the other emit sites): the
+        // just-hidden selection bars the handler's ACCEPT_ON_SELECT close
+        // branch (isVisibleTo check), and nothing follows the emit.
         emit m_selection->geometrySettled();
     }
 }
