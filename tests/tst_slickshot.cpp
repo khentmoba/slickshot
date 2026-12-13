@@ -1267,14 +1267,15 @@ void SlickShotTests::testTextConfigSeedingDoesNotResetFont()
     QVERIFY(spy.isValid());
     auto* combo = conf->findChild<QComboBox*>();
     QVERIFY(combo != nullptr);
+    const QString before = combo->currentText();
     // Seed with a family that is not in QFontDatabase::families():
-    // must stay silent and leave the selection untouched.
+    // must stay silent and leave the selection untouched (on a
+    // font-equipped machine that means keeping the seeded valid
+    // selection, not clearing it).
     conf->setFontFamily(QStringLiteral("SlickShotNonexistentFamilyXYZ"));
     QCoreApplication::processEvents();
     QCOMPARE(spy.size(), 0);
-    QVERIFY(combo->currentText().isEmpty() ||
-            combo->currentText() ==
-              QStringLiteral("SlickShotNonexistentFamilyXYZ"));
+    QCOMPARE(combo->currentText(), before);
     // A valid reseed (a family present in the combo) must still emit.
     const QStringList families = QFontDatabase::families();
     if (!families.isEmpty()) {
