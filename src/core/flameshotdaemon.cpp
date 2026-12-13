@@ -347,6 +347,19 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
 #endif
 }
 
+bool FlameshotDaemon::copyToClipboard(const QPixmap& capture,
+                                      const QByteArray& pngBytes)
+{
+    if (instance()) {
+        return instance()->attachScreenshotToClipboard(
+          capture, pngBytes, false);
+    }
+    // No local instance: the IPC/local paths below cannot reuse the
+    // bytes (the receiver needs the pixmap; the local fallback writes
+    // through saveToClipboard()), so delegate to the pixmap-only entry.
+    return copyToClipboard(capture);
+}
+
 bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
 {
     if (instance()) {
@@ -530,6 +543,15 @@ void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
                       "null capture";
         return;
     }
+    // Cap concurrent pins (see kMaxPins): close oldest beyond the cap.
+    while (s_localPins.size() >= kMaxPins) {
+        QWidget* oldest = s_localPins.constFirst();
+        s_localPins.removeFirst();
+        if (oldest != nullptr) {
+            QObject::disconnect(oldest, &QObject::destroyed, qApp, nullptr);
+            oldest->deleteLater();
+        }
+    }
     auto* pin = new PinWidget(capture, geometry);
     s_localPins.append(pin);
     QObject::connect(
@@ -706,6 +728,21 @@ void FlameshotDaemon::attachPin(const QPixmap& pixmap, QRect geometry)
           << "FlameshotDaemon: refusing to pin a null capture (attachPin)";
         return;
     }
+    // Cap concurrent pins (see kMaxPins): evict oldest beyond the cap.
+    // deleteLater (never a synchronous delete): an IPC pin can arrive
+    // re-entrantly while the oldest pin's modal context menu is on the
+    // stack, and deleting it under its own member function would crash.
+    // removeFirst() here takes the evicted pin out of accounting now;
+    // its destroyed() handler's removeOne() then no-ops. The loop evicts
+    // exactly enough pins to make room for the one being added.
+    while (m_widgets.size() >= kMaxPins && !m_widgets.isEmpty()) {
+        QWidget* oldest = m_widgets.constFirst();
+        m_widgets.removeFirst();
+        if (oldest != nullptr) {
+            oldest->close();
+            oldest->deleteLater();
+        }
+    }
     auto* pinWidget = new PinWidget(pixmap, geometry);
     m_widgets.append(pinWidget);
     connect(pinWidget, &QObject::destroyed, this, [=, this]() {
@@ -757,6 +794,21 @@ void FlameshotDaemon::editPin(PinWidget& existing)
             pinPtr->close();
         }
     });
+}
+
+bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
+                                                  const QByteArray& pngBytes,
+                                                  bool remoteReceiver)
+{
+    QClipboard* clipboard = QApplication::clipboard();
+    clipboard->blockSignals(true);
+    const bool ok = remoteReceiver ? writeCaptureToClipboard(pixmap)
+                                   : saveToClipboardBytes(pixmap, pngBytes);
+    clipboard->blockSignals(false);
+    if (ok) {
+        m_hostingClipboard = true;
+    }
+    return ok;
 }
 
 bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
@@ -1048,8 +1100,10 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
         return;
     }
 
-    QByteArray messageCopy = message;
-    QBuffer buffer(&messageCopy);
+    // Stream from the received buffer in place: `message` is a parameter
+    // owned by this slot, so the old `messageCopy` was a second full-size
+    // copy of every clipboard payload before the QDataStream even read it.
+    QBuffer buffer(const_cast<QByteArray*>(&message));
     buffer.open(QIODevice::ReadOnly);
     QDataStream stream(&buffer);
     stream.setVersion(kIpcStreamVersion);

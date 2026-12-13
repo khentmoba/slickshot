@@ -95,16 +95,65 @@ Section "un.Uninstall"
 
   ; Undo the Windows integration the app turns on. Leaving these behind would
   ; keep pointing Windows at a SlickShot copy that no longer exists.
-  DeleteRegValue HKCU "Control Panel\Keyboard" "PrintScreenKeyForSnippingEnabled"
-  DeleteRegKey HKCU "Software\Classes\ms-screenclip"
+  ;
+  ; Ownership-checked, mirroring SnippingToolManager::restoreSnippingTool():
+  ; another snipping replacement may have claimed ms-screenclip or the App
+  ; Paths entries since SlickShot installed; deleting those unconditionally
+  ; would break the other tool. Only delete an entry when its command
+  ; points at this install's flameshot.exe (quoted-path prefix match,
+  ; case-insensitive -- the runtime writes the path quoted, and
+  ; commandMatchesAppPath also accepts the bare path followed by a space).
+  ;
+  ; PrintScreenKeyForSnippingEnabled is a plain 0/1 toggle with no owner to
+  ; match, so it is deleted only when some other component provably pointed
+  ; at us in this same uninstall (same rule as the runtime restore).
+  StrCpy $0 "$INSTDIR\${APP_EXE}"
+  StrCpy $1 "0" ; anyOurs
+
+  ; ms-screenclip protocol handler: ours only if its open command points at us.
+  ReadRegStr $2 HKCU "Software\Classes\ms-screenclip\shell\open\command" ""
+  StrCmp $2 '"$0" gui "%1"' clip_ours
+  StrCmp $2 '"$0"' clip_ours
+  StrCmp $2 '$0 gui "%1"' clip_ours
+  StrCmp $2 '$0' clip_ours
+  Goto clip_done
+  clip_ours:
+    StrCpy $1 "1"
+    DeleteRegKey HKCU "Software\Classes\ms-screenclip"
+  clip_done:
+
+  ; SlickShot's own ProgID / capabilities / RegisteredApplications value
+  ; live under SlickShot-specific names no other tool owns, so they are
+  ; always removed.
   DeleteRegKey HKCU "Software\Classes\SlickShot.ms-screenclip"
   DeleteRegKey HKCU "Software\SlickShot"
   DeleteRegValue HKCU "Software\RegisteredApplications" "SlickShot"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\SnippingTool.exe"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\ScreenClippingHost.exe"
+
+  ; App Paths: delete each entry only when its own command pointed at us.
+  ReadRegStr $4 HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\SnippingTool.exe" ""
+  StrCmp $4 '"$0"' snip_ours
+  StrCmp $4 '$0' snip_ours
+  Goto snip_done
+  snip_ours:
+    StrCpy $1 "1"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\SnippingTool.exe"
+  snip_done:
+  ReadRegStr $4 HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\ScreenClippingHost.exe" ""
+  StrCmp $4 '"$0"' host_ours
+  StrCmp $4 '$0' host_ours
+  Goto host_done
+  host_ours:
+    StrCpy $1 "1"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\ScreenClippingHost.exe"
+  host_done:
+
+  ; flameshot.exe App Path + Run values are SlickShot's own names.
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\flameshot.exe"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SlickShot"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Flameshot"
+
+  StrCmp $1 "1" 0 +2
+  DeleteRegValue HKCU "Control Panel\Keyboard" "PrintScreenKeyForSnippingEnabled"
 
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\include"

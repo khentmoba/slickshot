@@ -282,11 +282,13 @@ bool GlobalShortcutFilter::registerOneHotkey(int id,
 {
     const bool ok = RegisterHotKey(NULL, id, modifiers | MOD_NOREPEAT, vk) ||
                     RegisterHotKey(NULL, id, modifiers, vk);
+    // Capture the error before the stream insertions below (which may call
+    // Win32 themselves and overwrite the thread's last-error).
+    const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
     if (!ok && !s_hotkeyWarned[id - 1]) {
         s_hotkeyWarned[id - 1] = true;
         qWarning() << "Flameshot:" << label
-                   << "hotkey could not be registered (error " << GetLastError()
-                   << ")";
+                   << "hotkey could not be registered (error " << err << ")";
     }
     if (ok) {
         s_hotkeyWarned[id - 1] = false;
@@ -316,9 +318,10 @@ void GlobalShortcutFilter::reinstallHookOnly()
         s_keyboardHook = SetWindowsHookEx(
           WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
         if (s_keyboardHook == nullptr) {
+            const DWORD err = GetLastError();
             qWarning() << "Flameshot: low-level keyboard hook could not be "
                           "installed (error "
-                       << GetLastError() << ")";
+                       << err << ")";
             s_winShiftSConsumed = false;
             s_prntScrConsumed = false;
         }
@@ -342,9 +345,10 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
             s_keyboardHook = SetWindowsHookEx(
               WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
             if (s_keyboardHook == nullptr) {
+                const DWORD err = GetLastError();
                 qWarning() << "Flameshot: low-level keyboard hook could not "
                               "be installed (error "
-                           << GetLastError() << ")";
+                           << err << ")";
                 s_winShiftSConsumed = false;
                 s_prntScrConsumed = false;
             }

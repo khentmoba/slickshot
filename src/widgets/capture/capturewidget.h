@@ -114,6 +114,11 @@ public:
     // was present and cleared. Public so tests can prove the ghost-clear
     // path fires instead of leaving the rect bookkeeping behind.
     bool clearStalePreviewForTest();
+    // Test seams for the undo volume guard (audit F4): drive one commit
+    // the way pushToolToStack() does, and read the retained-volume
+    // estimate. Public like clearStalePreviewForTest()/dirtyRecomposeCount().
+    void pushUndoStateForTest();
+    qint64 undoRetainedVolumeForTest() const;
 
     // Blank border, in logical pixels, around a grid tile. Public so tests can
     // place a tile the same way drawGrid does.
@@ -148,6 +153,8 @@ private:
     // every event/slot instead of dereferencing null members.
     bool captureFailed() const { return m_captureFailed; }
     void pushObjectsStateToUndoStack();
+    // (Undo test seams and the retained-volume estimator live with
+    // ModificationCommand; see the public section above.)
     void releaseActiveTool();
     void uncheckActiveTool();
     int selectToolItemAtPos(const QPoint& pos);

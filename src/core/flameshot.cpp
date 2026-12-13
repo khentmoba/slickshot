@@ -1042,12 +1042,32 @@ void Flameshot::exportCapture(const QPixmap& capture,
                             << xText << yText << "\n";
     }
 
-    bool saveFailed = false;
-    if (tasks & CR::PRINT_RAW) {
-        QByteArray byteArray;
-        QBuffer buffer(&byteArray);
+    // Encode once: the raw task's PNG bytes are reused by the file save
+    // and the save-after-copy tail instead of a second (and third)
+    // full-image encode on the completion path. Encoded lazily only when
+    // a task can consume the bytes (raw output, or a PNG file save).
+    QByteArray pngBytes;
+    const bool wantBytes =
+      (tasks & CR::PRINT_RAW) ||
+      ((tasks & CR::SAVE) &&
+       (req.path().isEmpty() ||
+        path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)));
+    const auto ensurePngBytes = [&]() -> bool {
+        if (!pngBytes.isEmpty()) {
+            return true;
+        }
+        QBuffer buffer(&pngBytes);
         if (!buffer.open(QIODevice::WriteOnly) ||
             !capture.save(&buffer, "PNG")) {
+            pngBytes.clear();
+            return false;
+        }
+        return true;
+    };
+
+    bool saveFailed = false;
+    if (tasks & CR::PRINT_RAW) {
+        if (!ensurePngBytes()) {
             AbstractLogger::error()
               << QObject::tr("Unable to encode raw PNG capture.");
             saveFailed = true;
@@ -1058,7 +1078,7 @@ void Flameshot::exportCapture(const QPixmap& capture,
 #endif
             QFile file;
             if (!file.open(stdout, QIODevice::WriteOnly) ||
-                file.write(byteArray) != byteArray.size()) {
+                file.write(pngBytes) != pngBytes.size()) {
                 AbstractLogger::error()
                   << QObject::tr("Unable to write raw PNG capture to stdout.");
                 saveFailed = true;
@@ -1070,18 +1090,32 @@ void Flameshot::exportCapture(const QPixmap& capture,
     if (tasks & CR::SAVE) {
         if (req.path().isEmpty()) {
             // A cancelled save dialog means nothing was saved; report it
-            // like a failed path save instead of claiming success.
-            saveFailed = !saveToFilesystemGUI(capture);
+            // like a failed path save instead of claiming success. The
+            // dialog writes the already-encoded bytes when the confirmed
+            // extension is PNG (see saveToFilesystemGUIBytes).
+            const QByteArray& bytes =
+              (wantBytes && ensurePngBytes()) ? pngBytes : QByteArray();
+            saveFailed =
+              !saveToFilesystemGUIBytes(capture, bytes, ShowSaveFileDialog);
         } else {
             // Evaluate the save first: `saveFailed || !save...` would
             // short-circuit and skip the requested file save when an
-            // earlier task (e.g. raw) already failed.
-            saveFailed = !saveToFilesystem(capture, path) || saveFailed;
+            // earlier task (e.g. raw) already failed. The PNG-bytes
+            // variant reuses the raw encode when the target is PNG.
+            const QByteArray& bytes =
+              (wantBytes && ensurePngBytes()) ? pngBytes : QByteArray();
+            saveFailed =
+              !saveToFilesystemBytes(capture, bytes, path) || saveFailed;
         }
     }
 
     if (tasks & CR::COPY) {
-        if (!FlameshotDaemon::copyToClipboard(capture)) {
+        // Through the daemon-aware copy: a local instance keeps the
+        // save-after-copy tail (which reuses the bytes encode above when
+        // one exists), while the IPC path serializes the pixmap as before.
+        const QByteArray& bytes =
+          (!pngBytes.isEmpty()) ? pngBytes : QByteArray();
+        if (!FlameshotDaemon::copyToClipboard(capture, bytes)) {
             AbstractLogger::error()
               << QObject::tr("Unable to copy capture to clipboard.");
             saveFailed = true;
