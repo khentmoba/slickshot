@@ -22,12 +22,17 @@ bool saveToFilesystemBytes(const QPixmap& capture,
                            const QString& path,
                            const QString& messagePrefix = "");
 QString ShowSaveFileDialog(const QString& title, const QString& directory);
-bool saveToClipboardMime(const QPixmap& capture, const QString& imageType);
+bool saveToClipboardMime(const QPixmap& capture,
+                         const QString& imageType,
+                         const QByteArray& preencodedPngBytes = {});
 // Clipboard write only (no notification, no save-after-copy file): used by
 // the daemon receiver, whose sender already performed those side effects
 // locally -- running them again would duplicate the notification and (with
-// saveAfterCopy) write a second renumbered file.
-bool writeCaptureToClipboard(const QPixmap& capture);
+// saveAfterCopy) write a second renumbered file. preencodedPngBytes (when
+// non-empty) is the export's pool encode, reused by the PNG mime paths
+// instead of a second synchronous encode (audit P2).
+bool writeCaptureToClipboard(const QPixmap& capture,
+                             const QByteArray& preencodedPngBytes = {});
 bool saveToClipboard(const QPixmap& capture);
 // GNOME Wayland: keeps the widget alive until clipboard data is fetched
 bool saveToClipboardGnomeWorkaround(const QPixmap& pixmap, QWidget* keepAlive);

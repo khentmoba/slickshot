@@ -829,7 +829,12 @@ bool FlameshotDaemon::attachScreenshotToClipboard(const QPixmap& pixmap,
 {
     QClipboard* clipboard = QApplication::clipboard();
     clipboard->blockSignals(true);
-    const bool ok = remoteReceiver ? writeCaptureToClipboard(pixmap)
+    // Audit (P2/D6): the local-instance path reuses the export's
+    // pool-encoded bytes (saveToClipboardBytes). The remote receiver
+    // forwards them too, but no in-tree IPC sender streams the bytes
+    // (both receivers use the pixmap-only overload), so remote copies
+    // re-encode as before -- correct output, no cross-process reuse.
+    const bool ok = remoteReceiver ? writeCaptureToClipboard(pixmap, pngBytes)
                                    : saveToClipboardBytes(pixmap, pngBytes);
     clipboard->blockSignals(false);
     if (ok) {

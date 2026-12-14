@@ -580,11 +580,22 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
     if (!beginCapture()) {
         return;
     }
+    // Audit (B2): same released-flag guard as gui(). A PNG export with a
+    // null owner defers: the encode runs on the pool and captureTaken/
+    // captureFailed land from the completion callback, after this
+    // function returns -- the guard must stay claimed until then (see
+    // deferNullOwnerRelease()).
     struct CaptureGuard
     {
         Flameshot* self = nullptr;
-        ~CaptureGuard() { self->endCapture(); }
-    } guard{ this };
+        bool released = false;
+        ~CaptureGuard()
+        {
+            if (self != nullptr && !released) {
+                self->endCapture();
+            }
+        }
+    } guard{ this, false };
 
     // Audit D18: cache the verdict (see gui()).
     const ConfigResolution resolution = resolveAnyConfigErrors();
@@ -660,7 +671,7 @@ void Flameshot::screen(CaptureRequest req, const int screenNumber)
             if (req.tasks() & CaptureRequest::PIN) {
                 req.addPinTask(selection);
             }
-            exportCapture(p, selection, req);
+            exportCapture(p, selection, req, &guard.released);
             return;
         }
     }
@@ -672,11 +683,18 @@ void Flameshot::full(const CaptureRequest& req)
     if (!beginCapture()) {
         return;
     }
+    // Audit (B2): released-flag guard (see screen()).
     struct CaptureGuard
     {
         Flameshot* self = nullptr;
-        ~CaptureGuard() { self->endCapture(); }
-    } guard{ this };
+        bool released = false;
+        ~CaptureGuard()
+        {
+            if (self != nullptr && !released) {
+                self->endCapture();
+            }
+        }
+    } guard{ this, false };
 
     // Audit D18: cache the verdict (see gui()).
     const ConfigResolution resolution = resolveAnyConfigErrors();
@@ -707,7 +725,7 @@ void Flameshot::full(const CaptureRequest& req)
     }
     if (ok) {
         QRect selection; // `flameshot full` does not support region selection
-        exportCapture(p, selection, req);
+        exportCapture(p, selection, req, &guard.released);
     } else {
         emit captureFailed();
     }
@@ -718,11 +736,18 @@ void Flameshot::instantCapture(const CaptureRequest& req)
     if (!beginCapture()) {
         return;
     }
+    // Audit (B2): released-flag guard (see screen()).
     struct CaptureGuard
     {
         Flameshot* self = nullptr;
-        ~CaptureGuard() { self->endCapture(); }
-    } guard{ this };
+        bool released = false;
+        ~CaptureGuard()
+        {
+            if (self != nullptr && !released) {
+                self->endCapture();
+            }
+        }
+    } guard{ this, false };
 
     // Audit D18: cache the verdict (see gui()).
     const ConfigResolution resolution = resolveAnyConfigErrors();
@@ -764,7 +789,7 @@ void Flameshot::instantCapture(const CaptureRequest& req)
         }
     }
 
-    exportCapture(capture, selection, req);
+    exportCapture(capture, selection, req, &guard.released);
 }
 
 void Flameshot::launcher()
@@ -1077,7 +1102,8 @@ void Flameshot::exportCaptureWithPng(const QPixmap& capture,
                                      const QRect& selection,
                                      const CaptureRequest& req)
 {
-    exportCaptureWithPngImpl(capture, pngBytes, selection, req, nullptr);
+    exportCaptureWithPngImpl(
+      capture, pngBytes, selection, req, nullptr, nullptr);
 }
 
 void Flameshot::markPendingExport(QWidget* widget)
@@ -1091,14 +1117,15 @@ void Flameshot::exportCaptureWithPng(const QPixmap& capture,
                                      const CaptureRequest& req,
                                      QWidget* owner)
 {
-    exportCaptureWithPngImpl(capture, pngBytes, selection, req, owner);
+    exportCaptureWithPngImpl(capture, pngBytes, selection, req, owner, nullptr);
 }
 
 void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
                                          const QByteArray& pngBytes,
                                          const QRect& selection,
                                          const CaptureRequest& req,
-                                         QWidget* owner)
+                                         QWidget* owner,
+                                         bool* deferredToCaller)
 {
     using CR = CaptureRequest;
     if (capture.isNull()) {
@@ -1134,18 +1161,38 @@ void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
         // (hidden, delete-on-close detached) until the encode lands so
         // beginCapture is not released mid-export and no second capture
         // can start under the late completion; close it from the
-        // callback. A null owner (screen/full/instant) defers to those
-        // callers' CaptureGuard, which now covers this async window.
-        const QImage image = capture.toImage();
+        // callback. A null owner (screen/full/instant) was previously
+        // assumed covered by those callers' CaptureGuard -- it was not:
+        // the guard is a stack object destroyed when the entry point
+        // returns, which clears m_captureInProgress the moment the
+        // encode is merely scheduled (audit B2). The out-param now
+        // reports the deferral so the caller keeps its guard flag set,
+        // and the completion callback releases it after dispatch.
         auto* watcher = new QFutureWatcher<QByteArray>(this);
         const QPointer<QWidget> ownerGuard(owner);
+        // Audit (P1): hide the owner and claim the pending flag BEFORE
+        // the full-image toImage() conversion below, so the frozen
+        // overlay disappears immediately instead of staying visible
+        // through a ~10-30 ms (4K) GUI-thread readback. toImage()
+        // itself stays on the GUI thread (QPixmap is not thread-safe).
         if (owner) {
             owner->setAttribute(Qt::WA_DeleteOnClose, false);
             owner->hide();
             m_pendingExportOwner = owner;
         }
+        // Audit (D3): capture the release ownership at schedule time.
+        // The completion callback releases the flag only when this call
+        // actually deferred to a caller guard -- legacy null-owner
+        // entries (deferredToCaller == nullptr) own their guard
+        // themselves, and an unguarded endCapture() there could clear a
+        // flag a newer capture has since reclaimed.
+        const bool ownsRelease = deferredToCaller != nullptr;
+        if (ownsRelease) {
+            *deferredToCaller = true;
+        }
+        const QImage image = capture.toImage();
         const auto finish =
-          [this, capture, selection, req, watcher, ownerGuard]() {
+          [this, capture, selection, req, watcher, ownerGuard, ownsRelease]() {
               const QByteArray encoded = watcher->result();
               watcher->deleteLater();
               // Review D11: clear the pending flag only AFTER dispatch and
@@ -1159,6 +1206,14 @@ void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
               if (ownerGuard) {
                   ownerGuard->setAttribute(Qt::WA_DeleteOnClose, true);
                   ownerGuard->close();
+              } else if (ownsRelease) {
+                  // Audit (B2/D3): null owner that deferred to a caller
+                  // guard -- release the capture flag the guard held
+                  // open for this async window. exportCapture() above
+                  // already emitted captureTaken/captureFailed, so
+                  // one-shot CLI waiters are released before the flag
+                  // clears. Legacy null-owner entries never reach here.
+                  endCapture();
               }
           };
         connect(watcher, &QFutureWatcher<QByteArray>::finished, this, finish);
@@ -1188,6 +1243,22 @@ void Flameshot::exportCapture(const QPixmap& capture,
                               const CaptureRequest& req)
 {
     exportCaptureWithPng(capture, {}, selection, req);
+}
+
+void Flameshot::exportCapture(const QPixmap& capture,
+                              const QRect& selection,
+                              const CaptureRequest& req,
+                              bool* guardReleased)
+{
+    // Audit (B2): null-owner entry points (screen/full/instant) pass their
+    // CaptureGuard's released flag so a deferred pool encode keeps the
+    // capture-in-progress claim until the completion dispatch.
+    if (guardReleased != nullptr) {
+        exportCaptureWithPngImpl(
+          capture, {}, selection, req, nullptr, guardReleased);
+    } else {
+        exportCaptureWithPng(capture, {}, selection, req);
+    }
 }
 
 void Flameshot::exportCapture(const QPixmap& capture,
