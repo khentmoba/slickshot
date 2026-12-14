@@ -19,8 +19,10 @@ DesktopFileParser::DesktopFileParser()
     m_localeDescription = QStringLiteral("Comment[%1]").arg(locale);
     m_localeNameShort = QStringLiteral("Name[%1]").arg(localeShort);
     m_localeDescriptionShort = QStringLiteral("Comment[%1]").arg(localeShort);
-    m_defaultIcon =
-      QIcon::fromTheme(QStringLiteral("application-x-executable"));
+    // Audit (review D1): no QIcon member here. The parser now runs on a
+    // worker thread (AppLauncherWidget scan) and QIcon construction is
+    // GUI-thread-only; icons are resolved on the GUI thread from the
+    // stored iconName instead.
 }
 
 DesktopAppData DesktopFileParser::parseDesktopFile(const QString& fileName,

@@ -61,6 +61,5 @@ private:
     QString m_localeNameShort;
     QString m_localeDescriptionShort;
 
-    QIcon m_defaultIcon;
     QVector<DesktopAppData> m_appList;
 };

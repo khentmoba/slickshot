@@ -138,9 +138,13 @@ QVariant Color::representation(const QVariant& val)
     // 7 chars), so the 9-char #AARRGGBB rotation below could never fire
     // for a QColor input and any non-opaque color silently lost its alpha
     // when written to the config file. Read the color directly instead.
+    // Audit (review D4): only a typed QColor takes the rotation path. A
+    // string/invalid input is returned untouched so the setValue write
+    // gate (check(representation(v))) rejects garbage instead of the
+    // rotation laundering it into a plausible-looking color name.
     QColor color = val.value<QColor>();
     if (!color.isValid()) {
-        color = QColor(val.toString());
+        return val.toString();
     }
     if (color.alpha() != 0xff) {
         // Convert #AARRGGBB (QColor) to #RRGGBBAA (flameshot), the exact

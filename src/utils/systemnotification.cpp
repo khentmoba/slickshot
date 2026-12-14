@@ -3,6 +3,7 @@
 #include "utils/confighandler.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QUrl>
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusConnection>
@@ -19,31 +20,47 @@ namespace {
 // a fresh QDBusInterface plus a synchronous isServiceRegistered() probe
 // on every "capture saved" (and a log line on every miss). With a wedged
 // or absent bus that probe could stall the GUI thread for the DBus
-// timeout after each capture. Cache the interface for the process: probe
-// once, warn once, and keep only the per-message validity check. The
+// timeout after each capture. Cache a successfully probed interface for
+// the process and keep only the per-message validity check. The
 // interface is parented to a heap QObject that lives for the process; the
 // session bus connection it references is a process-lifetime singleton.
+// Audit (review D2): a missing service at first use must not be cached
+// forever -- a long-lived daemon would then never notify again once the
+// service appears. A null result is re-probed, throttled to once per
+// minute, and warned about only once.
 QDBusInterface* cachedNotificationInterface()
 {
-    static QDBusInterface* iface = []() -> QDBusInterface* {
-        auto bus = QDBusConnection::sessionBus();
-        auto* connectionInterface = bus.interface();
-        const QString service = QStringLiteral("org.freedesktop.Notifications");
-        if (connectionInterface != nullptr &&
-            connectionInterface->isServiceRegistered(service)) {
-            return new QDBusInterface(
-              service,
-              QStringLiteral("/org/freedesktop/Notifications"),
-              QStringLiteral("org.freedesktop.Notifications"),
-              bus);
-        }
+    static QDBusInterface* iface = nullptr;
+    static qint64 lastProbeMs = 0;
+    static bool warned = false;
+    if (iface != nullptr) {
+        return iface;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (lastProbeMs != 0 && now - lastProbeMs < 60'000) {
+        return nullptr;
+    }
+    lastProbeMs = now;
+    auto bus = QDBusConnection::sessionBus();
+    auto* connectionInterface = bus.interface();
+    const QString service = QStringLiteral("org.freedesktop.Notifications");
+    if (connectionInterface != nullptr &&
+        connectionInterface->isServiceRegistered(service)) {
+        iface =
+          new QDBusInterface(service,
+                             QStringLiteral("/org/freedesktop/Notifications"),
+                             QStringLiteral("org.freedesktop.Notifications"),
+                             bus);
+        return iface;
+    }
+    if (!warned) {
+        warned = true;
         AbstractLogger::warning(AbstractLogger::Stderr |
                                 AbstractLogger::LogFile)
           << SystemNotification::tr(
                "No DBus System Notification service found");
-        return nullptr;
-    }();
-    return iface;
+    }
+    return nullptr;
 }
 } // namespace
 #endif
