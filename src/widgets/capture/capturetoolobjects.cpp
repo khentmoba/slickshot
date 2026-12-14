@@ -3,6 +3,8 @@
 
 #include "capturetoolobjects.h"
 
+#include <QPixmap>
+
 #define SEARCH_RADIUS_NEAR 3
 #define SEARCH_RADIUS_FAR 5
 #define SEARCH_RADIUS_TEXT_HANDICAP 5
@@ -251,10 +253,19 @@ int CaptureToolObjects::findWithRadius(const QPoint& pos,
         if (!image.isNull()) {
             QPainter painter(&image);
             painter.translate(-area.topLeft());
-            // The pixmap argument is a size carrier only (overrides ignore
-            // it); pass an empty pixmap instead of allocating one per
-            // candidate just for its size.
-            toolItem->drawSearchArea(painter, QPixmap());
+            // Audit: the pixmap argument is a size carrier -- tools
+            // without a drawSearchArea override forward it to process(),
+            // which may read devicePixelRatio()/rect(). An empty pixmap
+            // mis-hits those, so pass a correctly sized carrier (reused
+            // across candidates, resized only when the search area grows).
+            const int carrierWidth = area.width();
+            const int carrierHeight = area.height();
+            if (carrierWidth > 0 && carrierHeight > 0 &&
+                (m_hitTestCarrier.width() < carrierWidth ||
+                 m_hitTestCarrier.height() < carrierHeight)) {
+                m_hitTestCarrier = QPixmap(carrierWidth, carrierHeight);
+            }
+            toolItem->drawSearchArea(painter, m_hitTestCarrier);
             painter.end();
         }
         for (int row = 0; row < image.height(); ++row) {

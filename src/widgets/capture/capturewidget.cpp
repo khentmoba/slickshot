@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -175,6 +176,8 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         // cancel guard compared against a null QPointer and never fired,
         // so unplugging the captured monitor (or changing its scale)
         // mid-capture exported from the frozen, stale-scale screenshot.
+        // (The Linux fallback below re-syncs the member when it resolves
+        // a null here to the primary screen -- audit D1 on master.)
         m_selectedScreen = selectedScreen;
 
 #if defined(Q_OS_WIN)
@@ -1010,11 +1013,24 @@ bool CaptureWidget::promptQuit()
     return m_quitPrompt->exec() == QMessageBox::Yes;
 }
 
+void CaptureWidget::cancelPendingActionTool()
+{
+    if (!m_pendingActionTool.isNull()) {
+        m_pendingActionTool = nullptr;
+        m_exportPollTimer.stop();
+    }
+}
+
 void CaptureWidget::deleteToolWidgetOrClose()
 {
     if (captureFailed()) {
         return;
     }
+    // Audit D12: Esc supersedes a deferred action-tool press on EVERY
+    // branch (layer deselect / panel hide / tool-widget delete included),
+    // not only the uncheck branch -- the deferred Copy must not fire
+    // after the user pressed Esc.
+    cancelPendingActionTool();
     if (m_activeButton != nullptr) {
         uncheckActiveTool();
     } else if (m_panel->activeLayerIndex() >= 0) {
@@ -1077,6 +1093,8 @@ void CaptureWidget::uncheckActiveTool()
     if (captureFailed()) {
         return;
     }
+    // Audit D8/D12: an uncheck supersedes a deferred action-tool press.
+    cancelPendingActionTool();
     // uncheck active tool
     m_panel->setToolWidget(nullptr);
     if (m_activeButton) {
@@ -1136,6 +1154,41 @@ void CaptureWidget::pollPendingEffects()
     // pixmap() below re-flushes as a belt-and-suspenders. In the normal
     // (non-expired) branch control reaches here only when nothing is
     // pending, so no placeholder can export.
+    //
+    // Audit D8/D12: a deferred action-tool press (setState poll) runs
+    // here once the effects land -- including past the deadline, where
+    // the widget stays visible and the flush above already waited.
+    if (m_pendingActionTool) {
+        // Audit: an action tool deferred its pressed() dispatch while
+        // effects computed (see setState()). Run it now -- pressed()
+        // snapshots the flushed screenshot and emits REQ_CAPTURE_DONE_OK
+        // / REQ_CLOSE_GUI, which routes through closeEvent() exactly like
+        // an immediate click. Guard with QPointer: pressed() may close
+        // (and synchronously delete) this widget.
+        CaptureTool* const actionTool = m_pendingActionTool;
+        m_pendingActionTool = nullptr;
+        m_exportInProgress = false;
+        // Audit D8: mirror the immediate setState() path -- commit any
+        // shape started during the wait first, so it is not left
+        // uncommitted (and dropped) by the export close.
+        commitCurrentTool();
+        const QPointer<CaptureWidget> self(this);
+        CaptureTool* const backupTool = m_activeTool;
+        m_activeTool = actionTool;
+        actionTool->pressed(m_context);
+        if (self.isNull()) {
+            return;
+        }
+        m_activeTool = backupTool;
+        // Accept/Copy/Save/Pin/Open-App emit done+close from pressed(),
+        // so closeEvent() already ran finishExport(). If nothing closed
+        // us (a tool that only requested more state), fall back to the
+        // normal export so the deferred click is never dropped.
+        if (!m_captureExported && isVisible()) {
+            finishExport(pixmap());
+        }
+        return;
+    }
     finishExport(pixmap());
 }
 
@@ -1223,6 +1276,9 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
     ) {
         event->ignore();
         m_exportInProgress = true;
+        // (Master armed m_exportPollStart below; the merged poll deadline
+        // is master's 30 s flush. This branch's older fail-fast timer was
+        // dropped in the merge -- see pollPendingEffects().)
         // Review D10: mark finishing BEFORE hiding, so a duplicate
         // hotkey during the effect poll sees the pending flag (set
         // earlier than the PNG encode's) and never re-shows this widget.
@@ -1271,12 +1327,28 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
                              desktopInfo.windowManager() == DesktopInfo::GNOME;
         }
         if (!gnomeOwnsClose) {
+            // Audit D1: finishExport() may destroy this widget
+            // synchronously (WA_DeleteOnClose inside the synchronous
+            // dispatch close). Snapshot before, bail after -- never
+            // touch a member (or `event`) once destroyed.
+            const QPointer<CaptureWidget> self(this);
             finishExport(pixmap());
+            if (self.isNull()) {
+                return;
+            }
         }
     }
 #else
     if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundFailed) {
+        // Audit D1: finishExport() may destroy this widget
+        // synchronously (WA_DeleteOnClose inside the synchronous
+        // dispatch close). Snapshot before, bail after -- never touch
+        // a member (or `event`) once destroyed.
+        const QPointer<CaptureWidget> self(this);
         finishExport(pixmap());
+        if (self.isNull()) {
+            return;
+        }
     }
 #endif
 
@@ -1324,10 +1396,13 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
 
 void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
 {
-    Q_UNUSED(paintEvent)
     if (captureFailed()) {
         return;
     }
+    // Audit: the exposed region lets us skip the grid/tool-preview/crosshair
+    // work when a paint touches a small strip. Qt clips the screenshot
+    // blit and the xywh box anyway, so those stay as-is.
+    const QRect exposed = paintEvent != nullptr ? paintEvent->rect() : rect();
     QPainter painter(this);
     if (!painter.isActive()) {
         return;
@@ -1351,7 +1426,14 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
         save = true;
     }
     painter.drawPixmap(0, 0, m_context.screenshot);
-    if (m_selection && m_xywhDisplay) {
+    // Audit D3: gate on the PROSPECTIVE box rect, not the cached one --
+    // m_xywhBoxRect starts empty and is only assigned inside the gated
+    // block, so the old predicate was always false and the readout could
+    // never draw. xywhBoxRectForSelection() computes the box the current
+    // selection would produce (font metrics included).
+    if (m_selection && m_xywhDisplay &&
+        exposed.intersects(xywhBoxRectForSelection(
+          m_context.screenshot.devicePixelRatio(), QFontMetrics(font())))) {
         const QRect& selection = m_selection->geometry().normalized();
         const qreal scale = m_context.screenshot.devicePixelRatio();
         QRect xybox;
@@ -1421,7 +1503,18 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
     }
 
     if (m_displayGrid) {
-        drawGrid(painter);
+        // Audit D3: the lattice origin snaps to the selection's top-left,
+        // so dots bleed up to gridSize-1 px outside it (see
+        // onDisplayGridChanged). Gate on the bleed-expanded selection.
+        const QRect selectionRect =
+          m_selection ? m_selection->geometry().normalized() : QRect();
+        const int bleed = qMax(32, m_gridSize);
+        const bool touchesGrid =
+          selectionRect.isEmpty() || exposed.intersects(selectionRect.adjusted(
+                                       -bleed, -bleed, bleed, bleed));
+        if (touchesGrid) {
+            drawGrid(painter);
+        }
     }
 
     if (m_activeTool && m_mouseIsClicked) {
@@ -1437,7 +1530,18 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
 
     if (m_showCrosshairLines && m_previewEnabled && !m_activeButton &&
         !m_activeTool && !m_crosshairPos.isNull()) {
-        drawCrosshairLines(painter);
+        // Audit D3: the lines span the full widget width/height, so gate
+        // on either strip intersecting the exposed region (an exposed
+        // horizontal strip contains the horizontal line even when the
+        // crosshair point itself is outside it).
+        const bool horizontalVisible =
+          exposed.top() <= m_crosshairPos.y() + 1 &&
+          exposed.bottom() >= m_crosshairPos.y();
+        const bool verticalVisible = exposed.left() <= m_crosshairPos.x() + 1 &&
+                                     exposed.right() >= m_crosshairPos.x();
+        if (horizontalVisible || verticalVisible) {
+            drawCrosshairLines(painter);
+        }
     }
 
     if (!isActiveWindow()) {
@@ -2413,6 +2517,12 @@ void CaptureWidget::setState(CaptureToolButton* b)
     // writing m_activeTool after that point is a use-after-free.
     CaptureTool* const buttonTool = b->tool();
     const bool wasActive = m_activeButton == b;
+    // Audit D12/D13: any tool (re)activation supersedes a deferred
+    // action-tool press (the user changed their mind during the wait).
+    // Cancel unconditionally -- re-clicking an exporting tool re-arms
+    // below when effects are still pending, and an empty-selection
+    // re-click correctly drops the stale press.
+    cancelPendingActionTool();
     if (m_activeButton != b) {
         auto backup = m_activeTool;
         // The tool is active during the pressed().
@@ -2445,6 +2555,33 @@ void CaptureWidget::setState(CaptureToolButton* b)
             // Exporting action tools (Open App included) snapshot the
             // screenshot area directly in pressed(); flush pending effect
             // computes first so they never capture a placeholder.
+            // Audit: defer through the export poll instead of blocking
+            // here. flushPendingEffects() waits in waitForFinished(), so
+            // clicking Copy/Save/Open-App while a large pixelate/invert
+            // compute is in flight froze the UI for the rest of that
+            // compute. Let the poll run pressed() the moment the effects
+            // land -- the widget stays visible meanwhile, so the user
+            // sees the overlay, not a frozen one. The timeout path in
+            // pollPendingEffects() releases the pending state if the
+            // compute never lands. (Audit D6: m_captureDone is NOT set
+            // here -- pressed() sets it via REQ_CAPTURE_DONE_OK -- so
+            // Esc/screen-removal during the wait still cancels.)
+            if (exportsSelection && hasPendingEffects()) {
+                // Audit D6: restore m_activeTool to the backup so no
+                // action tool stays "active" while the overlay waits.
+                // m_captureDone is deliberately NOT set yet: pressed()
+                // sets it (REQ_CAPTURE_DONE_OK) when it runs, so Esc /
+                // screen-removal during the wait still cancel instead of
+                // deferring into an export. The poll simply runs
+                // pressed() once the effects land.
+                m_activeTool = backup;
+                m_pendingActionTool = buttonTool;
+                // Arm master's poll deadline (30 s flush) for the deferral.
+                m_exportPollStart.start();
+                m_exportPollExpired = false;
+                m_exportPollTimer.start();
+                return;
+            }
             if (exportsSelection) {
                 flushPendingEffects();
             }
@@ -4000,6 +4137,9 @@ void CaptureWidget::cancel()
     if (captureFailed()) {
         return;
     }
+    // Audit D12: Ctrl+Backspace must cancel a deferred action-tool press
+    // even when no button is active (the uncheck branch is skipped then).
+    cancelPendingActionTool();
     if (m_activeButton != nullptr) {
         uncheckActiveTool();
     }

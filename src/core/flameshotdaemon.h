@@ -85,7 +85,11 @@ private:
     // full-screen pins can grow the tray process to GB-scale resident
     // set. Beyond the cap the oldest pin is closed (WA_DeleteOnClose
     // destroys it and the destroyed() connection leaves the list).
+    // Audit: the count cap alone does not bound bytes -- 25 full-screen
+    // 4K@200% pins (with rotated copies) can retain gigabytes -- so a
+    // byte budget on the same oldest-first eviction applies as well.
     static constexpr int kMaxPins = 25;
+    static constexpr qint64 kMaxPinBytes = 256 * 1024 * 1024;
 
     FlameshotDaemon();
     ~FlameshotDaemon() override;
@@ -115,6 +119,15 @@ private:
 
     void initTrayIcon();
     void enableTrayIcon(bool enable);
+    // Audit: approximate retained bytes of the pins in @p pins (each
+    // PinWidget holds original + current full-resolution pixmaps), so
+    // the byte budget above can evict oldest past it. Size is taken
+    // before rotation, so a rotated pin still counts once per buffer.
+    static qint64 retainedPinBytes(const QList<QWidget*>& pins);
+    // Evicts oldest pins (deleteLater, never synchronous delete under a
+    // running modal menu) until @p pins is under both the count cap and
+    // the byte budget, making room for one more pin of @p incomingBytes.
+    static void evictOldestPins(QList<QWidget*>& pins, qint64 incomingBytes);
 
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     static QDBusMessage createMethodCall(const QString& method);

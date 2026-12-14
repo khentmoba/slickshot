@@ -103,6 +103,12 @@ private:
 
     // class members
     QList<QPointer<CaptureTool>> m_captureToolObjects;
+    // Audit: size carrier for hit-testing. drawSearchArea() forwards the
+    // pixmap to process() for tools without an override, and process()
+    // implementations may read devicePixelRatio()/rect() -- an empty
+    // pixmap mis-hits those. Reused across find() calls (resized when the
+    // search area grows) instead of allocating per candidate.
+    QPixmap m_hitTestCarrier;
     int m_hitTestPatchCount = 0;
     // Per-layer content versions (D1 fix): entry i is bumped when layer i's
     // content changes (structural op, or touchLayer() from CaptureWidget);

@@ -20,6 +20,11 @@ public:
                        const QRect& geometry,
                        QWidget* parent = nullptr);
 
+    // Audit D5: approximate retained bytes (original + rotated current
+    // full-resolution pixmaps), independent of the (possibly zoomed-out)
+    // window size. Used by FlameshotDaemon's pin byte-budget eviction.
+    qint64 retainedBytes() const;
+
 protected:
     void showEvent(QShowEvent* event) override;
     void mousePressEvent(QMouseEvent*) override;

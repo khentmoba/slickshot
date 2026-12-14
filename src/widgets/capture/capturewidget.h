@@ -239,6 +239,11 @@ private:
     // poll cannot dangle a stack-captured std::function, and the timer is
     // owned by this widget so destruction stops it cleanly.
     void pollPendingEffects();
+    // Audit D12: cancel a deferred action-tool press (clear the pending
+    // tool + stop the poll). Called at every user-intent entry point
+    // that supersedes the deferral: Esc (deleteToolWidgetOrClose),
+    // Ctrl+Backspace (cancel), tool switch (setState), and uncheck.
+    void cancelPendingActionTool();
     void drawGrid(QPainter& painter);
     void drawCrosshairLines(QPainter& painter);
     void updateCrosshairStrips(const QPoint& pos);
@@ -457,6 +462,12 @@ private:
     // later capture). m_exportPollExpired latches the one-time warning.
     QElapsedTimer m_exportPollStart;
     bool m_exportPollExpired{ false };
+    // Audit: an exporting action tool whose pressed() was deferred
+    // because effect computes were still pending (setState() polls
+    // instead of blocking in flushPendingEffects()). Ran from
+    // pollPendingEffects() once the effects land. QPointer: the button
+    // tools are children of this widget, so a dead pointer reads null.
+    QPointer<CaptureTool> m_pendingActionTool;
     // Set when the initial selection settled while the widget was not yet
     // visible (constructor pre-show emit): re-emit from showEvent so the
     // toolbar appears / ACCEPT_ON_SELECT fires after show.

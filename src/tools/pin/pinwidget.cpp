@@ -176,6 +176,18 @@ PinWidget::PinWidget(const QPixmap& pixmap,
       });
 }
 
+qint64 PinWidget::retainedBytes() const
+{
+    // Audit D5: PinWidget retains BOTH the original and the (possibly
+    // rotated) current full-resolution pixmaps regardless of window/zoom
+    // size, so the byte budget must be estimated from the retained
+    // pixmaps, not the display size (which collapses when zoomed out).
+    const auto pixmapBytes = [](const QPixmap& pm) -> qint64 {
+        return static_cast<qint64>(pm.width()) * pm.height() * 4;
+    };
+    return pixmapBytes(m_originalPixmap) + pixmapBytes(m_pixmap);
+}
+
 void PinWidget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
