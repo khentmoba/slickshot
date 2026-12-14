@@ -23,6 +23,7 @@
 #include <KSystemClipboard>
 #endif
 
+#include "widgets/capture/capturewidget.h"
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
@@ -37,7 +38,6 @@
 #include <qimagewriter.h>
 #include <qmimedatabase.h>
 #if defined(Q_OS_MACOS)
-#include "widgets/capture/capturewidget.h"
 #include <QUtiMimeConverter>
 
 namespace {
@@ -530,20 +530,32 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
     }
 }
 
-bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
+bool saveToClipboardMime(const QPixmap& capture,
+                         const QString& imageType,
+                         const QByteArray& preencodedPngBytes)
 {
     QByteArray array;
-    QBuffer buffer{ &array };
-    // Audit: capture.save() encodes without a separate full-screen
-    // toImage() copy (as exportCapture's raw path already did). Open the
-    // buffer first so QPixmap::save writes into it directly.
-    if (!buffer.open(QIODevice::WriteOnly) ||
-        !capture.save(&buffer,
-                      imageType.toUpper().toLatin1().constData(),
-                      imageType == "jpeg" ? ConfigHandler().jpegQuality()
-                                          : -1)) {
-        // saveToClipboard() logs the failure; keep one log site (D6).
-        return false;
+    // Audit (P2): when the export already pool-encoded the PNG (raw /
+    // PNG-path save / save-after-copy), the PNG clipboard paths used to
+    // re-encode synchronously on the GUI thread at completion. Reuse the
+    // bytes when the requested type is png; a jpeg request still encodes
+    // (the pre-encoded bytes are PNG).
+    const bool reusePng = imageType == "png" && !preencodedPngBytes.isEmpty();
+    if (reusePng) {
+        array = preencodedPngBytes;
+    } else {
+        QBuffer buffer{ &array };
+        // Audit: capture.save() encodes without a separate full-screen
+        // toImage() copy (as exportCapture's raw path already did). Open
+        // the buffer first so QPixmap::save writes into it directly.
+        if (!buffer.open(QIODevice::WriteOnly) ||
+            !capture.save(&buffer,
+                          imageType.toUpper().toLatin1().constData(),
+                          imageType == "jpeg" ? ConfigHandler().jpegQuality()
+                                              : -1)) {
+            // saveToClipboard() logs the failure; keep one log site (D6).
+            return false;
+        }
     }
 
     auto* mimeData = new QMimeData();
@@ -628,7 +640,8 @@ bool saveToClipboardMime(const QPixmap& capture, const QString& imageType)
     return holdsEncodedImage(held, mime);
 }
 
-bool writeCaptureToClipboard(const QPixmap& capture)
+bool writeCaptureToClipboard(const QPixmap& capture,
+                             const QByteArray& preencodedPngBytes)
 {
     // Qt exposes no failure return for setPixmap; the detectable failure
     // (null pixmap, which exportCapture could pass) is guarded here, while
@@ -640,16 +653,18 @@ bool writeCaptureToClipboard(const QPixmap& capture)
 #if defined(Q_OS_MACOS)
     // On macOS, setPixmap uses lazy clipboard which fails when the
     // process exits ("Cannot keep promise"). Always use serialized bytes.
-    const bool copied = saveToClipboardMime(
-      capture, ConfigHandler().useJpgForClipboard() ? "jpeg" : "png");
+    const bool copied =
+      saveToClipboardMime(capture,
+                          ConfigHandler().useJpgForClipboard() ? "jpeg" : "png",
+                          preencodedPngBytes);
 #else
     bool copied = false;
     if (ConfigHandler().useJpgForClipboard()) {
-        copied = saveToClipboardMime(capture, "jpeg");
+        copied = saveToClipboardMime(capture, "jpeg", preencodedPngBytes);
     }
 #if defined(Q_OS_UNIX)
     else if (DesktopInfo().waylandDetected()) {
-        copied = saveToClipboardMime(capture, "png");
+        copied = saveToClipboardMime(capture, "png", preencodedPngBytes);
     }
 #endif
     else if (capture.isNull()) {
@@ -696,7 +711,7 @@ bool writeCaptureToClipboard(const QPixmap& capture)
         if (holdsImage) {
             copied = true;
         } else {
-            copied = saveToClipboardMime(capture, "png");
+            copied = saveToClipboardMime(capture, "png", preencodedPngBytes);
         }
     }
 #endif
@@ -717,7 +732,11 @@ bool saveToClipboard(const QPixmap& capture)
 
 bool saveToClipboardBytes(const QPixmap& capture, const QByteArray& pngBytes)
 {
-    if (!writeCaptureToClipboard(capture)) {
+    // Audit (P2): thread the export's pool-encoded bytes into the
+    // clipboard write too, so save-after-copy configs on the mandated
+    // mime paths (macOS/Wayland/JPEG-configured) do not pay the encode
+    // twice. The Windows setPixmap path stays lazy and ignores them.
+    if (!writeCaptureToClipboard(capture, pngBytes)) {
         return false;
     }
     // If we are able to properly save the file, save the file and copy to
@@ -760,30 +779,44 @@ protected:
                           QMetaType type) const override
     {
         if (mimeType == QLatin1String("application/x-qt-image")) {
-            notifyOwner();
+            notifyOwner(true);
             return QVariant::fromValue(m_image);
         }
         if (mimeType == QLatin1String("image/png")) {
             QByteArray ba;
             QBuffer buffer(&ba);
-            buffer.open(QIODevice::WriteOnly);
-            m_image.save(&buffer, "PNG");
-            notifyOwner();
+            const bool encodedOk =
+              buffer.open(QIODevice::WriteOnly) && m_image.save(&buffer, "PNG");
+            notifyOwner(encodedOk);
             return ba;
         }
         auto result = QMimeData::retrieveData(mimeType, type);
         if (result.isValid())
-            notifyOwner();
+            notifyOwner(true);
         return result;
     }
 
 private:
-    void notifyOwner() const
+    void notifyOwner(bool encodedOk) const
     {
         if (m_notified || m_owner.isNull())
             return;
         m_notified = true;
-        AbstractLogger::info() << QObject::tr("Capture saved to clipboard.");
+        // Audit (R1/D2): a failed lazy encode must not claim success. The
+        // image/png retrieval only reaches here after the save attempt;
+        // report the failure instead of the usual success line, and mark
+        // the owner so its destructor emits captureFailed rather than
+        // closing silently into the success path.
+        if (encodedOk) {
+            AbstractLogger::info()
+              << QObject::tr("Capture saved to clipboard.");
+        } else {
+            AbstractLogger::error()
+              << QObject::tr("Error while saving to clipboard");
+            if (auto* captureWidget = qobject_cast<CaptureWidget*>(m_owner)) {
+                captureWidget->markClipboardWorkaroundFailed();
+            }
+        }
         QPointer<QWidget> guard = m_owner;
         QTimer::singleShot(0, [guard]() {
             if (guard)
@@ -798,6 +831,15 @@ private:
 
 bool saveToClipboardGnomeWorkaround(const QPixmap& pixmap, QWidget* keepAlive)
 {
+    // Audit (R1): a null pixmap encodes to nothing; the old code handed
+    // the compositor an empty image and reported success
+    // unconditionally. Report the failure the export path already
+    // treats as captureFailed.
+    if (pixmap.isNull()) {
+        AbstractLogger::error()
+          << QObject::tr("Error while saving to clipboard");
+        return false;
+    }
     auto* mimeData = new ClipboardWatcherMimeData(pixmap.toImage(), keepAlive);
     QClipboard* clipboard = QGuiApplication::clipboard();
     clipboard->setMimeData(mimeData);

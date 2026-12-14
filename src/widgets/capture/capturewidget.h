@@ -21,6 +21,7 @@
 #include "widgets/capture/magnifierwidget.h"
 #include "widgets/capture/selectionwidget.h"
 
+#include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QImage>
 #include <QMessageBox>
@@ -114,6 +115,10 @@ public:
     // was present and cleared. Public so tests can prove the ghost-clear
     // path fires instead of leaving the rect bookkeeping behind.
     bool clearStalePreviewForTest();
+    // Audit (D2/R1): called by the GNOME clipboard watcher's lazy encode
+    // when it fails, so the destructor emits captureFailed instead of
+    // the success the workaround-suppressed branch would claim.
+    void markClipboardWorkaroundFailed() { m_clipboardWorkaroundFailed = true; }
     // Test seams for the undo volume guard (audit F4): drive one commit
     // the way pushToolToStack() does, and read the retained-volume
     // estimate. Public like clearStalePreviewForTest()/dirtyRecomposeCount().
@@ -424,6 +429,12 @@ private:
     QRect m_lastToolObjectRect;
 
     bool m_clipboardWorkaroundDone{ false };
+    // Audit (D2/R1): set when the GNOME clipboard encode failed (the
+    // null-pixmap immediate refusal or the compositor's lazy PNG fetch).
+    // The destructor routes on it: a failed workaround must emit
+    // captureFailed rather than suppressing it via
+    // m_clipboardWorkaroundDone and claiming success.
+    bool m_clipboardWorkaroundFailed{ false };
     // Audit R6: set once closeEvent() has exported the capture, so
     // ~CaptureWidget never runs exportCapture (and its modal save
     // dialog) from inside the destructor.
@@ -439,6 +450,13 @@ private:
     // may outlive closeEvent). Stopped by the destructor's destruction of
     // the member; no manual cancel needed.
     QTimer m_exportPollTimer;
+    // Audit (R2): deadline for the effect poll. Armed when the close
+    // defers for pending effects; once 30 s elapse with effects still
+    // pending, pollPendingEffects() flushes synchronously instead of
+    // rescheduling forever (a wedged compute must not suppress every
+    // later capture). m_exportPollExpired latches the one-time warning.
+    QElapsedTimer m_exportPollStart;
+    bool m_exportPollExpired{ false };
     // Set when the initial selection settled while the widget was not yet
     // visible (constructor pre-show emit): re-emit from showEvent so the
     // toolbar appears / ACCEPT_ON_SELECT fires after show.

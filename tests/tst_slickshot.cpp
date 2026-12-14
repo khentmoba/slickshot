@@ -13,6 +13,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -262,6 +263,8 @@ private slots:
     void testCaptureWidgetActionToolCloseDoesNotCrash();
     void testCaptureWidgetPresetSelectionAcceptsOnShow();
     void testPendingExportSuppressesDuplicateShow();
+    void testScreenRemovedCancelsCaptureWidget();
+    void testDeferredPngExportHoldsCaptureFlag();
     void testColorGrabberTeardownServesNoStaleColor();
     void testCreatePinRejectsNullCapture();
     void testHitTestDoesNotRepaintNearMissAtFarRadius();
@@ -2122,6 +2125,34 @@ void SlickShotTests::testSaveToClipboardMimeRoundTrip()
     const QImage jpeg =
       QImage::fromData(jpegData->data(QStringLiteral("image/jpeg")), "JPEG");
     QCOMPARE(jpeg.size(), QSize(64, 48));
+
+    // Audit P2/D4: the pre-encoded PNG bytes must reach the clipboard
+    // verbatim instead of a second synchronous encode (the macOS /
+    // Wayland mime paths). The bytes are encoded at compression 0, which
+    // differs from a fresh default encode of the same pixels (Qt PNG is
+    // deterministic), so byte equality proves the reuse branch ran --
+    // deleting it would produce different bytes and fail here.
+    {
+        QByteArray expected;
+        QBuffer buffer(&expected);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QImageWriter writer(&buffer, "PNG");
+        writer.setCompression(0);
+        QVERIFY(writer.write(capture.toImage()));
+        // Sanity: the distinguishing bytes really differ from the default
+        // encode the fallback would produce.
+        {
+            QByteArray freshDefault;
+            QBuffer freshBuffer(&freshDefault);
+            QVERIFY(freshBuffer.open(QIODevice::WriteOnly));
+            QVERIFY(capture.save(&freshBuffer, "PNG"));
+            QVERIFY(freshDefault != expected);
+        }
+        QVERIFY(saveToClipboardMime(capture, QStringLiteral("png"), expected));
+        const QMimeData* held = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(held != nullptr);
+        QCOMPARE(held->data(QStringLiteral("image/png")), expected);
+    }
 }
 
 void SlickShotTests::testOverlayMessageStaticHelpersSurviveDestruction()
@@ -5929,6 +5960,82 @@ void SlickShotTests::testPendingExportSuppressesDuplicateShow()
     window->close();
     QCoreApplication::processEvents();
     QVERIFY(window == nullptr || !window->isVisible());
+}
+
+void SlickShotTests::testScreenRemovedCancelsCaptureWidget()
+{
+    // Audit B1: the screen-change cancel guard compared against
+    // m_selectedScreen, which was only assigned in the Linux branch of
+    // the constructor -- on Windows/macOS it stayed null and the guard
+    // never fired (unplugging the captured monitor mid-capture exported
+    // from the frozen, stale-scale screenshot). The member is now
+    // assigned right after the grab on every platform; emitting
+    // screenRemoved for the captured screen must cancel the widget.
+    QScreen* primary = QGuiApplication::primaryScreen();
+    QVERIFY(primary != nullptr);
+#if !defined(Q_OS_LINUX)
+    // getSelectedScreen() returns nullptr for the -1 default on
+    // Windows/macOS, so the constructor's guard is inert there until a
+    // monitor is pre-selected. Pre-select one to exercise the guard.
+    CaptureRequest req(CaptureRequest::GRAPHICAL_MODE);
+    req.setSelectedMonitor(0);
+    auto* widget = new CaptureWidget(req, true, nullptr);
+#else
+    auto* widget = new CaptureWidget(
+      CaptureRequest(CaptureRequest::GRAPHICAL_MODE), true, nullptr);
+#endif
+    QVERIFY(widget->isCaptureValid());
+    widget->show();
+    QCoreApplication::processEvents();
+    QVERIFY(widget->isVisible());
+    QPointer<CaptureWidget> guard(widget);
+    emit qGuiApp->screenRemoved(primary);
+    QCoreApplication::processEvents();
+    // handleScreenChanged() closes the widget; WA_DeleteOnClose deletes
+    // it. On platforms where the guard is inert (no selected screen),
+    // the widget stays alive -- clean it up either way.
+    QVERIFY(guard.isNull() || !widget->isVisible());
+    if (!guard.isNull()) {
+        delete widget;
+    }
+}
+
+void SlickShotTests::testDeferredPngExportHoldsCaptureFlag()
+{
+    // Audit B2: a null-owner PNG export (full/screen/instant) defers the
+    // encode to the thread pool. The caller's stack CaptureGuard used to
+    // release m_captureInProgress the moment the encode was scheduled,
+    // letting a duplicate hotkey grab concurrently with the late
+    // completion. The guard now stays claimed until the callback
+    // dispatches. Synchronously after full() returns no event has been
+    // processed, so the watcher completion cannot have landed: the flag
+    // must still be set. It clears once captureTaken/captureFailed
+    // arrives.
+    if (QGuiApplication::screens().isEmpty()) {
+        QSKIP("Needs at least one screen to grab.");
+    }
+    CaptureRequest req(CaptureRequest::FULLSCREEN_MODE);
+    req.addTask(CaptureRequest::PRINT_RAW);
+    QSignalSpy takenSpy(Flameshot::instance(), &Flameshot::captureTaken);
+    QSignalSpy failedSpy(Flameshot::instance(), &Flameshot::captureFailed);
+    Flameshot::instance()->full(req);
+    // Audit (D12/D15): if the offscreen grab produced no pixmap, full()
+    // fails synchronously (the ok=false path emits captureFailed before
+    // returning) and the deferred-hold check is not exercisable --
+    // skip on THAT signal, never on the flag under test itself: a B2
+    // regression (flag released when the encode is merely scheduled)
+    // has the same flag symptom and must fail, not skip.
+    if (!failedSpy.isEmpty()) {
+        QSKIP("Offscreen grab produced no pixmap; deferred-hold check "
+              "not exercisable on this platform.");
+    }
+    QVERIFY(Flameshot::instance()->isCaptureInProgress());
+    // Pump until the deferred completion lands (or fails outright if the
+    // offscreen grab cannot produce a pixmap), then the flag must clear.
+    QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() { return !takenSpy.isEmpty() || !failedSpy.isEmpty(); }(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() { return !Flameshot::instance()->isCaptureInProgress(); }(), 5000);
 }
 
 void SlickShotTests::testColorGrabberTeardownServesNoStaleColor()

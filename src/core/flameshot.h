@@ -118,11 +118,22 @@ public slots:
                        const QRect& selection,
                        const CaptureRequest& req,
                        const QByteArray& preencodedPng);
+    // Same 3-arg dispatch (exportCaptureWithPng with empty bytes), but
+    // @p guardReleased is the caller's CaptureGuard flag: when the PNG
+    // encode defers to the pool (null owner), the flag is set so the
+    // guard stays claimed until the completion callback releases it
+    // (audit B2: the stack guard alone used to clear m_captureInProgress
+    // as soon as the encode was scheduled).
+    void exportCapture(const QPixmap& capture,
+                       const QRect& selection,
+                       const CaptureRequest& req,
+                       bool* guardReleased);
     void exportCaptureWithPngImpl(const QPixmap& capture,
                                   const QByteArray& pngBytes,
                                   const QRect& selection,
                                   const CaptureRequest& req,
-                                  QWidget* owner);
+                                  QWidget* owner,
+                                  bool* deferredToCaller = nullptr);
 
 public:
     // Marks @p widget as finishing its async export (hidden, must not be

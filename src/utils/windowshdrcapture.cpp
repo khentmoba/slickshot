@@ -856,12 +856,26 @@ QPixmap WindowsHdrCapture::grabScreen(QScreen* screen)
     // need the pixmap immediately to position the overlay). The remaining
     // activation-path cost is the DXGI frame wait, already mitigated by
     // the daemon warm-up (a ready duplication waits 0 ms).
+    // Audit (P3): time the join under FLAMESHOT_DEBUG_CAPTURE so a 4K HDR
+    // monitor can measure whether the synchronous conversion exceeds
+    // ~30 ms on target hardware before any overlay-first redesign is
+    // considered. Zero cost in release builds.
+#if defined(FLAMESHOT_DEBUG_CAPTURE)
+    QElapsedTimer convertTimer;
+    convertTimer.start();
+#endif
     const QImage image =
       convertScRgbToSdrWithLut(attempt.frame.fp16.data(),
                                static_cast<qsizetype>(attempt.frame.rowBytes),
                                attempt.frame.width,
                                attempt.frame.height,
                                *attempt.frame.lut);
+#if defined(FLAMESHOT_DEBUG_CAPTURE)
+    qDebug().nospace() << "Windows HDR LUT conversion: "
+                       << convertTimer.elapsed() << " ms ("
+                       << attempt.frame.width << "x" << attempt.frame.height
+                       << ")";
+#endif
     if (image.isNull()) {
         return {};
     }

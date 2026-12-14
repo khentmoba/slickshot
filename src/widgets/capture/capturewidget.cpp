@@ -169,6 +169,13 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         m_context.origScreenshot = m_context.screenshot;
 
         selectedScreen = grabber.getSelectedScreen();
+        // Audit (B1): remember the grabbed screen on EVERY platform. The
+        // member used to be assigned only in the Linux branch below, which
+        // left it null on Windows/macOS: the screenRemoved / ScreenChange
+        // cancel guard compared against a null QPointer and never fired,
+        // so unplugging the captured monitor (or changing its scale)
+        // mid-capture exported from the frozen, stale-scale screenshot.
+        m_selectedScreen = selectedScreen;
 
 #if defined(Q_OS_WIN)
 #if !defined(FLAMESHOT_DEBUG_CAPTURE)
@@ -236,6 +243,13 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         // Always display on the selected screen (not spanning entire desktop)
         if (selectedScreen == nullptr) {
             selectedScreen = QGuiApplication::primaryScreen();
+            // Audit (D1): the fallback above resolves only the local.
+            // Single-monitor Linux returns from selectMonitorAndCrop()
+            // without setting m_selectedMonitor, so getSelectedScreen()
+            // is null with a successful grab; re-sync the member here or
+            // the screen-change guard stays inert on that path (an
+            // assignment right after the grab would capture the null).
+            m_selectedScreen = selectedScreen;
         }
         if (selectedScreen != nullptr) {
             QRect screenGeom = selectedScreen->geometry();
@@ -246,7 +260,6 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
                 windowHandle()->setScreen(selectedScreen);
             }
         }
-        m_selectedScreen = selectedScreen;
 #endif
     }
 
@@ -414,7 +427,14 @@ CaptureWidget::~CaptureWidget()
     // modal QFileDialog::exec() re-entrantly from the destructor (the R6
     // case). All accept paths route through closeEvent(); this fallback
     // only keeps the last-region bookkeeping and warns.
-    if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundDone) {
+    if (m_clipboardWorkaroundFailed) {
+        // Audit (D2): the GNOME workaround's encode failed (immediate
+        // null refusal or the compositor's lazy PNG fetch). Report the
+        // failure instead of the success the workaround-suppressed
+        // branch below would otherwise claim.
+        emit Flameshot::instance()->captureFailed();
+    } else if (m_captureDone && !m_captureExported &&
+               !m_clipboardWorkaroundDone) {
         // Never run the full export from the destructor: a SAVE-without-path
         // task would open a modal QFileDialog::exec() re-entrantly while
         // this widget is being torn down (the R6 hazard). But a completed
@@ -1076,18 +1096,46 @@ void CaptureWidget::uncheckActiveTool()
 
 void CaptureWidget::pollPendingEffects()
 {
-    if (hasPendingEffects()) {
+    // Audit (D10): a GNOME lazy-encode failure can land while this poll
+    // is already running -- the watcher's scheduled close is ignored
+    // (m_exportInProgress), so the poll must honor the flag itself.
+    // Exit without exporting: clear the in-progress state and close, so
+    // the destructor is the sole terminal signal (captureFailed). The
+    // close is accepted because m_exportInProgress is cleared first.
+    if (m_clipboardWorkaroundFailed) {
+        m_exportInProgress = false;
+        m_exportPollTimer.stop();
+        close();
+        return;
+    }
+    // Audit (R2): bound the poll. Both effect computes are finite loops,
+    // so an endless pending state means something wedged elsewhere
+    // (thread-pool starvation, a stuck watcher); while polling, the
+    // hidden widget plus m_pendingExportOwner make every later capture a
+    // silent no-op. After the deadline, flush synchronously (the
+    // computes are finite, so the flush terminates) instead of
+    // suppressing captures forever.
+    const bool expired =
+      m_exportPollStart.isValid() && m_exportPollStart.elapsed() >= 30000;
+    if (hasPendingEffects() && !expired) {
         m_exportPollTimer.start();
         return;
+    }
+    if (expired && hasPendingEffects() && !m_exportPollExpired) {
+        m_exportPollExpired = true;
+        qWarning() << "CaptureWidget: pending effects did not finish "
+                      "within 30 s; flushing synchronously.";
     }
     flushPendingEffects();
-    if (hasPendingEffects()) {
+    if (hasPendingEffects() && !expired) {
         m_exportPollTimer.start();
         return;
     }
-    // Effects landed: flush is a no-ready-check (already finished) in the
-    // watcher branch, so non-blocking here. pixmap() re-flushes as a
-    // belt-and-suspenders; no placeholder can export.
+    // Past the deadline a tool may still report pending even after its
+    // flush: exporting what we have is better than never exporting, and
+    // pixmap() below re-flushes as a belt-and-suspenders. In the normal
+    // (non-expired) branch control reaches here only when nothing is
+    // pending, so no placeholder can export.
     finishExport(pixmap());
 }
 
@@ -1113,9 +1161,17 @@ void CaptureWidget::finishExport(const QPixmap& capture)
     // Review D3: when the encode is still running, Flameshot keeps this
     // widget alive (pending-capture ownership) and closes it from the
     // completion callback, so beginCapture is not released mid-export.
+    // Audit (B3): the immediate branch of exportCaptureWithPngImpl()
+    // already closes the owner, so this trailing close() double-closes.
+    // WA_DeleteOnClose -> deleteLater makes that benign today, but a
+    // synchronous deletion would turn it into a use-after-free; guard it
+    // with the QPointer idiom used elsewhere in this file.
+    const QPointer<CaptureWidget> self(this);
     Flameshot::instance()->exportCaptureWithPng(
       capture, {}, selection, m_context.request, this);
-    close();
+    if (self) {
+        close();
+    }
 }
 
 void CaptureWidget::closeEvent(QCloseEvent* event)
@@ -1152,7 +1208,15 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
         event->ignore();
         return;
     }
-    if (m_captureDone && !m_captureExported && hasPendingEffects()
+    // Audit (D2/D9): a failed GNOME lazy encode marks the flag and
+    // schedules this close; after COPY is stripped gnomeOwnsCloseUpFront
+    // reads false, so without this guard the close defers into the
+    // effect poll, which exports anyway (captureTaken) before the
+    // destructor emits captureFailed. A failed workaround must fall
+    // through to the normal close -- the destructor is the sole
+    // terminal signal (mirrors the export gate below).
+    if (m_captureDone && !m_captureExported && hasPendingEffects() &&
+        !m_clipboardWorkaroundFailed
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
         && !gnomeOwnsCloseUpFront
 #endif
@@ -1170,6 +1234,8 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
         // branch uses waitForFinished() as a no-op (already finished)
         // when the poll observes completion -- the block is a single
         // ready-check, never the full compute.
+        m_exportPollStart.start();
+        m_exportPollExpired = false;
         m_exportPollTimer.start();
         return;
     }
@@ -1189,7 +1255,13 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
     // ordering luck. Detect that case up front and skip the export so
     // exactly one of the two paths exports.
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
-    if (m_captureDone && !m_captureExported) {
+    // Audit (D2/D8): a failed GNOME lazy encode marks the failure flag
+    // and schedules this second close. COPY is already stripped and
+    // m_clipboardWorkaroundDone is true, so gnomeOwnsClose below reads
+    // false -- without this gate the pass exports the remaining tasks
+    // (captureTaken) and the destructor then also emits captureFailed.
+    // Skip the export; the destructor is the sole terminal signal.
+    if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundFailed) {
         const bool copyRequested =
           (m_context.request.tasks() & CaptureRequest::COPY);
         bool gnomeOwnsClose = false;
@@ -1203,7 +1275,7 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
         }
     }
 #else
-    if (m_captureDone && !m_captureExported) {
+    if (m_captureDone && !m_captureExported && !m_clipboardWorkaroundFailed) {
         finishExport(pixmap());
     }
 #endif
@@ -1232,7 +1304,16 @@ void CaptureWidget::closeEvent(QCloseEvent* event)
             AbstractLogger::info()
               << "GNOME Wayland detected; keeping capture window alive until "
                  "clipboard data is fetched.";
-            saveToClipboardGnomeWorkaround(pixmap(), this);
+            // Audit (D2): consume the return. On failure (null pixmap)
+            // nothing was installed -- no mime data, no hide, no 500 ms
+            // safety timer -- so leaving the ignored-close state would
+            // park a visible overlay only a second close could dismiss.
+            // Accept the close instead; the failure flag makes the
+            // destructor emit captureFailed.
+            if (!saveToClipboardGnomeWorkaround(pixmap(), this)) {
+                m_clipboardWorkaroundFailed = true;
+                QWidget::closeEvent(event);
+            }
             return;
         }
     }
