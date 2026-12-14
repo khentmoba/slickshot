@@ -25,9 +25,11 @@ CircleCountTool::CircleCountTool(QObject* parent)
   , m_valid(false)
 {
     // Audit: copyParams latches m_drawOutline from the source; skip the
-    // config read on the undo-snapshot path.
+    // config read on the undo-snapshot path. Read through the singleton
+    // (GUI-thread only) instead of a fresh temporary per tool button.
     if (!s_skipConfigReads) {
-        m_drawOutline = ConfigHandler().drawCircleCounterOutline();
+        m_drawOutline =
+          ConfigHandler::getInstance()->drawCircleCounterOutline();
     }
 }
 

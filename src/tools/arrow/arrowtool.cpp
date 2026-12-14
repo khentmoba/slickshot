@@ -133,17 +133,17 @@ thread_local bool s_skipConfigReads = false;
 ArrowTool::ArrowTool(QObject* parent)
   : AbstractTwoPointTool(parent)
 {
-    // Audit P7: one ConfigHandler for both reads instead of two
-    // temporaries (each constructs a QSettings on the activation path).
+    // Audit P7: read both values through the singleton instead of a fresh
+    // temporary ConfigHandler/QSettings on the activation path.
     // Audit: copy() constructs this then latches source state in
     // copyParams(); re-reading config on every undo snapshot is wasted IO.
     if (!s_skipConfigReads) {
-        ConfigHandler config;
-        const int configuredArrowStyle = config.arrowStyle();
+        ConfigHandler* config = ConfigHandler::getInstance();
+        const int configuredArrowStyle = config->arrowStyle();
         if (isValidArrowStyle(configuredArrowStyle)) {
             m_arrowStyle = static_cast<ArrowStyle>(configuredArrowStyle);
         }
-        m_reverseArrow = config.reverseArrow();
+        m_reverseArrow = config->reverseArrow();
     }
     setPadding(ArrowWidth / 2);
     m_supportsOrthogonalAdj = true;

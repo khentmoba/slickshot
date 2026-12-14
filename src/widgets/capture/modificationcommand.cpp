@@ -21,11 +21,14 @@ qint64 stateVolume(const CaptureToolObjects& state)
         switch (tool->type()) {
             case CaptureTool::TYPE_PENCIL:
             case CaptureTool::TYPE_DRAWER:
-            case CaptureTool::TYPE_MARKER:
-                volume += qMax(tool->boundingRect().width(),
-                               tool->boundingRect().height()) *
-                          4;
+            case CaptureTool::TYPE_MARKER: {
+                // Audit: one boundingRect() call per tool instead of two;
+                // this estimator runs for every retained undo command on
+                // every push.
+                const QRect bounds = tool->boundingRect();
+                volume += qMax(bounds.width(), bounds.height()) * 4;
                 break;
+            }
             case CaptureTool::TYPE_PIXELATE:
             case CaptureTool::TYPE_INVERT: {
                 const QSize size = tool->boundingRect().size();

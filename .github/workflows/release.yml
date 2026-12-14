@@ -94,6 +94,7 @@ jobs:
           cmake ..  ${{matrix.config.generator}}  `
           -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}\vcpkg\scripts\buildsystems\vcpkg.cmake"  `
           -DENABLE_OPENSSL=ON `
+          -DENABLE_IPO=ON `
           -DCMAKE_BUILD_TYPE=Release  `
           -DUSE_PORTABLE_CONFIG=${{ contains(matrix.type, 'portable') }}
 

@@ -18,17 +18,17 @@ TextTool::TextTool(QObject* parent)
   : CaptureTool(parent)
   , m_size(1)
 {
-    // Audit P7: read each setting once -- the old code read fontFamily
-    // twice (two temporary ConfigHandler/QSettings constructions).
+    // Audit P7: read each setting once through the singleton instead of a
+    // fresh temporary ConfigHandler/QSettings on the activation path.
     // Audit: copy() latches font/shadow via copyParams(); skip the reads
     // on the undo-snapshot path (see copy()).
     if (!s_skipConfigReads) {
-        ConfigHandler config;
-        const QString fontFamily = config.fontFamily();
+        ConfigHandler* config = ConfigHandler::getInstance();
+        const QString fontFamily = config->fontFamily();
         if (!fontFamily.isEmpty()) {
             m_font.setFamily(fontFamily);
         }
-        m_shadow = config.drawTextShadow();
+        m_shadow = config->drawTextShadow();
     }
     m_alignment = Qt::AlignLeft;
 }

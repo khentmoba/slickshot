@@ -134,15 +134,26 @@ QVariant Color::fallback()
 
 QVariant Color::representation(const QVariant& val)
 {
-    QString str = val.toString();
-    QColor color(str);
-    if (str.length() == 9 && str[0] == '#') {
-        // Convert #AARRGGBB (QColor) to #RRGGBBAA (flameshot)
-        int alpha = color.alpha();
-        color.setAlpha(color.red());
-        color.setRed(color.green());
-        color.setGreen(color.blue());
-        color.setBlue(alpha);
+    // Audit: the old code stringified the value first (QColor -> "#rrggbb",
+    // 7 chars), so the 9-char #AARRGGBB rotation below could never fire
+    // for a QColor input and any non-opaque color silently lost its alpha
+    // when written to the config file. Read the color directly instead.
+    // Audit (review D4): only a typed QColor takes the rotation path. A
+    // string/invalid input is returned untouched so the setValue write
+    // gate (check(representation(v))) rejects garbage instead of the
+    // rotation laundering it into a plausible-looking color name.
+    QColor color = val.value<QColor>();
+    if (!color.isValid()) {
+        return val.toString();
+    }
+    if (color.alpha() != 0xff) {
+        // Convert #AARRGGBB (QColor) to #RRGGBBAA (flameshot), the exact
+        // inverse of process().
+        return QStringLiteral("#%1%2%3%4")
+          .arg(color.red(), 2, 16, QLatin1Char('0'))
+          .arg(color.green(), 2, 16, QLatin1Char('0'))
+          .arg(color.blue(), 2, 16, QLatin1Char('0'))
+          .arg(color.alpha(), 2, 16, QLatin1Char('0'));
     }
     return color.name();
 }
@@ -655,7 +666,10 @@ QVariant Region::process(const QVariant& val)
         return {};
     }
     // Audit F11: negative w/h were silently flipped by normalized().
-    if (w < 0 || h < 0) {
+    // Audit: zero w/h produced a null QRect that downstream silently
+    // degraded to "no selection" (full-screen capture in screen mode)
+    // instead of failing fast; CaptureLauncher already refuses < 1.
+    if (w <= 0 || h <= 0) {
         return {};
     }
     // Audit: reject values that cannot describe a desktop region.

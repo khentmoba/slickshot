@@ -3,6 +3,9 @@
 #include "utils/confighandler.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QUrl>
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusConnection>
@@ -11,6 +14,63 @@
 #include <QDBusMessage>
 #else
 #include "core/flameshotdaemon.h"
+#endif
+
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+namespace {
+// Audit (P1): the DBus interface used to be rebuilt per notification --
+// a fresh QDBusInterface plus a synchronous isServiceRegistered() probe
+// on every "capture saved" (and a log line on every miss). With a wedged
+// or absent bus that probe could stall the GUI thread for the DBus
+// timeout after each capture. Cache a successfully probed interface for
+// the process and keep only the per-message validity check. The
+// interface is parented to a heap QObject that lives for the process; the
+// session bus connection it references is a process-lifetime singleton.
+// Audit (review D2): a missing service at first use must not be cached
+// forever -- a long-lived daemon would then never notify again once the
+// service appears. A null result is re-probed, throttled to once per
+// minute, and warned about only once.
+// Audit (review D5): the statics below are guarded by a mutex -- a future
+// off-thread log call must not race the probe (double-probe/double-warn,
+// torn timestamp). The probe itself runs under the lock; it is throttled
+// and happens at most once per process thereafter.
+QDBusInterface* cachedNotificationInterface()
+{
+    static QMutex mutex;
+    QMutexLocker locker(&mutex);
+    static QDBusInterface* iface = nullptr;
+    static qint64 lastProbeMs = 0;
+    static bool warned = false;
+    if (iface != nullptr) {
+        return iface;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (lastProbeMs != 0 && now - lastProbeMs < 60'000) {
+        return nullptr;
+    }
+    lastProbeMs = now;
+    auto bus = QDBusConnection::sessionBus();
+    auto* connectionInterface = bus.interface();
+    const QString service = QStringLiteral("org.freedesktop.Notifications");
+    if (connectionInterface != nullptr &&
+        connectionInterface->isServiceRegistered(service)) {
+        iface =
+          new QDBusInterface(service,
+                             QStringLiteral("/org/freedesktop/Notifications"),
+                             QStringLiteral("org.freedesktop.Notifications"),
+                             bus);
+        return iface;
+    }
+    if (!warned) {
+        warned = true;
+        AbstractLogger::warning(AbstractLogger::Stderr |
+                                AbstractLogger::LogFile)
+          << SystemNotification::tr(
+               "No DBus System Notification service found");
+    }
+    return nullptr;
+}
+} // namespace
 #endif
 
 // work-around for snap, which cannot install icons into
@@ -25,24 +85,11 @@ SystemNotification::SystemNotification(QObject* parent)
   , m_interface(nullptr)
 {
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
-    if (!ConfigHandler().showDesktopNotification()) {
-        return;
-    }
-    auto bus = QDBusConnection::sessionBus();
-    auto* connectionInterface = bus.interface();
-
-    auto service = QStringLiteral("org.freedesktop.Notifications");
-    auto path = QStringLiteral("/org/freedesktop/Notifications");
-    auto interface = QStringLiteral("org.freedesktop.Notifications");
-
-    if (connectionInterface != nullptr &&
-        connectionInterface->isServiceRegistered(service)) {
-        m_interface = new QDBusInterface(service, path, interface, bus, this);
-    } else {
-        AbstractLogger::warning(AbstractLogger::Stderr |
-                                AbstractLogger::LogFile)
-          << tr("No DBus System Notification service found");
-    }
+    // Audit (P1): borrow the process-cached interface instead of probing
+    // and constructing per message (see cachedNotificationInterface()).
+    // The config gate is re-checked per message in sendMessage(), so
+    // toggling notifications off still takes effect immediately.
+    m_interface = cachedNotificationInterface();
 #endif
 }
 

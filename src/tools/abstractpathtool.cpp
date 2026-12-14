@@ -23,6 +23,9 @@ void AbstractPathTool::copyParams(const AbstractPathTool* from,
     to->m_pathArea = from->m_pathArea;
 
     to->m_points.clear();
+    // Audit: reserve once instead of growing the point list one append at
+    // a time on every undo snapshot copy.
+    to->m_points.reserve(from->m_points.size());
     for (auto point : from->m_points) {
         to->m_points.append(point);
     }

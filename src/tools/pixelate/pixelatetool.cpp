@@ -23,15 +23,81 @@
 namespace {
 // Audit D3: one namespace-scope flag shared by ctor and copy().
 thread_local bool s_skipConfigReads = false;
+
+// Audit: the insecure size<=1 branch used to render a QGraphicsScene blur
+// twice (radius 10, then 12) synchronously on the GUI thread at commit --
+// two full-selection renders that froze the UI for hundreds of ms at 4K.
+// This is the same job as a plain QImage box blur: two separable passes
+// over a private image, safe on a worker thread. The radius matches the
+// old effective blur (12) but is reached in one pair of passes instead of
+// two scene renders. Edge pixels are clamped (replicate), matching the
+// scene renderer's edge behaviour closely enough for a redaction blur.
+void boxBlurImageInPlace(QImage& image, int radius)
+{
+    if (image.isNull() || radius < 1 || image.width() < 2 ||
+        image.height() < 2) {
+        return;
+    }
+    const int w = image.width();
+    const int h = image.height();
+    const int r = qMin(radius, qMax(w, h));
+    QImage tmp(image.size(), image.format());
+    if (tmp.isNull()) {
+        return;
+    }
+    auto clampIndex = [](int v, int hi) { return qBound(0, v, hi); };
+    // Horizontal pass: image -> tmp.
+    for (int y = 0; y < h; ++y) {
+        const QRgb* src = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        QRgb* dst = reinterpret_cast<QRgb*>(tmp.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            qint64 sr = 0, sg = 0, sb = 0, sa = 0;
+            for (int k = -r; k <= r; ++k) {
+                const QRgb p = src[clampIndex(x + k, w - 1)];
+                sr += qRed(p);
+                sg += qGreen(p);
+                sb += qBlue(p);
+                sa += qAlpha(p);
+            }
+            const qint64 n = 2 * r + 1;
+            dst[x] = qRgba(static_cast<int>(sr / n),
+                           static_cast<int>(sg / n),
+                           static_cast<int>(sb / n),
+                           static_cast<int>(sa / n));
+        }
+    }
+    // Vertical pass: tmp -> image.
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            qint64 sr = 0, sg = 0, sb = 0, sa = 0;
+            for (int k = -r; k <= r; ++k) {
+                const QRgb p = reinterpret_cast<const QRgb*>(
+                  tmp.constScanLine(clampIndex(y + k, h - 1)))[x];
+                sr += qRed(p);
+                sg += qGreen(p);
+                sb += qBlue(p);
+                sa += qAlpha(p);
+            }
+            const qint64 n = 2 * r + 1;
+            QRgb* dst = reinterpret_cast<QRgb*>(image.scanLine(y));
+            dst[x] = qRgba(static_cast<int>(sr / n),
+                           static_cast<int>(sg / n),
+                           static_cast<int>(sb / n),
+                           static_cast<int>(sa / n));
+        }
+    }
+}
 } // namespace
 
 PixelateTool::PixelateTool(QObject* parent)
   : AbstractTwoPointTool(parent)
 {
     // Audit: copy() copies m_insecurePixelate from the source; skip the
-    // config read on the snapshot path.
+    // config read on the snapshot path. Read through the singleton so the
+    // ~24 tool buttons built per capture activation do not each construct
+    // a temporary ConfigHandler/QSettings (GUI-thread only).
     if (!s_skipConfigReads) {
-        m_insecurePixelate = ConfigHandler().insecurePixelate();
+        m_insecurePixelate = ConfigHandler::getInstance()->insecurePixelate();
     }
 }
 
@@ -214,11 +280,10 @@ void PixelateTool::process(QPainter& painter, const QPixmap& pixmap)
         // the synchronous compute.
         const bool hasRepaintTarget =
           receivers(SIGNAL(requestAction(Request))) > 0;
-        // The insecure size<=1 blur branch uses QPixmap/QGraphicsScene,
-        // which are GUI-thread-only: keep it synchronous even with a
-        // repaint target (the worker must never construct them).
-        const bool blurNeedsGuiThread = useInsecurePixelate && size() <= 1;
-        if (!hasRepaintTarget || blurNeedsGuiThread) {
+        // Audit: the insecure size<=1 blur is now a plain QImage box blur
+        // (computeEffectImage), so it may run on the thread pool like every
+        // other branch instead of forcing a synchronous GUI-thread commit.
+        if (!hasRepaintTarget) {
             m_cachedEffect = computeEffect(pixmap,
                                            selection,
                                            selectionScaled,
@@ -267,9 +332,8 @@ void PixelateTool::scheduleCompute(const QPixmap& pixmap,
 {
     // Snapshot the inputs on the GUI thread: the region copy (insecure) or
     // the fringe rows (secure). computeEffectImage is the thread-safe core
-    // shared with the synchronous path. The insecure size<=1 blur branch
-    // uses QPixmap/QGraphicsScene and stays synchronous on the GUI thread
-    // (see the hasRepaintTarget gate in process()).
+    // shared with the synchronous path (every branch, including the
+    // insecure size<=1 box blur, operates only on QImage now).
     const QRect scaledSelection = selectionScaled;
     const QRect logicalSelection = selection;
     const int toolSize = size();
@@ -475,22 +539,13 @@ QImage PixelateTool::computeEffectImage(
     const QSize effectSize(width, height);
     if (useInsecurePixelate) {
         if (toolSize <= 1) {
-            const QSize physicalSize(sourceImage.size());
-            QImage effect(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            // Audit: QImage box blur instead of two synchronous
+            // QGraphicsScene renders on the GUI thread (see
+            // boxBlurImageInPlace). Worker-safe and one pair of passes.
+            QImage effect =
+              sourceImage.convertToFormat(QImage::Format_ARGB32_Premultiplied);
             effect.setDevicePixelRatio(pixelRatio);
-            effect.fill(Qt::transparent);
-            QPainter effectPainter(&effect);
-            auto* blur = new QGraphicsBlurEffect;
-            blur->setBlurRadius(10);
-            auto* item =
-              new QGraphicsPixmapItem(QPixmap::fromImage(sourceImage));
-            item->setGraphicsEffect(blur);
-            QGraphicsScene scene;
-            scene.addItem(item);
-            const QRectF target(QPointF(0, 0), selection.size());
-            scene.render(&effectPainter, target, QRectF());
-            blur->setBlurRadius(12);
-            scene.render(&effectPainter, target, QRectF());
+            boxBlurImageInPlace(effect, 12);
             return effect;
         }
         const bool fastDownscale =

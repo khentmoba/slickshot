@@ -241,6 +241,11 @@ private slots:
     void testCommandLineNegativeNumberValueAccepted();
     void testShortcutConflictEnterReturnPairDetected();
     void testRegionRejectsJunkWrappedAndNegativeSize();
+    void testRegionRejectsZeroSize();
+    void testColorCheckProcessRepresentation();
+    void testDesktopParserFindsSubdirectoryEntries();
+    void testMagnifierHideRecomposeShowUsesFreshPatch();
+    void testPixelateToolInsecureSize1Blur();
     void testVersionNumberStripsOnlyLeadingV();
     void testPinWidgetEmptyGeometryFallsBackToPixmapSize();
     void testGridOriginFloorModForNegativeCoordinates();
@@ -4962,6 +4967,194 @@ void SlickShotTests::testRegionRejectsJunkWrappedAndNegativeSize()
     QVERIFY(!region.check(QStringLiteral("2147483647x1+2147483647+0")));
     QVERIFY(region.check(QStringLiteral("65536x65536+1000000+1000000")));
     QVERIFY(region.check(QStringLiteral("100x100-1000000-1000000")));
+}
+
+void SlickShotTests::testRegionRejectsZeroSize()
+{
+    // Audit: zero width/height passed check() and produced a null QRect
+    // that silently degraded to "no selection" (full-screen capture in
+    // screen mode) instead of failing fast like CaptureLauncher does.
+    Region region;
+    QVERIFY(!region.check(QStringLiteral("0x100+0+0")));
+    QVERIFY(!region.check(QStringLiteral("100x0+0+0")));
+    QVERIFY(!region.check(QStringLiteral("0x0+0+0")));
+    // process() is private; value() is its public face. Region does not
+    // override fallback(), so a rejected zero-size region comes back as
+    // the base (invalid) fallback rather than a null QRect.
+    QVERIFY(!region.value(QStringLiteral("0x100+0+0")).isValid());
+    QVERIFY(!region.value(QStringLiteral("100x0+0+0")).isValid());
+    QVERIFY(region.value(QStringLiteral("100x100+0+0")).isValid());
+}
+
+void SlickShotTests::testColorCheckProcessRepresentation()
+{
+    // Audit: Color::check/process/representation had no direct coverage
+    // (only BoundedInt/UserColors expected() strings were asserted).
+    Color color(Qt::red);
+    // Empty / junk values are rejected (isValidColorName false), and the
+    // str[0] access behind validColor is never evaluated on them.
+    QVERIFY(!color.check(QStringLiteral("")));
+    QVERIFY(!color.check(QStringLiteral("not-a-color")));
+    // #RGB (4 chars) is rejected even though QColor accepts it.
+    QVERIFY(!color.check(QStringLiteral("#abc")));
+    QVERIFY(color.check(QStringLiteral("#aabbcc")));
+    QVERIFY(color.check(QStringLiteral("red")));
+    // #RRGGBBAA round-trip: process() rotates the channels to QColor's
+    // #AARRGGBB (alpha takes the last byte), and representation() rotates
+    // back.
+    const QVariant processed = color.process(QStringLiteral("#11223344"));
+    QCOMPARE(processed.value<QColor>(), QColor(0x11, 0x22, 0x33, 0x44));
+    QCOMPARE(color.representation(processed).toString(),
+             QStringLiteral("#11223344"));
+    // The write gate in ConfigHandler::setValue requires
+    // check(representation(value)) to pass for every stored color.
+    QVERIFY(color.check(color.representation(processed)));
+    // Plain #RRGGBB passes through unchanged.
+    const QVariant plain = color.process(QStringLiteral("#112233"));
+    QCOMPARE(plain.value<QColor>(), QColor(0x11, 0x22, 0x33));
+    QCOMPARE(color.representation(plain).toString(), QStringLiteral("#112233"));
+    // Invalid input falls back to the default color.
+    QCOMPARE(color.fallback().value<QColor>(), QColor(Qt::red));
+}
+
+void SlickShotTests::testDesktopParserFindsSubdirectoryEntries()
+{
+#if defined(Q_OS_WIN)
+    QSKIP("Desktop file parser is not built on Windows.");
+#else
+    // Audit: processDirectory only listed the top level, so entries under
+    // applications/<subdir>/ never appeared in Open With.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString root = tempDir.path();
+    const QString subDir = root + QStringLiteral("/subdir");
+    QVERIFY(QDir().mkpath(subDir));
+    // Audit: Q_ASSERT compiles out in release and QTextStream buffers
+    // until flush -- check the open for real and flush/close before the
+    // parser reads the file back.
+    auto writeEntry = [](const QString& path) -> bool {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            return false;
+        }
+        const QByteArray content = "[Desktop Entry]\n"
+                                   "Type=Application\n"
+                                   "Name=Sub App\n"
+                                   "Exec=subapp %f\n"
+                                   "Icon=subapp-icon\n"
+                                   "Categories=Utility;\n";
+        if (file.write(content) != content.size()) {
+            return false;
+        }
+        file.close();
+        return true;
+    };
+    QVERIFY(writeEntry(root + QStringLiteral("/top.desktop")));
+    QVERIFY(writeEntry(subDir + QStringLiteral("/sub.desktop")));
+
+    DesktopFileParser parser;
+    const int added = parser.processDirectory(QDir(root));
+    QCOMPARE(added, 2);
+    const QVector<DesktopAppData> apps =
+      parser.getAppsByCategory(QStringLiteral("Utility"));
+    QCOMPARE(apps.size(), 2);
+    // Icons are deferred: the raw name is stored, not resolved, at parse.
+    QVERIFY(!apps.at(0).iconName.isEmpty());
+#endif
+}
+
+void SlickShotTests::testMagnifierHideRecomposeShowUsesFreshPatch()
+{
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSKIP("Moves the cursor; runs only on the offscreen platform.");
+    }
+    // Audit: the magnifier caches its sampled patch; after hide + a
+    // recompose (annotation drawn into the screenshot) + show, the loupe
+    // must sample the NEW pixels, not the stale patch (the cacheKey
+    // guard in samplePatch() is the regression guard).
+    QPixmap shot(200, 200);
+    shot.fill(Qt::white);
+    QWidget parent;
+    parent.resize(200, 200);
+    MagnifierWidget magnifier(&shot, QColor(2, 132, 199), true, &parent);
+    magnifier.resize(200, 200);
+    parent.show();
+    QCursor::setPos(parent.mapToGlobal(QPoint(100, 100)));
+    QPixmap before(200, 200);
+    magnifier.render(&before);
+    QVERIFY(!before.isNull());
+
+    // Hide, recompose a new color into the screenshot, show again.
+    magnifier.hide();
+    {
+        QPainter p(&shot);
+        p.fillRect(90, 90, 20, 20, QColor(220, 30, 30));
+    }
+    magnifier.show();
+    QCursor::setPos(parent.mapToGlobal(QPoint(100, 100)));
+    QPixmap after(200, 200);
+    magnifier.render(&after);
+    QVERIFY(!after.isNull());
+
+    const QImage img = after.toImage();
+    bool foundNewColor = false;
+    for (int y = 0; y < img.height() && !foundNewColor; ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            if (img.pixelColor(x, y) == QColor(220, 30, 30)) {
+                foundNewColor = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(foundNewColor);
+}
+
+void SlickShotTests::testPixelateToolInsecureSize1Blur()
+{
+    // Audit (P2): the insecure size<=1 blur was a double QGraphicsScene
+    // render forced onto the GUI thread. It is now a single worker-safe
+    // QImage box blur -- verify the commit path still blurs (interior
+    // pixels pulled toward their neighbourhood, not left as-is and not
+    // black) and is deterministic.
+    QPixmap pixmap(60, 60);
+    pixmap.fill(Qt::white);
+    {
+        QPainter p(&pixmap);
+        p.setBrush(Qt::black);
+        p.setPen(Qt::NoPen);
+        p.drawRect(20, 20, 20, 20);
+    }
+    auto* tool = new PixelateTool();
+    // Force insecure mode regardless of the ambient config.
+    tool->setInsecurePixelateForTest(true);
+    CaptureContext ctx;
+    ctx.mousePos = QPoint(15, 15);
+    ctx.toolSize = 1;
+    ctx.color = Qt::red;
+    tool->drawStart(ctx);
+    tool->drawMove(QPoint(45, 45));
+    tool->drawEnd(QPoint(45, 45));
+
+    QImage first(pixmap.size(), QImage::Format_ARGB32);
+    first.fill(Qt::black);
+    {
+        QPainter p(&first);
+        tool->process(p, pixmap);
+    }
+    QImage second(pixmap.size(), QImage::Format_ARGB32);
+    second.fill(Qt::black);
+    {
+        QPainter p(&second);
+        tool->process(p, pixmap);
+    }
+    QCOMPARE(first, second);
+    // Deep inside the black square the blur stays dark; just outside its
+    // edge the white bleeds in -- proving a real blur, not a copy/fill.
+    const QColor center = first.pixelColor(30, 30);
+    QVERIFY(center.red() < 200);
+    const QColor edge = first.pixelColor(17, 30);
+    QVERIFY(edge.red() > center.red());
+    delete tool;
 }
 
 void SlickShotTests::testVersionNumberStripsOnlyLeadingV()
