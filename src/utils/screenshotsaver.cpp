@@ -19,6 +19,24 @@
 #include <QSaveFile>
 #include <QTemporaryFile>
 
+#include <cstring>
+#include <string>
+
+#if defined(Q_OS_UNIX)
+#include <cerrno>
+#include <unistd.h>
+#endif
+
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #if USE_WAYLAND_CLIPBOARD
 #include <KSystemClipboard>
 #endif
@@ -138,12 +156,129 @@ void demotePartialFile(const QString& targetPath)
     qWarning() << "ScreenshotSaver: partial file remains at" << targetPath;
 }
 
-// Whether already-encoded PNG bytes may stand in for encoding `capture`
-// at `fmt`: only for PNG itself (JPEG quality/quantization would differ).
-bool bytesMatchFormat(const QByteArray& fmt)
+// Whether already-encoded bytes may stand in for encoding `capture` at
+// `fmt`. Audit (D1): the caller's deferred buffer can carry PNG or JPEG
+// depending on the task mix (raw forces PNG; a JPEG clipboard defers
+// JPEG; the resolved save format may differ again), so the bytes
+// themselves are sniffed -- never trusted by claimed format alone.
+// Any other format must go through the capture encode below.
+bool bytesMatchFormat(const QByteArray& fmt, const QByteArray& bytes)
 {
-    return fmt == "png";
+    if (fmt == "png") {
+        return bytes.startsWith("\x89PNG");
+    }
+    if (fmt == "jpg" || fmt == "jpeg") {
+        return bytes.startsWith("\xFF\xD8\xFF");
+    }
+    return false;
 }
+
+// Audit (M1): publish an encoded temp file at a final name atomically and
+// without overwriting, so a crash mid-publish can never leave a partial
+// capture at the user-visible name. Returns:
+//   Published  - the temp now lives at finalPath (caller owns cleanup)
+//   Taken      - finalPath already exists; caller renumbers and retries
+//   Unsupported- no no-replace publish exists on this platform, or the
+//                publish failed transiently (sharing/access denied, e.g.
+//                AV scanning the temp); caller falls back to the
+//                held-open exclusive-create copy
+//   Failed     - a real error; @p errorString is set
+enum class PublishResult
+{
+    Published,
+    Taken,
+    Unsupported,
+    Failed
+};
+
+#if defined(Q_OS_WIN)
+PublishResult publishNoReplace(const QString& tempPath,
+                               const QString& finalPath,
+                               QString& errorString)
+{
+    const std::wstring tempWide =
+      QFileInfo(tempPath).absoluteFilePath().toStdWString();
+    const std::wstring finalWide =
+      QFileInfo(finalPath).absoluteFilePath().toStdWString();
+    // MOVEFILE_WRITE_THROUGH without REPLACE_EXISTING: a taken name fails
+    // with ERROR_ALREADY_EXISTS (documented no-overwrite semantics), so the
+    // rename-retry loop renumbers -- unlike QFile::rename/link, which the
+    // concurrent-claims test caught overwriting on this Qt/Windows build.
+    if (::MoveFileExW(
+          tempWide.c_str(), finalWide.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        return PublishResult::Published;
+    }
+    const DWORD error = ::GetLastError();
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
+        return PublishResult::Taken;
+    }
+    // Audit (D5): transient sharing/access failures (AV scanning the temp
+    // file is the common case) must not fail the save outright -- the
+    // held-open copy fallback opens the temp read-only and can usually
+    // proceed where the rename could not.
+    if (error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED ||
+        error == ERROR_LOCK_VIOLATION) {
+        return PublishResult::Unsupported;
+    }
+    errorString =
+      QObject::tr("Unable to publish screenshot: %1")
+        .arg(QString::fromWCharArray([&] {
+            LPWSTR buffer = nullptr;
+            const DWORD length = ::FormatMessageW(
+              FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                FORMAT_MESSAGE_IGNORE_INSERTS,
+              nullptr,
+              error,
+              MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+              reinterpret_cast<LPWSTR>(&buffer),
+              0,
+              nullptr);
+            std::wstring message(buffer != nullptr && length > 0
+                                   ? static_cast<const wchar_t*>(buffer)
+                                   : L"unknown error");
+            if (buffer != nullptr) {
+                ::LocalFree(buffer);
+            }
+            return message;
+        }()
+                                       .c_str()));
+    return PublishResult::Failed;
+}
+#elif defined(Q_OS_UNIX)
+PublishResult publishNoReplace(const QString& tempPath,
+                               const QString& finalPath,
+                               QString& errorString)
+{
+    // link()+unlink() is the atomic no-replace publish on POSIX: the final
+    // name appears fully formed or not at all, and EEXIST maps to the
+    // renumber-retry loop.
+    const QByteArray tempUtf8 = QFileInfo(tempPath).absoluteFilePath().toUtf8();
+    const QByteArray finalUtf8 =
+      QFileInfo(finalPath).absoluteFilePath().toUtf8();
+    if (::link(tempUtf8.constData(), finalUtf8.constData()) == 0) {
+        QFile::remove(tempPath);
+        return PublishResult::Published;
+    }
+    const int savedErrno = errno;
+    if (savedErrno == EEXIST) {
+        return PublishResult::Taken;
+    }
+    // Audit (D5): EPERM/EXDEV/EACCES (e.g. hard links unsupported on the
+    // target filesystem) fall back to the held-open copy instead of
+    // failing the save outright.
+    if (savedErrno == EPERM || savedErrno == EACCES || savedErrno == EXDEV) {
+        return PublishResult::Unsupported;
+    }
+    errorString = QObject::tr("Unable to publish screenshot: %1")
+                    .arg(QString::fromUtf8(std::strerror(savedErrno)));
+    return PublishResult::Failed;
+}
+#else
+PublishResult publishNoReplace(const QString&, const QString&, QString&)
+{
+    return PublishResult::Unsupported;
+}
+#endif
 
 bool saveCaptureAtomically(const QPixmap& capture,
                            const QString& filePath,
@@ -198,7 +333,7 @@ bool saveCaptureAtomically(const QPixmap& capture,
             return false;
         }
         const bool encoded =
-          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt))
+          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt, preEncodedBytes))
             ? file.write(preEncodedBytes) == preEncodedBytes.size()
             : ((fmt == "jpg" || fmt == "jpeg")
                  ? capture.save(&file, format, jpegQuality)
@@ -218,32 +353,25 @@ bool saveCaptureAtomically(const QPixmap& capture,
     }
 
     // Auto-save path (B3 + R2): encode into a temp file in the same
-    // directory, then publish it under a claimed final name. Streaming
+    // directory, then publish it under the final name. Streaming
     // straight into the exclusively-created final file meant a crash,
     // power loss, or network-share stall mid-encode left a truncated
     // PNG at the final name (and watchers could read the partial file).
     // The temp file keeps the no-RAM-buffer property (the encode streams
     // to disk) while never exposing a partial capture at the final name.
     //
-    // Publishing is an exclusive create at the final name (atomic, never
-    // overwrites an existing capture): the claimed handle stays OPEN
-    // across the copy, so the name cannot be taken by a racer in between,
-    // and the copy streams the already-encoded bytes in. A collision
-    // surfaces as an exclusive-create OpenError, which renumbers and
-    // retries.
-    //
-    // Rename/link fast paths were tried and rejected with evidence: the
-    // concurrent-claims test showed both QFile::rename and QFile::link
-    // publishing onto an already-taken name on this Qt/Windows build
-    // (four racers all resolved to the same final name), breaking the
-    // no-overwrite guarantee the held-open claim provides. The copy's
-    // extra read is the price of a provably race-free publish; the
-    // encode itself (the expensive part) is still done exactly once --
-    // either streamed here, or reused from the caller's pre-encoded
-    // bytes (the export path encodes once, off the GUI thread).
-    // (A remove-then-rename placeholder dance had a window where two
-    // racers could both publish the same name. The held-open claim has
-    // no such window.)
+    // Publishing is an atomic no-replace rename (audit M1): on Windows
+    // MoveFileExW without REPLACE_EXISTING -- a taken name fails with
+    // ERROR_ALREADY_EXISTS, which renumbers and retries; on POSIX
+    // link()+unlink() (EEXIST -> renumber). Unlike the previous
+    // held-open-copy publish, a crash can no longer leave a file growing
+    // at the final name: the name appears fully formed or not at all.
+    // QFile::rename/link were tried and rejected with evidence (the
+    // concurrent-claims test showed both overwriting a taken name on
+    // this Qt/Windows build); MoveFileExW's documented no-overwrite
+    // semantics are different and are re-verified by that same test.
+    // The held-open exclusive-create copy remains only as the fallback
+    // for platforms with no no-replace rename.
     const QFileInfo targetInfo(filePath);
     const QString dirPath = targetInfo.absolutePath().isEmpty()
                               ? QStringLiteral(".")
@@ -263,7 +391,7 @@ bool saveCaptureAtomically(const QPixmap& capture,
         }
         tempPath = temp.fileName();
         const bool encoded =
-          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt))
+          (!preEncodedBytes.isEmpty() && bytesMatchFormat(fmt, preEncodedBytes))
             ? temp.write(preEncodedBytes) == preEncodedBytes.size()
             : ((fmt == "jpg" || fmt == "jpeg")
                  ? capture.save(&temp, format, jpegQuality)
@@ -298,11 +426,33 @@ bool saveCaptureAtomically(const QPixmap& capture,
 
     QString targetPath = filePath;
     for (int attempt = 0; attempt < 16; ++attempt) {
-        // Claim the final name atomically and HOLD the handle open across
-        // the copy: the exclusive create guarantees no other capture owns
-        // this name, and the open handle keeps it ours until the bytes
-        // are in. Copy (not rename) because the claimed file already
-        // exists under the final name.
+        // Audit (M1): atomic no-replace publish first (see the note above).
+        QString publishError;
+        const PublishResult published =
+          publishNoReplace(tempPath, targetPath, publishError);
+        if (published == PublishResult::Published) {
+            tempGuard.dismissed = true; // the rename consumed the temp
+            if (resolvedPath != nullptr) {
+                *resolvedPath = targetPath;
+            }
+            return true;
+        }
+        if (published == PublishResult::Taken) {
+            targetPath = FileNameHandler().properScreenshotPath(targetPath);
+            if (targetPath.isEmpty()) {
+                errorString =
+                  QObject::tr("Unable to reserve a unique filename");
+                return false;
+            }
+            continue;
+        }
+        if (published == PublishResult::Failed) {
+            errorString = publishError;
+            return false;
+        }
+        // Fallback only (no no-replace rename on this platform): claim the
+        // final name with an exclusive create and HOLD the handle open
+        // across the copy, so the name cannot be taken by a racer.
         QFile claimed(targetPath);
         if (!claimed.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             if (claimed.error() == QFileDevice::OpenError &&
@@ -534,17 +684,22 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
 
 bool saveToClipboardMime(const QPixmap& capture,
                          const QString& imageType,
-                         const QByteArray& preencodedPngBytes)
+                         const QByteArray& preencodedBytes)
 {
     QByteArray array;
-    // Audit (P2): when the export already pool-encoded the PNG (raw /
+    // Audit (P2/M3): when the export already pool-encoded the bytes (raw /
     // PNG-path save / save-after-copy), the PNG clipboard paths used to
     // re-encode synchronously on the GUI thread at completion. Reuse the
-    // bytes when the requested type is png; a jpeg request still encodes
-    // (the pre-encoded bytes are PNG).
-    const bool reusePng = imageType == "png" && !preencodedPngBytes.isEmpty();
-    if (reusePng) {
-        array = preencodedPngBytes;
+    // bytes when the requested type matches them (png, or jpeg when the
+    // pool encoded JPEG for a JPEG clipboard); a mismatched request still
+    // encodes (the pre-encoded bytes are the other format).
+    const bool reuseBytes =
+      (imageType == "png" || imageType == "jpeg") &&
+      !preencodedBytes.isEmpty() &&
+      ((imageType == "png" && preencodedBytes.startsWith("\x89PNG")) ||
+       (imageType == "jpeg" && preencodedBytes.startsWith("\xFF\xD8\xFF")));
+    if (reuseBytes) {
+        array = preencodedBytes;
     } else {
         QBuffer buffer{ &array };
         // Audit: capture.save() encodes without a separate full-screen
@@ -732,23 +887,26 @@ bool saveToClipboard(const QPixmap& capture)
     return saveToClipboardBytes(capture, {});
 }
 
-bool saveToClipboardBytes(const QPixmap& capture, const QByteArray& pngBytes)
+bool saveToClipboardBytes(const QPixmap& capture,
+                          const QByteArray& preencodedBytes)
 {
-    // Audit (P2): thread the export's pool-encoded bytes into the
+    // Audit (P2/M3): thread the export's pool-encoded bytes into the
     // clipboard write too, so save-after-copy configs on the mandated
     // mime paths (macOS/Wayland/JPEG-configured) do not pay the encode
     // twice. The Windows setPixmap path stays lazy and ignores them.
-    if (!writeCaptureToClipboard(capture, pngBytes)) {
+    if (!writeCaptureToClipboard(capture, preencodedBytes)) {
         return false;
     }
     // If we are able to properly save the file, save the file and copy to
     // clipboard. With pre-encoded bytes the save-after-copy file reuses
-    // the export's single encode instead of re-encoding the pixmap.
+    // the export's single encode instead of re-encoding the pixmap
+    // (bytesMatchFormat gates the reuse to the resolved extension, so a
+    // JPEG pool encode for the clipboard never lands in a PNG file).
     if ((ConfigHandler().saveAfterCopy()) &&
         (!ConfigHandler().savePath().isEmpty())) {
-        if (!pngBytes.isEmpty()) {
+        if (!preencodedBytes.isEmpty()) {
             saveToFilesystemBytes(capture,
-                                  pngBytes,
+                                  preencodedBytes,
                                   ConfigHandler().savePath(),
                                   QObject::tr("Capture saved to clipboard."));
         } else {

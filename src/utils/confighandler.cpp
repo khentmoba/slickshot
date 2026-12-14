@@ -764,6 +764,10 @@ bool ConfigHandler::setShortcut(const QString& actionName,
             }
         }
         m_settings.setValue(actionName, KeySequence().value(shortcut));
+        // Audit (L5): flush with the same rationale as setValue() -- a
+        // long-lived ConfigHandler must not lose a shortcut edit to a
+        // crash before its QSettings destructs.
+        m_settings.sync();
     }
 done:
     m_settings.endGroup();
@@ -822,6 +826,12 @@ void ConfigHandler::setValue(const QString& key, const QVariant& value)
     m_skipNextErrorCheck = true;
     auto val = handler->representation(value);
     m_settings.setValue(key, val);
+    // Audit (L5): flush now instead of relying on the QSettings destructor.
+    // Long-lived instances (e.g. CaptureWidget::m_config, whose tool
+    // size/color persists are debounced in flushPersistToolSettings) would
+    // otherwise lose pending writes to a crash; the debounced call sites
+    // already coalesce rapid changes, so the sync stays off the hot path.
+    m_settings.sync();
 }
 
 QVariant ConfigHandler::value(const QString& key) const
@@ -849,6 +859,9 @@ QVariant ConfigHandler::value(const QString& key) const
 void ConfigHandler::remove(const QString& key)
 {
     m_settings.remove(key);
+    // Audit (L5/D3): flush with the same rationale as setValue() (parity;
+    // today's callers are temporaries whose destructors already flush).
+    m_settings.sync();
 }
 
 void ConfigHandler::resetValue(const QString& key)
@@ -859,6 +872,8 @@ void ConfigHandler::resetValue(const QString& key)
         return;
     }
     m_settings.setValue(key, handler->fallback());
+    // Audit (L5): same durability rationale as setValue().
+    m_settings.sync();
 }
 
 QSet<QString>& ConfigHandler::recognizedGeneralOptions()
@@ -965,8 +980,14 @@ bool ConfigHandler::checkShortcutConflicts(AbstractLogger* log) const
     for (auto key1 = shortcuts.begin(); key1 != shortcuts.end(); ++key1) {
         for (auto key2 = key1 + 1; key2 != shortcuts.end(); ++key2) {
             // values stored in variables are useful when running debugger
-            QString value1 = m_settings.value(*key1).toString(),
-                    value2 = m_settings.value(*key2).toString();
+            // Audit: compare processed values on both sides. The stored
+            // spelling ("Enter") differs from the processed default
+            // ("Return"), so the old raw-string comparison missed
+            // Enter/Return duplicates (mirrors shortcut() above).
+            QString value1 =
+                      KeySequence().value(m_settings.value(*key1)).toString(),
+                    value2 =
+                      KeySequence().value(m_settings.value(*key2)).toString();
             // The check will pass if:
             // - one shortcut is empty (the action doesn't use a shortcut)
             // - or one of the settings is not found in m_settings, i.e.

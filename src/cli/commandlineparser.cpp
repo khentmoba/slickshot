@@ -200,7 +200,19 @@ bool CommandLineParser::processOptions(const QStringList& args,
                     }
                 }
             }
-            if (nextIsKnownOption) {
+            // Audit (L2/D8): any other dash-led token is also not a value --
+            // "--path --bogus" used to save to a file named "--bogus". The
+            // '=' form remains the escape hatch for values that really do
+            // start with '-'. A well-formed negative number ("-1", the
+            // --number sentinel) is the one legitimate dash-led value --
+            // a mere "-<digit>..." prefix ("-1x") does not qualify.
+            bool numberOk = false;
+            if (next.startsWith(QLatin1Char('-'))) {
+                next.toDouble(&numberOk);
+            }
+            const bool nextIsNegativeNumber = numberOk;
+            if (nextIsKnownOption ||
+                (next.startsWith(QLatin1Char('-')) && !nextIsNegativeNumber)) {
                 err << QStringLiteral("Expected value after the option '%1'.")
                          .arg(arg);
                 ok = false;

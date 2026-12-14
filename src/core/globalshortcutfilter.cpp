@@ -449,6 +449,15 @@ GlobalShortcutFilter::GlobalShortcutFilter(QObject* parent)
     // until a display change. Audit: reinstall only the hook (no
     // RegisterHotKey churn); failed hotkey registrations are retried
     // separately, at most once per failure episode.
+    // Audit (L3/D2): the watchdog must reinstall periodically. Windows
+    // removes a timed-out WH_KEYBOARD_LL hook silently WITHOUT clearing
+    // our handle, and there is no liveness query for a low-level hook --
+    // a nullptr-only check would never observe the loss, leaving the
+    // Intl-backslash Ctrl+\ chord (which has no RegisterHotKey fallback)
+    // dead until a display/power/config event. The brief unhook/reinstall
+    // gap is accepted: the RegisterHotKey fallbacks cover PrintScreen /
+    // Win+Shift+S through it, and only the rare Ctrl+\ press inside the
+    // gap window can slip through.
     m_hookWatchdog = new QTimer(this);
     m_hookWatchdog->setInterval(kHookWatchdogIntervalMs);
     connect(m_hookWatchdog, &QTimer::timeout, this, [this]() {

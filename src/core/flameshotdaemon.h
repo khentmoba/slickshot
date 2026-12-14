@@ -127,7 +127,12 @@ private:
     // Evicts oldest pins (deleteLater, never synchronous delete under a
     // running modal menu) until @p pins is under both the count cap and
     // the byte budget, making room for one more pin of @p incomingBytes.
-    static void evictOldestPins(QList<QWidget*>& pins, qint64 incomingBytes);
+    // @p destroyedReceiver is the receiver the list's pins connected
+    // their destroyed() handler with: qApp for local pins (s_localPins),
+    // this for daemon pins (m_widgets) -- audit L1.
+    static void evictOldestPins(QList<QWidget*>& pins,
+                                qint64 incomingBytes,
+                                QObject* destroyedReceiver);
 
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     static QDBusMessage createMethodCall(const QString& method);

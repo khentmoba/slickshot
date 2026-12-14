@@ -178,6 +178,13 @@ function Assert-Installed {
     $reg = Get-ItemProperty -LiteralPath $UninstallKey -ErrorAction SilentlyContinue
     Assert-Check ($null -ne $reg -and $reg.DisplayVersion -eq $Version) "registry DisplayVersion is $Version"
     Assert-Check (Test-Path -LiteralPath $ShortcutPath) 'Start Menu shortcut exists'
+
+    # Audit (L4): same dev-file guard the portable ZIP gets -- a manual NSIS
+    # build from a raw install prefix must not ship KDSingleApplication
+    # headers/libs (include\, lib\, share\) to end users.
+    foreach ($devDir in @('include', 'lib', 'share')) {
+        Assert-Check (-not (Test-Path -LiteralPath (Join-Path $InstallDir $devDir))) "installed tree contains no $devDir\ dev files"
+    }
 }
 
 function Start-RegisteredUninstall {

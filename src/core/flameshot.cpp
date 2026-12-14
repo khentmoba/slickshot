@@ -1145,13 +1145,64 @@ void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
         return;
     }
     const int tasks = req.tasks();
+    // Audit (M3): the pool-deferred encode covers JPEG too -- a .jpg path
+    // save or a JPEG clipboard copy used to encode synchronously on the
+    // GUI thread at completion (~50-150 ms at 4K, freezing the exit path).
+    // The deferred format is the one the dispatch will consume: raw is
+    // always PNG; a path save follows the path's extension (falling back
+    // to the configured extension when there is none); a JPEG clipboard
+    // follows the useJpgForClipboard setting. Save-after-copy without a
+    // path task saves through the configured extension, so it stays PNG
+    // unless that extension is JPEG.
+    QString deferredFormat = QStringLiteral("PNG");
+    int deferredQuality = -1;
+    if (!(tasks & CR::PRINT_RAW)) {
+        const QString path = req.path();
+        if ((tasks & CR::SAVE) && !path.isEmpty()) {
+            const QString suffix = QFileInfo(path).suffix().toLower();
+            if (suffix == QLatin1String("jpg") ||
+                suffix == QLatin1String("jpeg")) {
+                deferredFormat = QStringLiteral("JPEG");
+                deferredQuality = ConfigHandler().jpegQuality();
+            } else if (suffix != QLatin1String("png")) {
+                // Unsupported/other extension: the saver rejects or falls
+                // back to the configured format; keep PNG deferral only
+                // for an empty suffix (configured format may be JPEG).
+                if (!suffix.isEmpty()) {
+                    deferredFormat.clear();
+                } else {
+                    const QString configured =
+                      ConfigHandler().saveAsFileExtension().toLower();
+                    if (configured == QLatin1String("jpg") ||
+                        configured == QLatin1String("jpeg")) {
+                        deferredFormat = QStringLiteral("JPEG");
+                        deferredQuality = ConfigHandler().jpegQuality();
+                    }
+                }
+            }
+        } else if ((tasks & CR::COPY) && ConfigHandler().useJpgForClipboard()) {
+            deferredFormat = QStringLiteral("JPEG");
+            deferredQuality = ConfigHandler().jpegQuality();
+        } else if ((tasks & CR::COPY) && ConfigHandler().saveAfterCopy()) {
+            const QString configured =
+              ConfigHandler().saveAsFileExtension().toLower();
+            if (configured == QLatin1String("jpg") ||
+                configured == QLatin1String("jpeg")) {
+                deferredFormat = QStringLiteral("JPEG");
+                deferredQuality = ConfigHandler().jpegQuality();
+            }
+        }
+    }
     const bool wantBytes =
       (tasks & CR::PRINT_RAW) ||
       ((tasks & CR::SAVE) &&
        (req.path().isEmpty() ||
-        req.path().endsWith(QStringLiteral(".png"), Qt::CaseInsensitive))) ||
-      ((tasks & CR::COPY) && ConfigHandler().saveAfterCopy());
-    if (wantBytes && pngBytes.isEmpty()) {
+        req.path().endsWith(QStringLiteral(".png"), Qt::CaseInsensitive) ||
+        req.path().endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive) ||
+        req.path().endsWith(QStringLiteral(".jpeg"), Qt::CaseInsensitive))) ||
+      ((tasks & CR::COPY) && (ConfigHandler().saveAfterCopy() ||
+                              ConfigHandler().useJpgForClipboard()));
+    if (wantBytes && pngBytes.isEmpty() && !deferredFormat.isEmpty()) {
         // Encode off the GUI thread: a 4K@200% PNG is hundreds of ms,
         // and exportCapture() runs inside CaptureWidget::closeEvent
         // before the frozen overlay hides. The pixmap is held by value
@@ -1217,15 +1268,22 @@ void Flameshot::exportCaptureWithPngImpl(const QPixmap& capture,
               }
           };
         connect(watcher, &QFutureWatcher<QByteArray>::finished, this, finish);
-        watcher->setFuture(QtConcurrent::run([image]() {
-            QByteArray encoded;
-            QBuffer buffer(&encoded);
-            if (buffer.open(QIODevice::WriteOnly) &&
-                image.save(&buffer, "PNG")) {
-                return encoded;
-            }
-            return QByteArray();
-        }));
+        // Audit (M3): encode the deferred format (PNG, or JPEG with the
+        // configured quality) on the pool so the dispatch below can reuse
+        // the bytes for the file save / clipboard instead of a second
+        // synchronous encode on the GUI thread.
+        watcher->setFuture(
+          QtConcurrent::run([image,
+                             format = deferredFormat.toLatin1(),
+                             quality = deferredQuality]() {
+              QByteArray encoded;
+              QBuffer buffer(&encoded);
+              const bool ok =
+                buffer.open(QIODevice::WriteOnly) &&
+                (quality >= 0 ? image.save(&buffer, format.constData(), quality)
+                              : image.save(&buffer, format.constData()));
+              return ok ? encoded : QByteArray();
+          }));
         return;
     }
     exportCapture(capture, selection, req, pngBytes);
@@ -1296,23 +1354,49 @@ void Flameshot::exportCapture(const QPixmap& capture,
                             << xText << yText << "\n";
     }
 
-    // Encode once: the raw task's PNG bytes are reused by the file save
-    // and the save-after-copy tail instead of a second (and third)
-    // full-image encode on the completion path. Encoded lazily only when
-    // a task can consume the bytes (raw output, or a PNG file save).
+    // Encode once: the deferred bytes (PNG for raw, or the pool-encoded
+    // PNG/JPEG for a file save / clipboard copy) are reused by the file
+    // save and the save-after-copy tail instead of a second (and third)
+    // full-image encode on the completion path. The raw task always needs
+    // PNG specifically; when the pool encoded JPEG for a path save, the
+    // raw task falls back to its own PNG encode below.
     // Callers via exportCaptureWithPng() arrive with the encode already
     // done on the thread pool (preencodedPng); a direct exportCapture()
     // caller encodes here as before.
-    QByteArray pngBytes = preencodedPng;
+    // Audit (D6/D7): the pooled bytes may be PNG or JPEG (deferred format
+    // follows the task mix), never trust the claimed format -- sniff the
+    // magic bytes at every reuse site below, like the saver does. The
+    // pooled snapshot is immutable: ensurePngBytes() below may replace
+    // pngBytes with a fresh PNG encode, so JPEG reuse must read the
+    // snapshot, never flags describing a buffer that may have been
+    // rewritten (that discarded the pool JPEG and paid a synchronous
+    // double encode for .jpg saves -- the freeze M3 targeted).
+    // Reference, not a copy: preencodedPng outlives this dispatch and is
+    // never mutated here (the copy clang-tidy flagged was pure refcount
+    // churn; the reference still pins the immutable pooled bytes).
+    const QByteArray& pooledBytes = preencodedPng;
+    const bool pooledIsPng = pooledBytes.startsWith("\x89PNG");
+    const bool pooledIsJpeg = pooledBytes.startsWith("\xFF\xD8\xFF");
+    QByteArray pngBytes = pooledBytes;
     const bool wantBytes =
       (tasks & CR::PRINT_RAW) ||
       ((tasks & CR::SAVE) &&
        (req.path().isEmpty() ||
-        path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)));
+        path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive) ||
+        path.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive) ||
+        path.endsWith(QStringLiteral(".jpeg"), Qt::CaseInsensitive))) ||
+      ((tasks & CR::COPY) && (ConfigHandler().saveAfterCopy() ||
+                              ConfigHandler().useJpgForClipboard()));
     const auto ensurePngBytes = [&]() -> bool {
-        if (!pngBytes.isEmpty()) {
+        // Audit (D6/D9): pooled JPEG must never satisfy a PNG need (raw
+        // output above all) -- re-encode PNG when the pool delivered JPEG.
+        // Sniff the CURRENT buffer, not the pooled snapshot: a second
+        // ensure after this one rewrote pngBytes must not discard the PNG
+        // it just encoded (raw+dialog case).
+        if (pngBytes.startsWith("\x89PNG")) {
             return true;
         }
+        pngBytes.clear();
         QBuffer buffer(&pngBytes);
         if (!buffer.open(QIODevice::WriteOnly) ||
             !capture.save(&buffer, "PNG")) {
@@ -1350,6 +1434,10 @@ void Flameshot::exportCapture(const QPixmap& capture,
             // like a failed path save instead of claiming success. The
             // dialog writes the already-encoded bytes when the confirmed
             // extension is PNG (see saveToFilesystemGUIBytes).
+            // Audit (D6): hand the saver only bytes that sniff-match the
+            // dialog's likely target (PNG), so a pooled JPEG degrades to
+            // the saver's own encode instead of a blind reuse; the saver
+            // still sniff-gates the final write.
             const QByteArray& bytes =
               (wantBytes && ensurePngBytes()) ? pngBytes : QByteArray();
             saveFailed =
@@ -1357,10 +1445,25 @@ void Flameshot::exportCapture(const QPixmap& capture,
         } else {
             // Evaluate the save first: `saveFailed || !save...` would
             // short-circuit and skip the requested file save when an
-            // earlier task (e.g. raw) already failed. The PNG-bytes
-            // variant reuses the raw encode when the target is PNG.
-            const QByteArray& bytes =
-              (wantBytes && ensurePngBytes()) ? pngBytes : QByteArray();
+            // earlier task (e.g. raw) already failed. The bytes variant
+            // reuses the pooled encode only when it sniff-matches the
+            // target extension (audit D6/D7; the saver re-checks). A JPEG
+            // target with pooled JPEG bytes must NOT trigger the PNG
+            // ensure -- that would discard the pool encode and pay a
+            // synchronous double encode (audit D7). Only PNG needs
+            // (raw, dialog, .png target) invoke ensurePngBytes().
+            const bool targetWantsPng =
+              path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive);
+            const bool targetWantsJpeg =
+              path.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive) ||
+              path.endsWith(QStringLiteral(".jpeg"), Qt::CaseInsensitive);
+            QByteArray bytes;
+            if (targetWantsJpeg && pooledIsJpeg) {
+                bytes = pooledBytes;
+            } else if (wantBytes && ensurePngBytes() &&
+                       ((targetWantsPng && pooledIsPng) || !targetWantsJpeg)) {
+                bytes = pngBytes;
+            }
             saveFailed =
               !saveToFilesystemBytes(capture, bytes, path) || saveFailed;
         }
@@ -1370,8 +1473,14 @@ void Flameshot::exportCapture(const QPixmap& capture,
         // Through the daemon-aware copy: a local instance keeps the
         // save-after-copy tail (which reuses the bytes encode above when
         // one exists), while the IPC path serializes the pixmap as before.
+        // Audit (D9): prefer the immutable pooled snapshot -- the mutable
+        // pngBytes may have been rewritten by a PNG ensure above, losing
+        // the pooled JPEG a JPEG clipboard would have reused (consumers
+        // sniff-match anyway, so correctness never depended on this).
         const QByteArray& bytes =
-          (!pngBytes.isEmpty()) ? pngBytes : QByteArray();
+          !pooledBytes.isEmpty()
+            ? pooledBytes
+            : ((!pngBytes.isEmpty()) ? pngBytes : QByteArray());
         if (!FlameshotDaemon::copyToClipboard(capture, bytes)) {
             AbstractLogger::error()
               << QObject::tr("Unable to copy capture to clipboard.");

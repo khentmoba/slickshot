@@ -235,6 +235,9 @@ private slots:
     void testLayerSwitchFastPathRestoresHandles();
     void testCommandLineDuplicateOptionLastWins();
     void testCommandLineSpaceValueDoesNotSwallowFlag();
+    void testCommandLineUnknownFlagValueRejected();
+    void testCommandLineNegativeNumberValueAccepted();
+    void testShortcutConflictEnterReturnPairDetected();
     void testRegionRejectsJunkWrappedAndNegativeSize();
     void testVersionNumberStripsOnlyLeadingV();
     void testPinWidgetEmptyGeometryFallsBackToPixmapSize();
@@ -4759,6 +4762,89 @@ void SlickShotTests::testCommandLineSpaceValueDoesNotSwallowFlag()
                                QStringLiteral("--path"),
                                QStringLiteral("--clipboard") };
     QVERIFY(!parser.parse(args));
+}
+
+void SlickShotTests::testCommandLineUnknownFlagValueRejected()
+{
+    // Audit (L2): "--path --bogus" consumed the unknown flag as the filename
+    // because only *known* option names were rejected as values.
+    CommandLineParser parser;
+    CommandArgument gui(QStringLiteral("gui"), QStringLiteral("gui"));
+    CommandOption pathOption(
+      QStringList{ QStringLiteral("p"), QStringLiteral("path") },
+      QStringLiteral("path"),
+      QStringLiteral("path"));
+    parser.AddArgument(gui);
+    parser.AddOptions({ pathOption }, gui);
+
+    const QStringList args = { QStringLiteral("flameshot"),
+                               QStringLiteral("gui"),
+                               QStringLiteral("--path"),
+                               QStringLiteral("--bogus") };
+    QVERIFY(!parser.parse(args));
+}
+
+void SlickShotTests::testCommandLineNegativeNumberValueAccepted()
+{
+    // Audit (L2): the dash-value guard must not reject the legitimate
+    // negative-number value ("--number -1", the cursor-screen sentinel).
+    CommandLineParser parser;
+    CommandArgument screen(QStringLiteral("screen"), QStringLiteral("screen"));
+    CommandOption numberOption(
+      QStringList{ QStringLiteral("n"), QStringLiteral("number") },
+      QStringLiteral("number"),
+      QStringLiteral("number"),
+      QStringLiteral("-1"));
+    numberOption.addChecker(
+      [](const QString& v) {
+          bool ok = false;
+          const int n = v.toInt(&ok);
+          return ok && n >= -1;
+      },
+      QStringLiteral("Invalid screen number"));
+    parser.AddArgument(screen);
+    parser.AddOptions({ numberOption }, screen);
+
+    const QStringList args = { QStringLiteral("flameshot"),
+                               QStringLiteral("screen"),
+                               QStringLiteral("--number"),
+                               QStringLiteral("-1") };
+    QVERIFY(parser.parse(args));
+    QCOMPARE(parser.value(numberOption), QStringLiteral("-1"));
+}
+
+void SlickShotTests::testShortcutConflictEnterReturnPairDetected()
+{
+    // Audit (M4): checkShortcutConflicts compared raw stored strings, so
+    // TYPE_ACCEPT=Return vs TYPE_COMMIT_CURRENT_TOOL=Enter passed -- the
+    // stored spelling "Enter" differs from the processed "Return".
+    ConfigHandler config;
+    QSettings raw(ConfigHandler().configFilePath(), QSettings::IniFormat);
+    const QString acceptKey = QStringLiteral("Shortcuts/TYPE_ACCEPT");
+    const QString commitKey =
+      QStringLiteral("Shortcuts/TYPE_COMMIT_CURRENT_TOOL");
+    const QVariant origAccept = raw.value(acceptKey);
+    const QVariant origCommit = raw.value(commitKey);
+
+    // Seed the stored spellings directly (the regression case), bypassing
+    // setShortcut()'s normalization.
+    raw.setValue(acceptKey, QStringLiteral("Return"));
+    raw.setValue(commitKey, QStringLiteral("Enter"));
+    raw.sync();
+    QVERIFY(!config.checkShortcutConflicts(nullptr));
+
+    // Restore.
+    if (origAccept.isValid()) {
+        raw.setValue(acceptKey, origAccept);
+    } else {
+        raw.remove(acceptKey);
+    }
+    if (origCommit.isValid()) {
+        raw.setValue(commitKey, origCommit);
+    } else {
+        raw.remove(commitKey);
+    }
+    raw.sync();
 }
 
 void SlickShotTests::testRegionRejectsJunkWrappedAndNegativeSize()

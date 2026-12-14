@@ -311,16 +311,27 @@ int main(int argc, char* argv[])
      * CLI parsing  |
      * ------------*/
 #if defined(Q_OS_WIN)
-    // Handle Windows Snipping Tool protocol (ms-screenclip) and /clip command
+    // Handle Windows Snipping Tool protocol (ms-screenclip) and /clip command.
+    // Audit: only a real protocol invocation may trigger this mode -- the
+    // token must carry the "ms-screenclip:" scheme (or be the bare "/clip"
+    // command) and sit where the OS places it: argv[1], or right after the
+    // "gui" subcommand our registered handler uses ("flameshot gui "%1"").
+    // Scanning every argv token used to hijack ordinary invocations such as
+    // "gui -p ms-screenclip-shot.png", which silently daemonized instead of
+    // saving to the requested path.
     bool isScreenclipUri = false;
-    for (int i = 1; i < argc; ++i) {
-        QString arg = QString::fromLocal8Bit(argv[i]);
-        if (arg.startsWith(QLatin1String("ms-screenclip"),
-                           Qt::CaseInsensitive) ||
-            arg.compare(QLatin1String("/clip"), Qt::CaseInsensitive) == 0) {
-            isScreenclipUri = true;
-            break;
-        }
+    const auto isScreenclipToken = [](const QString& token) {
+        return token.startsWith(QLatin1String("ms-screenclip:"),
+                                Qt::CaseInsensitive) ||
+               token.compare(QLatin1String("/clip"), Qt::CaseInsensitive) == 0;
+    };
+    if (argc > 1 && isScreenclipToken(QString::fromLocal8Bit(argv[1]))) {
+        isScreenclipUri = true;
+    } else if (argc > 2 &&
+               QString::fromLocal8Bit(argv[1]).compare(
+                 QLatin1String("gui"), Qt::CaseInsensitive) == 0 &&
+               isScreenclipToken(QString::fromLocal8Bit(argv[2]))) {
+        isScreenclipUri = true;
     }
 
     if (isScreenclipUri) {
@@ -495,6 +506,13 @@ int main(int argc, char* argv[])
       QObject::tr("Invalid path, must be an existing directory or a new file "
                   "in an existing directory");
     auto pathChecker = [pathErr](const QString& pathValue) -> bool {
+        // Audit: an explicit empty value ("--path=") used to pass because
+        // QFileInfo("").dir() is "."; reject it so the mistake is reported
+        // instead of silently meaning "no path".
+        if (pathValue.isEmpty()) {
+            AbstractLogger::error() << QObject::tr(pathErr.toLatin1().data());
+            return false;
+        }
         QFileInfo fileInfo(pathValue);
         if (fileInfo.isDir() || fileInfo.dir().exists()) {
             return true;
