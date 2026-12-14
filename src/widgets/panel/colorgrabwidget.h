@@ -85,6 +85,13 @@ private:
     QImage m_previewImage;
     QColor m_color;
     QTimer m_extraZoomTimer;
+    // Audit: coalesces per-move widget motion/refresh to display rate
+    // (16 ms). Color sampling per move is cheap (cached window) and
+    // stays immediate; only setGeometry + the windowed CPU re-copy move
+    // to the timer, avoiding a top-level move and a GPU->CPU readback
+    // on every ~1000 Hz digitizer event. The timer tick rereads the
+    // cursor via updateWidget(), so no pending-event state is kept.
+    QTimer m_moveTimer;
 
     bool m_mousePressReceived;
     bool m_extraZoomActive;

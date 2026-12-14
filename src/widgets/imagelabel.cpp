@@ -20,6 +20,10 @@ ImageLabel::ImageLabel(QWidget* parent)
     setCursor(Qt::OpenHandCursor);
     setAlignment(Qt::AlignCenter);
     setMinimumSize(size());
+    m_settleTimer.setSingleShot(true);
+    m_settleTimer.setInterval(150);
+    connect(
+      &m_settleTimer, &QTimer::timeout, this, &ImageLabel::settleSmoothPixmap);
 }
 
 void ImageLabel::setScreenshot(const QPixmap& pixmap)
@@ -31,16 +35,21 @@ void ImageLabel::setScreenshot(const QPixmap& pixmap)
     setScaledPixmap();
 }
 
-void ImageLabel::setScaledPixmap()
+void ImageLabel::setScaledPixmap(Qt::TransformationMode mode)
 {
     // Use this window's own screen DPR, not the primary screen's: on a
     // mixed-DPI setup qApp->devicePixelRatio() tags the preview with the
     // wrong ratio and resamples it incorrectly (PinWidget does the same).
     const qreal scale = devicePixelRatioF();
-    QPixmap scaledPixmap = m_pixmap.scaled(
-      size() * scale, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap scaledPixmap =
+      m_pixmap.scaled(size() * scale, Qt::KeepAspectRatio, mode);
     scaledPixmap.setDevicePixelRatio(scale);
     setPixmap(scaledPixmap);
+}
+
+void ImageLabel::settleSmoothPixmap()
+{
+    setScaledPixmap(Qt::SmoothTransformation);
 }
 
 // drag handlers
@@ -85,5 +94,9 @@ void ImageLabel::mouseMoveEvent(QMouseEvent* event)
 void ImageLabel::resizeEvent(QResizeEvent* event)
 {
     Q_UNUSED(event)
-    setScaledPixmap();
+    // Audit: a full-resolution SmoothTransformation per resize tick
+    // (every splitter-drag event) is the expensive path. Fast-scale
+    // during the drag and render smooth once it settles.
+    setScaledPixmap(Qt::FastTransformation);
+    m_settleTimer.start();
 }

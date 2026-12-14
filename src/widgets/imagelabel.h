@@ -13,6 +13,7 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QPoint>
+#include <QTimer>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
 #include <QStyleHints>
 #endif
@@ -35,9 +36,14 @@ protected:
     void resizeEvent(QResizeEvent* event) Q_DECL_OVERRIDE;
 
 private:
-    void setScaledPixmap();
+    void setScaledPixmap(
+      Qt::TransformationMode mode = Qt::SmoothTransformation);
+    void settleSmoothPixmap();
 
     QGraphicsDropShadowEffect* m_DSEffect;
     QPixmap m_pixmap;
     QPoint m_dragStartPosition;
+    // Audit: coalesces resize ticks so a splitter drag does fast scales
+    // and one smooth re-render when the drag settles (150 ms).
+    QTimer m_settleTimer;
 };

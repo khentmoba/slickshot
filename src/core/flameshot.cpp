@@ -229,7 +229,7 @@ void forceForegroundWindow(QWidget* widget)
 #endif
 
 Flameshot::Flameshot()
-  : m_haveExternalWidget(false)
+  : m_externalWidgetCount(0)
   , m_captureWindow(nullptr)
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
   , m_HotkeyScreenshotCapture(nullptr)
@@ -1322,6 +1322,20 @@ void Flameshot::exportCapture(const QPixmap& capture,
 void Flameshot::exportCapture(const QPixmap& capture,
                               const QRect& selection,
                               const CaptureRequest& req,
+                              const QByteArray& preencodedPng,
+                              const QByteArray& encodedFormat)
+{
+    // Audit: the format is sniffed from the bytes in the dispatch below
+    // (never trusted from a claimed label), so @p encodedFormat is
+    // informational only -- a caller-supplied PNG can never be
+    // mislabeled as JPEG here.
+    Q_UNUSED(encodedFormat)
+    exportCapture(capture, selection, req, preencodedPng);
+}
+
+void Flameshot::exportCapture(const QPixmap& capture,
+                              const QRect& selection,
+                              const CaptureRequest& req,
                               const QByteArray& preencodedPng)
 {
     using CR = CaptureRequest;
@@ -1552,11 +1566,24 @@ void Flameshot::exportCapture(const QPixmap& capture,
 
 void Flameshot::setExternalWidget(bool b)
 {
-    m_haveExternalWidget = b;
+    // Audit: count-based (see flameshot.h). setExternalWidget(true) per
+    // raised widget, (false) per destroyed one; clamped at zero so a
+    // stray unbalanced clear cannot underflow the count.
+    if (b) {
+        ++m_externalWidgetCount;
+    } else if (m_externalWidgetCount > 0) {
+        --m_externalWidgetCount;
+    }
 }
 bool Flameshot::haveExternalWidget()
 {
-    return m_haveExternalWidget;
+    return m_externalWidgetCount > 0;
+}
+
+// Test seam: exact external-widget count (see m_externalWidgetCount).
+int Flameshot::externalWidgetCountForTest() const
+{
+    return m_externalWidgetCount;
 }
 
 // STATIC ATTRIBUTES

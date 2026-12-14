@@ -208,6 +208,8 @@ private slots:
     void testPixelateToolCopyRetainsCachedEffect();
     void testStrfparseEdgeCases();
     void testCaptureToolObjectsAssignmentOwnership();
+    void testCaptureToolObjectsCopyCtorAlignsVersions();
+    void testExternalWidgetCountSurvivesOneDestroy();
     void testCacheUtilsLastRegionRoundTripAndCorruption();
     void testPixelateToolHiDpiOffEdgeNoCrash();
     void testCaptureToolObjectsMovePreservesObjects();
@@ -3728,6 +3730,99 @@ void SlickShotTests::testCaptureToolObjectsAssignmentOwnership()
     first = second;
     QCOMPARE(first.size(), 0);
     QVERIFY(copied.isNull());
+}
+
+// Audit: the copy constructor used to skip null entries but copy
+// m_layerVersions wholesale, misaligning version i from object i --
+// belowLayerVersion() then fed stale versions to the pixelate/invert
+// effect caches. Mirror operator=: fresh versions per copied tool.
+//
+// Distinguishing construction (review D7): drive the source's version
+// counter far ahead of its entry count (many touch cycles), so the old
+// wholesale copy would carry a LARGE stale version into the copied
+// list's first layers observably. With alignment, the copy's versions
+// are fresh increments starting from the source counter; below(1) for a
+// 2-object copy is counter+1 (first copied tool), below(2) counter+2.
+// The old code gave below(1)=stale[0] and below(2)=max(stale[0..1]) --
+// values that do not satisfy the tight equalities below, so this test
+// fails on the buggy constructor.
+void SlickShotTests::testCaptureToolObjectsCopyCtorAlignsVersions()
+{
+    QObject owner;
+    CaptureToolObjects source(&owner);
+    auto* a = new RectangleTool(&owner);
+    auto* b = new ArrowTool(&owner);
+    auto* c = new RectangleTool(&owner);
+    source.append(a);
+    source.append(b);
+    source.append(c);
+    QCOMPARE(source.size(), 3);
+
+    // Push the source versions to a known, non-trivial state: touch
+    // layer 2 repeatedly so its version (and the counter) end well
+    // above the entry count. belowLayerVersion(3) in the source is the
+    // counter; the copy must start fresh increments from there.
+    const quint64 before2 = source.belowLayerVersion(2);
+    source.touchLayer(2);
+    source.touchLayer(2);
+    source.touchLayer(2);
+    const quint64 counter = source.belowLayerVersion(3);
+    QVERIFY(counter > before2 + 2);
+
+    // Null the middle entry by deleting its owned copy.
+    const QPointer<CaptureTool> middle = source.at(1);
+    QVERIFY(!middle.isNull());
+    delete middle.data();
+    QVERIFY(middle.isNull());
+
+    // Copy-construct: the null is dropped AND versions realign to two
+    // fresh increments, one per copied tool (old code: [stale0, stale1]
+    // over 2 objects, below(1)=stale0 != counter+1 in general).
+    CaptureToolObjects copied(source);
+    QCOMPARE(copied.size(), 2);
+    QCOMPARE(copied.belowLayerVersion(1), counter + 1);
+    QCOMPARE(copied.belowLayerVersion(2), counter + 2);
+    // Assignment path (the reference behaviour) agrees on shape; its
+    // counter starts at 0, so its fresh increments are 1 and 2.
+    CaptureToolObjects assigned(&owner);
+    assigned = source;
+    QCOMPARE(assigned.size(), 2);
+    QCOMPARE(assigned.belowLayerVersion(1), quint64(1));
+    QCOMPARE(assigned.belowLayerVersion(2), quint64(2));
+    // A null copy() result must never be stored (append contract).
+    QVERIFY(copied.at(0) != nullptr);
+    QVERIFY(copied.at(1) != nullptr);
+}
+
+// Audit: external-widget flag was a boolean cleared by the FIRST
+// widget's destroyed(); with two external widgets alive, one destroy
+// let a one-shot CLI exit underneath the other. Count now.
+void SlickShotTests::testExternalWidgetCountSurvivesOneDestroy()
+{
+    Flameshot* app = Flameshot::instance();
+    const int before = app->externalWidgetCountForTest();
+    auto* first = new QWidget();
+    auto* second = new QWidget();
+    app->setExternalWidget(true);
+    connect(first, &QObject::destroyed, app, [app]() {
+        app->setExternalWidget(false);
+    });
+    app->setExternalWidget(true);
+    connect(second, &QObject::destroyed, app, [app]() {
+        app->setExternalWidget(false);
+    });
+    QCOMPARE(app->externalWidgetCountForTest(), before + 2);
+    QVERIFY(app->haveExternalWidget());
+
+    delete first;
+    QCoreApplication::processEvents();
+    QCOMPARE(app->externalWidgetCountForTest(), before + 1);
+    QVERIFY(app->haveExternalWidget());
+
+    delete second;
+    QCoreApplication::processEvents();
+    QCOMPARE(app->externalWidgetCountForTest(), before);
+    QVERIFY(!app->haveExternalWidget());
 }
 
 void SlickShotTests::testCacheUtilsLastRegionRoundTripAndCorruption()

@@ -39,6 +39,13 @@ void PencilTool::process(QPainter& painter, const QPixmap& pixmap)
 {
     Q_UNUSED(pixmap)
     painter.setPen(QPen(m_color, size()));
+    // Audit: while dragging, CaptureWidget repaints this on every
+    // mouse-move; redrawing the whole stroke made a long scribble
+    // O(n^2). paintEvent is a full redraw from the screenshot, so only
+    // the newest segment cannot be skipped safely (any repaint resets
+    // the preview) -- keep the full polyline for correctness and rely
+    // on addPoint thinning (half pen width) plus the drawEnd
+    // force-append to bound n while keeping the endpoint.
     painter.drawPolyline(m_points.data(), m_points.size());
 }
 

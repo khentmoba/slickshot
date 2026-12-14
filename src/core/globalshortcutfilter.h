@@ -63,5 +63,13 @@ private:
     static bool s_hotkeyWarned[3];
     // Audit R1: QTimer member so the watchdog lives as long as the filter.
     QTimer* m_hookWatchdog = nullptr;
+    // Audit: one-shot ~1 s retry after a failed hook install, instead of
+    // waiting out the 60 s watchdog tick (the hook-only Ctrl+\ capture
+    // stayed dead for up to a minute).
+    QTimer* m_hookRetryTimer = nullptr;
+    // Audit (review D10): warn once per hook-install failure episode
+    // (reset on success), so a persistent failure retried every ~1 s
+    // does not spam the log at 60x the old watchdog cadence.
+    bool m_hookInstallWarned = false;
 #endif
 };

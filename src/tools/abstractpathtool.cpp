@@ -73,7 +73,14 @@ QRect AbstractPathTool::boundingRect() const
 
 void AbstractPathTool::drawEnd(const QPoint& p)
 {
-    Q_UNUSED(p)
+    // Audit (review D3): the release point must survive thinning. A short
+    // thick stroke whose only moves were thinned away would otherwise
+    // stay at one point and fail isValid() (a lost annotation), and a
+    // long stroke would end short of where the user lifted. Force-append
+    // a distinct final point, bypassing the thinning rule.
+    if (!m_points.isEmpty() && p != m_points.constLast()) {
+        addFinalPoint(p);
+    }
 }
 
 void AbstractPathTool::drawMove(const QPoint& p)
@@ -113,15 +120,31 @@ void AbstractPathTool::addPoint(const QPoint& point)
 {
     // Audit: digitizers can deliver up to 1000 Hz mouse moves; appending
     // every one made boundingRect()/move()/drawPolyline quadratic over a
-    // long stroke. Thin points closer than 1 logical pixel to the last
-    // kept point - invisible at any pen width >= 1.
+    // long stroke. Thin points closer than half the pen width (min 1 px)
+    // to the last kept point: at pen width >= 1 a sub-half-width step is
+    // covered by the previous round cap, so the polyline is visually
+    // unchanged while dense digitizer bursts collapse. The old
+    // manhattanLength() < 1 on integer points matched only exact
+    // duplicates, leaving the quadratic growth intact.
     if (!m_points.isEmpty()) {
+        const int minStep = qMax(1, m_thickness / 2);
         const QPoint& last = m_points.constLast();
         const QPoint delta = point - last;
-        if (delta.manhattanLength() < 1) {
+        if (delta.manhattanLength() < minStep) {
             return;
         }
     }
+    if (m_pathArea.isNull() || m_points.isEmpty()) {
+        m_pathArea.setTopLeft(point);
+        m_pathArea.setBottomRight(point);
+    } else {
+        m_pathArea = m_pathArea.united(QRect(point.x(), point.y(), 1, 1));
+    }
+    m_points.append(point);
+}
+
+void AbstractPathTool::addFinalPoint(const QPoint& point)
+{
     if (m_pathArea.isNull() || m_points.isEmpty()) {
         m_pathArea.setTopLeft(point);
         m_pathArea.setBottomRight(point);

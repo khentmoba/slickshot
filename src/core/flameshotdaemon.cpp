@@ -337,24 +337,31 @@ void FlameshotDaemon::createPin(const QPixmap& capture, QRect geometry)
         createLocalPin(capture, geometry);
         return;
     }
+    auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
+    // Audit: never send as the primary instance, and decide that BEFORE
+    // serializing. With no resident daemon this transient kdsa IS the
+    // primary, sendMessage() is a secondary-only API (upstream asserts
+    // !isPrimaryInstance()), and its message would be discarded on
+    // destruction -- so the full uncompressed pixmap serialization
+    // (tens of MB at 4K) was pure waste on the normal Windows CLI path.
+    // The Linux branch below already documents avoiding exactly this.
+    if (kdsa.isPrimaryInstance()) {
+        createLocalPin(capture, geometry);
+        return;
+    }
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
-    auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachPin") << capture << geometry
            << capture.devicePixelRatio();
     // The receiver drops messages over kMaxIpcMessageBytes (see
     // messageReceivedFromSecondaryInstance), so an oversize capture must
-    // never be reported as sent: fall back to a local pin instead. Also
-    // never send as the primary instance: with no resident daemon this
-    // transient kdsa IS the primary, sendMessage() is a secondary-only
-    // API (upstream asserts !isPrimaryInstance()), and its "success"
-    // would discard the pin when kdsa is destroyed.
+    // never be reported as sent: fall back to a local pin instead.
     if (data.size() > kMaxIpcMessageBytes) {
         qWarning()
           << "FlameshotDaemon: attachPin message exceeds IPC size limit ("
           << data.size() << " bytes) - falling back to local pin";
-    } else if (!kdsa.isPrimaryInstance() && kdsa.sendMessage(data)) {
+    } else if (kdsa.sendMessage(data)) {
         return;
     }
     createLocalPin(capture, geometry);
@@ -401,26 +408,31 @@ bool FlameshotDaemon::copyToClipboard(const QPixmap& capture)
                       "limit - falling back to local clipboard";
         return saveToClipboard(capture);
     }
+    auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
+    // Audit: decide the primary-instance question BEFORE serializing
+    // (see createPin). With no resident daemon this transient kdsa IS
+    // primary, sendMessage() is secondary-only, and its "success"
+    // would discard the message -- so the full pixmap serialization
+    // was pure waste on the normal Windows CLI path.
+    if (kdsa.isPrimaryInstance()) {
+        return saveToClipboard(capture);
+    }
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setVersion(kIpcStreamVersion);
-    auto kdsa = KDSingleApplication(QStringLiteral("org.flameshot.Flameshot"));
     stream << QStringLiteral("attachScreenshotToClipboard") << capture
            << capture.devicePixelRatio();
     // The receiver drops messages over kMaxIpcMessageBytes (see
     // messageReceivedFromSecondaryInstance), so an oversize capture must
     // never report success here: fall through to the local clipboard
-    // write below instead of silently losing the screenshot. Also never
-    // send as the primary instance: with no resident daemon this
-    // transient kdsa IS the primary, sendMessage() is a secondary-only
-    // API, and its "success" would silently lose the screenshot.
+    // write below instead of silently losing the screenshot.
     if (data.size() > kMaxIpcMessageBytes) {
         qWarning() << "FlameshotDaemon: clipboard message exceeds IPC size "
                       "limit ("
                    << data.size()
                    << " bytes) - falling back to local "
                       "clipboard";
-    } else if (!kdsa.isPrimaryInstance() && kdsa.sendMessage(data)) {
+    } else if (kdsa.sendMessage(data)) {
         return true;
     }
     // Windows CLI subcommands never start the daemon, so there may be no

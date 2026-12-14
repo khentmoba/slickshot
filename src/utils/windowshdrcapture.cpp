@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -672,13 +673,38 @@ CaptureAttempt captureOutput(CaptureCache& cache,
     if (FAILED(hr)) {
         return { {}, "Map", hr };
     }
+    // Audit: width/height come from the DXGI output description. At 8K
+    // the FP16 copy alone is ~265 MB (plus the staging texture and the
+    // converted image); std::vector::resize throwing bad_alloc here was
+    // uncaught and terminated the process on the GUI capture path
+    // instead of taking the GDI fallback every other HDR failure uses.
+    // Reject implausible frames up front (a >512 MB FP16 copy cannot be
+    // a real desktop) and guard the allocation, returning failure.
+    constexpr size_t kMaxFp16FrameBytes = 512u * 1024u * 1024u;
+    constexpr UINT kMaxFrameDimension = 32768;
+    if (width == 0 || height == 0 || width > kMaxFrameDimension ||
+        height > kMaxFrameDimension) {
+        cache.context->Unmap(cache.staging.Get(), 0);
+        return { {}, "implausible frame dimensions", E_FAIL };
+    }
+    const size_t rowBytes = static_cast<size_t>(width) * 4 * sizeof(quint16);
+    // Division-based overflow check (height == 0 handled above).
+    if (rowBytes > kMaxFp16FrameBytes / static_cast<size_t>(height)) {
+        cache.context->Unmap(cache.staging.Get(), 0);
+        return { {}, "frame exceeds FP16 size cap", E_FAIL };
+    }
     // Copy the mapped FP16 rows out while the caller holds the lock; the
     // per-pixel LUT conversion happens after the lock is released.
     CapturedFrame captured;
     captured.width = static_cast<int>(width);
     captured.height = static_cast<int>(height);
-    captured.rowBytes = static_cast<size_t>(width) * 4 * sizeof(quint16);
-    captured.fp16.resize(captured.rowBytes * static_cast<size_t>(height));
+    captured.rowBytes = rowBytes;
+    try {
+        captured.fp16.resize(captured.rowBytes * static_cast<size_t>(height));
+    } catch (const std::bad_alloc&) {
+        cache.context->Unmap(cache.staging.Get(), 0);
+        return { {}, "FP16 frame allocation failed", E_OUTOFMEMORY };
+    }
     for (UINT y = 0; y < height; ++y) {
         const uchar* srcRow = reinterpret_cast<const uchar*>(mapped.pData) +
                               static_cast<size_t>(y) * mapped.RowPitch;
