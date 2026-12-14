@@ -520,6 +520,40 @@ QImage convertScRgbToSdrWithLut(const uchar* bits,
     return image;
 }
 
+} // namespace
+
+QImage WindowsHdrCapture::convertScRgbToSdr(const uchar* bits,
+                                            qsizetype bytesPerLine,
+                                            int width,
+                                            int height,
+                                            double sdrWhiteNits)
+{
+    if (!bits || width <= 0 || height <= 0 || sdrWhiteNits <= 0.0 ||
+        !std::isfinite(sdrWhiteNits)) {
+        return {};
+    }
+    // Audit: build the LUT under its own mutex, then convert unlocked
+    // from a shared_ptr snapshot. The previous implementation held the
+    // mutex across the whole conversion, serializing the row-band
+    // parallelism. Mirrors the live grabScreen path.
+    static std::mutex s_lutMutex;
+    static std::shared_ptr<const ::ScRgbToSrgbLut> s_lut =
+      std::make_shared<const ::ScRgbToSrgbLut>();
+    std::shared_ptr<const ::ScRgbToSrgbLut> lut;
+    {
+        std::lock_guard<std::mutex> lock(s_lutMutex);
+        if (s_lut->sdrWhiteNits != sdrWhiteNits) {
+            auto built = std::make_shared<::ScRgbToSrgbLut>();
+            ensureScRgbToSrgbLut(*built, sdrWhiteNits);
+            s_lut = built;
+        }
+        lut = s_lut;
+    }
+    return convertScRgbToSdrWithLut(bits, bytesPerLine, width, height, *lut);
+}
+
+namespace {
+
 // One acquired frame copied into CPU memory. The LUT conversion runs after
 // the caller releases g_captureMutex, so it never serialises other grabs.
 struct CapturedFrame
@@ -893,14 +927,6 @@ HMONITOR WindowsHdrCapture::monitorHandleFor(QScreen* screen)
     return monitorFor(screen);
 }
 
-void WindowsHdrCapture::warmUpScreen(QScreen* screen)
-{
-    if (!screen) {
-        return;
-    }
-    warmUpMonitor(monitorFor(screen));
-}
-
 void WindowsHdrCapture::warmUpMonitor(HMONITOR monitor)
 {
     if (!monitor) {
@@ -1025,20 +1051,4 @@ void WindowsHdrCapture::invalidateHdrCache()
         g_hdrWhiteNitsByMonitor.clear();
         g_captureCaches.clear();
     }
-}
-
-QImage WindowsHdrCapture::convertScRgbToSdr(const uchar* bits,
-                                            qsizetype bytesPerLine,
-                                            int width,
-                                            int height,
-                                            double sdrWhiteNits)
-{
-    if (sdrWhiteNits <= 0.0 || !std::isfinite(sdrWhiteNits)) {
-        return {};
-    }
-    static std::mutex s_lutMutex;
-    static ScRgbToSrgbLut s_lut;
-    std::lock_guard<std::mutex> lock(s_lutMutex);
-    ensureScRgbToSrgbLut(s_lut, sdrWhiteNits);
-    return convertScRgbToSdrWithLut(bits, bytesPerLine, width, height, s_lut);
 }

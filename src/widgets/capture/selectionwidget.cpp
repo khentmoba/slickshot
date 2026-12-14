@@ -113,13 +113,27 @@ SelectionWidget::SideType getProperSide(SelectionWidget::SideType side,
 {
     using SideType = SelectionWidget::SideType;
     int intSide = side;
+    // Audit: only flip a pair when one of its bits is actually set.
+    // Unconditional XOR sets BOTH bits on a side lacking the pair
+    // (e.g. TOP_SIDE on a horizontal flip, or CENTER), producing an
+    // invalid combined side.
     if (r.right() < r.left()) {
-        intSide ^= SideType::LEFT_SIDE;
-        intSide ^= SideType::RIGHT_SIDE;
+        if (intSide & SideType::LEFT_SIDE) {
+            intSide &= ~SideType::LEFT_SIDE;
+            intSide |= SideType::RIGHT_SIDE;
+        } else if (intSide & SideType::RIGHT_SIDE) {
+            intSide &= ~SideType::RIGHT_SIDE;
+            intSide |= SideType::LEFT_SIDE;
+        }
     }
     if (r.bottom() < r.top()) {
-        intSide ^= SideType::TOP_SIDE;
-        intSide ^= SideType::BOTTOM_SIDE;
+        if (intSide & SideType::TOP_SIDE) {
+            intSide &= ~SideType::TOP_SIDE;
+            intSide |= SideType::BOTTOM_SIDE;
+        } else if (intSide & SideType::BOTTOM_SIDE) {
+            intSide &= ~SideType::BOTTOM_SIDE;
+            intSide |= SideType::TOP_SIDE;
+        }
     }
 
     return (SideType)intSide;

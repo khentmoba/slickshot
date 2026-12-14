@@ -12,7 +12,12 @@
 #include <QApplication>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QList>
+#include <QScreen>
+#include <QThreadPool>
 #include <QTimer>
+#include <atomic>
 
 #if defined(Q_OS_WIN)
 namespace {
@@ -41,6 +46,9 @@ bool GlobalShortcutFilter::s_replaceSnippingTool = false;
 bool GlobalShortcutFilter::s_intlBackslashCapture = false;
 bool GlobalShortcutFilter::s_hotkeyRegistered[3] = { false, false, false };
 bool GlobalShortcutFilter::s_hotkeyWarned[3] = { false, false, false };
+// Audit D9: coalescing flag for the display-change HDR warm-up (GUI
+// thread sets it; the pool worker clears it).
+std::atomic<bool> GlobalShortcutFilter::s_hdrWarmInFlight{ false };
 
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
@@ -328,6 +336,42 @@ void GlobalShortcutFilter::reinstallHookOnly()
     }
 }
 
+void GlobalShortcutFilter::warmUpHdrMonitorsAfterDisplayChange()
+{
+#if defined(Q_OS_WIN)
+    // Audit D9: coalesce bursts and run on QThreadPool (joined by the
+    // pool at exit) instead of a detached std::thread -- the detached
+    // version was unbounded on bursts, could throw std::system_error on
+    // the GUI thread, and raced windowshdrcapture statics at exit.
+    // Snapshot POD HMONITOR handles on the GUI thread and warm by handle
+    // on the worker (mirrors FlameshotDaemon's startup warm-up):
+    // QPointer<QScreen> is not thread-safe, so handing guards to the
+    // worker raced screen destruction during unplug. The warm-up itself
+    // try_locks and skips busy monitors.
+    if (s_hdrWarmInFlight) {
+        return;
+    }
+    QList<HMONITOR> monitors;
+    for (QScreen* screen : QGuiApplication::screens()) {
+        if (HMONITOR handle = WindowsHdrCapture::monitorHandleFor(screen)) {
+            monitors.append(handle);
+        }
+    }
+    if (monitors.isEmpty()) {
+        return;
+    }
+    s_hdrWarmInFlight.store(true, std::memory_order_release);
+    QThreadPool::globalInstance()->start([monitors]() {
+        for (HMONITOR monitor : monitors) {
+            if (monitor) {
+                WindowsHdrCapture::warmUpMonitor(monitor);
+            }
+        }
+        s_hdrWarmInFlight.store(false, std::memory_order_release);
+    });
+#endif
+}
+
 void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
 {
     const bool needHook = s_replaceSnippingTool || s_intlBackslashCapture;
@@ -487,6 +531,13 @@ bool GlobalShortcutFilter::nativeEventFilter(const QByteArray& eventType,
             // HDR verdicts and monitor handles may have changed; re-probe
             // on the next capture instead of trusting the cache.
             WindowsHdrCapture::invalidateHdrCache();
+            // Audit: re-warm the duplication for currently attached
+            // monitors so the first capture after a replug / HDR toggle
+            // does not pay the first-touch frame wait on the hotkey path.
+            QMetaObject::invokeMethod(
+              this,
+              [this]() { warmUpHdrMonitorsAfterDisplayChange(); },
+              Qt::QueuedConnection);
         }
         QMetaObject::invokeMethod(
           this,

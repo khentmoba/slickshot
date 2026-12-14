@@ -44,24 +44,16 @@ namespace WindowsHdrCapture {
 QPixmap grabScreen(QScreen* screen);
 
 /**
- * @brief Warms the desktop duplication for the monitor behind @p screen
- * without converting to a pixmap on the caller's thread.
- *
- * Resolves the DXGI output for @p screen's HMONITOR via DisplayConfig, then
- * runs the acquisition (including the first-touch frame wait) off the GUI
- * thread and discards the frame, so the first real capture reuses a ready
- * duplication with a 0 ms frame wait instead of paying the wait on the
- * activation path. Safe to call from a worker thread; returns quickly when
- * the monitor is not in HDR mode.
- */
-void warmUpScreen(QScreen* screen);
-
-/**
  * @brief Warms the desktop duplication for a monitor handle.
  *
- * Same as warmUpScreen() but takes the POD HMONITOR, so the daemon can
- * snapshot handles on the GUI thread and warm them on a worker thread
- * without racing QScreen lifetimes (QPointer is not thread-safe).
+ * Resolves the DXGI output for the HMONITOR, then runs the acquisition
+ * (including the first-touch frame wait) off the GUI thread and discards
+ * the frame, so the first real capture reuses a ready duplication with a
+ * 0 ms frame wait instead of paying the wait on the activation path.
+ * Takes the POD HMONITOR so callers can snapshot handles on the GUI
+ * thread and warm them on a worker thread without racing QScreen
+ * lifetimes (QPointer is not thread-safe). Returns quickly when the
+ * monitor is not in HDR mode.
  */
 void warmUpMonitor(HMONITOR monitor);
 
@@ -83,7 +75,11 @@ void invalidateHdrCache();
  *
  * Normalizes values so that @p sdrWhiteNits becomes sRGB white (255), clamps
  * out-of-gamut or brighter-than-SDR-white values to [0, 255], and encodes
- * using the IEC 61966-2-1 sRGB transfer function.
+ * using the IEC 61966-2-1 sRGB transfer function. The LUT is built under
+ * its own mutex and the conversion itself runs unlocked (shared_ptr
+ * snapshot), so parallel row-band conversion is never serialized behind
+ * the LUT lock. Used by the live capture path (grabScreen) and tested
+ * directly.
  */
 QImage convertScRgbToSdr(const uchar* bits,
                          qsizetype bytesPerLine,

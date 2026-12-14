@@ -360,6 +360,14 @@ bool SnippingToolManager::registerMsScreenclip(bool reg)
 
         return ok;
     } else {
+        // Audit: only remove the registration when it points at SlickShot
+        // itself (isMsScreenclipRegistered() already matches per
+        // command). Unconditional deletion tore down components owned by
+        // other snipping-replacement tools; gate here too so any future
+        // caller of register*(false) cannot delete a foreign registration.
+        if (!isMsScreenclipRegistered()) {
+            return true;
+        }
         bool ok = true;
         ok &=
           deleteRegTree(HKEY_CURRENT_USER, L"Software\\Classes\\ms-screenclip");
@@ -433,15 +441,33 @@ bool SnippingToolManager::registerAppPaths(bool reg)
 
         return ok;
     } else {
+        // Audit: delete each App Paths tree only if its own entry points
+        // at SlickShot (mirroring restoreSnippingTool's per-entry gating).
+        // Unconditional deletion removed another tool's registration.
+        const QString expected = QString::fromStdWString(currentAppPath());
+        const auto appPathPointsAtUs = [&](const wchar_t* subKey) {
+            std::wstring cmd;
+            return getRegString(HKEY_CURRENT_USER, subKey, L"", cmd) &&
+                   commandMatchesAppPath(QString::fromStdWString(cmd),
+                                         expected);
+        };
         bool ok = true;
-        ok &=
-          deleteRegTree(HKEY_CURRENT_USER,
-                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                        L"Paths\\SnippingTool.exe");
-        ok &=
-          deleteRegTree(HKEY_CURRENT_USER,
-                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
-                        L"Paths\\ScreenClippingHost.exe");
+        if (appPathPointsAtUs(
+              L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+              L"Paths\\SnippingTool.exe")) {
+            ok &= deleteRegTree(
+              HKEY_CURRENT_USER,
+              L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+              L"Paths\\SnippingTool.exe");
+        }
+        if (appPathPointsAtUs(
+              L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+              L"Paths\\ScreenClippingHost.exe")) {
+            ok &= deleteRegTree(
+              HKEY_CURRENT_USER,
+              L"Software\\Microsoft\\Windows\\CurrentVersion\\App "
+              L"Paths\\ScreenClippingHost.exe");
+        }
         return ok;
     }
 }
@@ -505,8 +531,9 @@ bool SnippingToolManager::restoreSnippingTool()
     }
     // Audit D15: delete each App Paths tree only if its own entry matched
     // us -- deleting both when only one is ours would remove another
-    // tool's registration (the registerAppPaths(false) else-branch deletes
-    // both trees unconditionally, so gate per entry here).
+    // tool's registration. (registerAppPaths(false) now gates per entry
+    // the same way, but keep this explicit per-entry gating here too:
+    // restore may run when only half the registration is ours.)
     if (snippingOurs) {
         ok &=
           deleteRegTree(HKEY_CURRENT_USER,

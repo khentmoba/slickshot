@@ -36,6 +36,10 @@ class QVariant;
 class ValueHandler
 {
 public:
+    // Audit: polymorphic base held as QSharedPointer<ValueHandler> --
+    // deleting through the base is UB without a virtual destructor.
+    virtual ~ValueHandler() = default;
+
     /**
      * @brief Check the value semantically.
      * @param val The value that was read from the config file

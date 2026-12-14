@@ -6,6 +6,8 @@
 #include <QAbstractNativeEventFilter>
 #include <QObject>
 
+#include <atomic>
+
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -29,6 +31,14 @@ public:
 private:
 #if defined(Q_OS_WIN)
     void syncHotkeys(bool forceReinstall = false);
+    // Audit D9: re-warm HDR duplication for currently attached monitors
+    // after a display change invalidated the caches, so the first capture
+    // after a replug / HDR toggle does not pay the up-to-1 s first-touch
+    // frame wait on the hotkey path. Coalesced (one in-flight warm-up;
+    // bursts reuse it) and run on QThreadPool -- never a detached
+    // std::thread (unbounded, can throw, races statics at exit).
+    void warmUpHdrMonitorsAfterDisplayChange();
+    static std::atomic<bool> s_hdrWarmInFlight;
     bool registerOneHotkey(int id, UINT modifiers, UINT vk, const char* label);
     // Audit: reinstall only the LL hook (watchdog path). The RegisterHotKey
     // trio is only (re)registered when a previous registration failed or

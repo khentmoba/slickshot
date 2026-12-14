@@ -238,7 +238,9 @@ bool saveCaptureAtomically(const QPixmap& capture,
     // (four racers all resolved to the same final name), breaking the
     // no-overwrite guarantee the held-open claim provides. The copy's
     // extra read is the price of a provably race-free publish; the
-    // encode itself (the expensive part) is still done exactly once.
+    // encode itself (the expensive part) is still done exactly once --
+    // either streamed here, or reused from the caller's pre-encoded
+    // bytes (the export path encodes once, off the GUI thread).
     // (A remove-then-rename placeholder dance had a window where two
     // racers could both publish the same name. The held-open claim has
     // no such window.)

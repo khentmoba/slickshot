@@ -90,6 +90,20 @@ inline qint64 estimatedIpcPixmapBytes(const QPixmap& pixmap)
     return width * height * bytesPerPixel + 4096;
 }
 
+// Audit D5: approximate retained bytes of a pin. PinWidget retains the
+// full-resolution original + rotated current pixmaps regardless of
+// window/zoom size, so estimate from the retained pixmaps (via
+// PinWidget::retainedBytes()), NOT the widget size -- zooming out would
+// otherwise collapse the estimate while gigabytes stay retained.
+inline qint64 estimatedPinBytes(const QWidget* pin)
+{
+    if (pin == nullptr) {
+        return 0;
+    }
+    const auto* pinWidget = qobject_cast<const PinWidget*>(pin);
+    return pinWidget != nullptr ? pinWidget->retainedBytes() : 0;
+}
+
 #if defined(Q_OS_WIN)
 // qAddPostRoutine takes a plain function pointer, so the HDR warm-up thread
 // to join at teardown is reached through these statics (see the ctor).
@@ -116,6 +130,17 @@ bool readPin(QDataStream& stream, QPixmap& pixmap, QRect& geometry)
 {
     stream >> pixmap >> geometry;
     if (stream.status() != QDataStream::Ok || pixmap.isNull()) {
+        return false;
+    }
+    // Audit D4: defense-in-depth ONLY. This check runs AFTER Qt has
+    // already deserialized (and allocated) the pixmap, so it cannot
+    // prevent a hostile allocation -- it only rejects an oversize pixmap
+    // Qt managed to build, keeping it out of the pin list. The real
+    // bound is the 128 MB message cap enforced before decoding.
+    if (estimatedIpcPixmapBytes(pixmap) > kMaxIpcMessageBytes) {
+        qWarning() << "FlameshotDaemon: ignoring pin pixmap larger than "
+                      "the IPC limit:"
+                   << pixmap.width() << "x" << pixmap.height();
         return false;
     }
     if (!stream.atEnd()) {
@@ -548,6 +573,35 @@ bool FlameshotDaemon::hasLocalPins()
     return !s_localPins.isEmpty();
 }
 
+qint64 FlameshotDaemon::retainedPinBytes(const QList<QWidget*>& pins)
+{
+    qint64 total = 0;
+    for (QWidget* pin : pins) {
+        total += estimatedPinBytes(pin);
+    }
+    return total;
+}
+
+void FlameshotDaemon::evictOldestPins(QList<QWidget*>& pins,
+                                      qint64 incomingBytes)
+{
+    // Audit: evict oldest (deleteLater, never a synchronous delete under
+    // a running modal menu) until there is room for one more pin of
+    // @p incomingBytes under BOTH the count cap and the byte budget.
+    // removeFirst() takes the evicted pin out of accounting now; its
+    // destroyed() handler's removeOne() then no-ops.
+    while (!pins.isEmpty() &&
+           (pins.size() >= kMaxPins ||
+            retainedPinBytes(pins) + incomingBytes > kMaxPinBytes)) {
+        QWidget* oldest = pins.constFirst();
+        pins.removeFirst();
+        if (oldest != nullptr) {
+            QObject::disconnect(oldest, &QObject::destroyed, qApp, nullptr);
+            oldest->deleteLater();
+        }
+    }
+}
+
 void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
 {
     if (capture.isNull()) {
@@ -555,15 +609,12 @@ void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
                       "null capture";
         return;
     }
-    // Cap concurrent pins (see kMaxPins): close oldest beyond the cap.
-    while (s_localPins.size() >= kMaxPins) {
-        QWidget* oldest = s_localPins.constFirst();
-        s_localPins.removeFirst();
-        if (oldest != nullptr) {
-            QObject::disconnect(oldest, &QObject::destroyed, qApp, nullptr);
-            oldest->deleteLater();
-        }
-    }
+    // Cap concurrent pins (see kMaxPins + kMaxPinBytes): evict oldest
+    // until under both caps, making room for the new pin.
+    evictOldestPins(s_localPins,
+                    estimatedIpcPixmapBytes(capture) > 0
+                      ? estimatedIpcPixmapBytes(capture) * 2
+                      : 0);
     auto* pin = new PinWidget(capture, geometry);
     s_localPins.append(pin);
     QObject::connect(
@@ -752,24 +803,17 @@ void FlameshotDaemon::attachPin(const QPixmap& pixmap, QRect geometry)
           << "FlameshotDaemon: refusing to pin a null capture (attachPin)";
         return;
     }
-    // Cap concurrent pins (see kMaxPins): evict oldest beyond the cap.
-    // deleteLater (never a synchronous delete): an IPC pin can arrive
-    // re-entrantly while the oldest pin's modal context menu is on the
-    // stack, and deleting it under its own member function would crash.
-    // removeFirst() here takes the evicted pin out of accounting now;
-    // its destroyed() handler's removeOne() then no-ops. The loop evicts
-    // exactly enough pins to make room for the one being added.
-    while (m_widgets.size() >= kMaxPins && !m_widgets.isEmpty()) {
-        QWidget* oldest = m_widgets.constFirst();
-        m_widgets.removeFirst();
-        if (oldest != nullptr) {
-            // Audit: PinWidget has WA_DeleteOnClose, so close() already
-            // destroyed it -- calling deleteLater() afterwards touched
-            // freed memory. deleteLater alone (via the destroyed handler
-            // above) is the correct, sufficient eviction.
-            oldest->deleteLater();
-        }
-    }
+    // Cap concurrent pins (see kMaxPins + kMaxPinBytes): evict oldest
+    // until under both caps. deleteLater (never a synchronous delete):
+    // an IPC pin can arrive re-entrantly while the oldest pin's modal
+    // context menu is on the stack, and deleting it under its own
+    // member function would crash. removeFirst() here takes the
+    // evicted pin out of accounting now; its destroyed() handler's
+    // removeOne() then no-ops.
+    evictOldestPins(m_widgets,
+                    estimatedIpcPixmapBytes(pixmap) > 0
+                      ? estimatedIpcPixmapBytes(pixmap) * 2
+                      : 0);
     auto* pinWidget = new PinWidget(pixmap, geometry);
     m_widgets.append(pinWidget);
     connect(pinWidget, &QObject::destroyed, this, [=, this]() {
@@ -1160,6 +1204,16 @@ void FlameshotDaemon::messageReceivedFromSecondaryInstance(
     } else if (methodCall == QStringLiteral("attachScreenshotToClipboard")) {
         QPixmap capture;
         stream >> capture;
+        // Audit D4: defense-in-depth only -- runs after deserialization
+        // allocated the pixmap, so it cannot prevent allocation; it only
+        // rejects an oversize pixmap Qt managed to build (mirrors readPin).
+        if (stream.status() == QDataStream::Ok && !capture.isNull() &&
+            estimatedIpcPixmapBytes(capture) > kMaxIpcMessageBytes) {
+            qWarning() << "Ignoring clipboard pixmap larger than the IPC "
+                          "limit:"
+                       << capture.width() << "x" << capture.height();
+            return;
+        }
         // A QPixmap loses its device pixel ratio when streamed (see readPin);
         // restore it when a newer sender included it, mirroring readPin so
         // older senders without the trailing value still work.
