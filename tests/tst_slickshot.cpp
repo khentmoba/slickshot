@@ -5029,19 +5029,28 @@ void SlickShotTests::testDesktopParserFindsSubdirectoryEntries()
     const QString root = tempDir.path();
     const QString subDir = root + QStringLiteral("/subdir");
     QVERIFY(QDir().mkpath(subDir));
-    auto writeEntry = [](const QString& path) {
+    // Audit: Q_ASSERT compiles out in release and QTextStream buffers
+    // until flush -- check the open for real and flush/close before the
+    // parser reads the file back.
+    auto writeEntry = [](const QString& path) -> bool {
         QFile file(path);
-        Q_ASSERT(file.open(QIODevice::WriteOnly | QIODevice::Text));
-        QTextStream out(&file);
-        out << "[Desktop Entry]\n"
-               "Type=Application\n"
-               "Name=Sub App\n"
-               "Exec=subapp %f\n"
-               "Icon=subapp-icon\n"
-               "Categories=Utility;\n";
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            return false;
+        }
+        const QByteArray content = "[Desktop Entry]\n"
+                                   "Type=Application\n"
+                                   "Name=Sub App\n"
+                                   "Exec=subapp %f\n"
+                                   "Icon=subapp-icon\n"
+                                   "Categories=Utility;\n";
+        if (file.write(content) != content.size()) {
+            return false;
+        }
+        file.close();
+        return true;
     };
-    writeEntry(root + QStringLiteral("/top.desktop"));
-    writeEntry(subDir + QStringLiteral("/sub.desktop"));
+    QVERIFY(writeEntry(root + QStringLiteral("/top.desktop")));
+    QVERIFY(writeEntry(subDir + QStringLiteral("/sub.desktop")));
 
     DesktopFileParser parser;
     const int added = parser.processDirectory(QDir(root));
