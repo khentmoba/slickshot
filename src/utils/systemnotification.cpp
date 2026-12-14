@@ -13,6 +13,41 @@
 #include "core/flameshotdaemon.h"
 #endif
 
+#if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+namespace {
+// Audit (P1): the DBus interface used to be rebuilt per notification --
+// a fresh QDBusInterface plus a synchronous isServiceRegistered() probe
+// on every "capture saved" (and a log line on every miss). With a wedged
+// or absent bus that probe could stall the GUI thread for the DBus
+// timeout after each capture. Cache the interface for the process: probe
+// once, warn once, and keep only the per-message validity check. The
+// interface is parented to a heap QObject that lives for the process; the
+// session bus connection it references is a process-lifetime singleton.
+QDBusInterface* cachedNotificationInterface()
+{
+    static QDBusInterface* iface = []() -> QDBusInterface* {
+        auto bus = QDBusConnection::sessionBus();
+        auto* connectionInterface = bus.interface();
+        const QString service = QStringLiteral("org.freedesktop.Notifications");
+        if (connectionInterface != nullptr &&
+            connectionInterface->isServiceRegistered(service)) {
+            return new QDBusInterface(
+              service,
+              QStringLiteral("/org/freedesktop/Notifications"),
+              QStringLiteral("org.freedesktop.Notifications"),
+              bus);
+        }
+        AbstractLogger::warning(AbstractLogger::Stderr |
+                                AbstractLogger::LogFile)
+          << SystemNotification::tr(
+               "No DBus System Notification service found");
+        return nullptr;
+    }();
+    return iface;
+}
+} // namespace
+#endif
+
 // work-around for snap, which cannot install icons into
 // the system folder, so instead the absolute path to the
 // icon (saved somewhere in /snap/flameshot/...) is passed
@@ -25,24 +60,11 @@ SystemNotification::SystemNotification(QObject* parent)
   , m_interface(nullptr)
 {
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
-    if (!ConfigHandler().showDesktopNotification()) {
-        return;
-    }
-    auto bus = QDBusConnection::sessionBus();
-    auto* connectionInterface = bus.interface();
-
-    auto service = QStringLiteral("org.freedesktop.Notifications");
-    auto path = QStringLiteral("/org/freedesktop/Notifications");
-    auto interface = QStringLiteral("org.freedesktop.Notifications");
-
-    if (connectionInterface != nullptr &&
-        connectionInterface->isServiceRegistered(service)) {
-        m_interface = new QDBusInterface(service, path, interface, bus, this);
-    } else {
-        AbstractLogger::warning(AbstractLogger::Stderr |
-                                AbstractLogger::LogFile)
-          << tr("No DBus System Notification service found");
-    }
+    // Audit (P1): borrow the process-cached interface instead of probing
+    // and constructing per message (see cachedNotificationInterface()).
+    // The config gate is re-checked per message in sendMessage(), so
+    // toggling notifications off still takes effect immediately.
+    m_interface = cachedNotificationInterface();
 #endif
 }
 

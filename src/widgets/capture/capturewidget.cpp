@@ -93,6 +93,7 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
   , m_selection(nullptr)
   , m_magnifier(nullptr)
   , m_xywhDisplay(false)
+  , m_xywhMetrics(font())
   , m_existingObjectIsChanged(false)
   , m_startMove(false)
   , m_showCrosshairLines(m_config.showCrosshairLines())
@@ -648,9 +649,11 @@ QRect CaptureWidget::xywhRepaintRect() const
     // metrics included -- exact at any text scaling, no fixed margin
     // guess). Still far cheaper than repainting the whole desktop.
     const QRect selection = m_selection->geometry().normalized();
+    // Audit (P3): reuse the cached metrics instead of constructing a
+    // QFontMetrics on every geometry change during a drag.
     return selection.united(m_xywhPaintedRect)
       .united(xywhBoxRectForSelection(m_context.screenshot.devicePixelRatio(),
-                                      QFontMetrics(font())))
+                                      m_xywhMetrics))
       .intersected(rect());
 }
 
@@ -803,7 +806,8 @@ void CaptureWidget::showxywh()
                    qRound((selection.left() + originOffset.x()) * scale)),
                  QString::number(
                    qRound((selection.top() + originOffset.y()) * scale)));
-        QRect xybox = QFontMetrics(font()).boundingRect(xy);
+        // Audit (P3): cached metrics refreshed in paintEvent.
+        QRect xybox = m_xywhMetrics.boundingRect(xy);
         xybox.adjust(0, 0, 10, 12);
         int x0 = 0, y0 = 0;
         switch (
@@ -1431,13 +1435,17 @@ void CaptureWidget::paintEvent(QPaintEvent* paintEvent)
     // block, so the old predicate was always false and the readout could
     // never draw. xywhBoxRectForSelection() computes the box the current
     // selection would produce (font metrics included).
+    // Audit (P3): one painter.fontMetrics() for the gate and the box
+    // (was two constructions per paint), and refresh the cached metrics
+    // showxywh() reads between paints.
+    const QFontMetrics fm = painter.fontMetrics();
+    m_xywhMetrics = fm;
     if (m_selection && m_xywhDisplay &&
         exposed.intersects(xywhBoxRectForSelection(
-          m_context.screenshot.devicePixelRatio(), QFontMetrics(font())))) {
+          m_context.screenshot.devicePixelRatio(), fm))) {
         const QRect& selection = m_selection->geometry().normalized();
         const qreal scale = m_context.screenshot.devicePixelRatio();
         QRect xybox;
-        QFontMetrics fm = painter.fontMetrics();
 
         // Round like logicalToPixmap() does for the exported region, so the
         // readout matches the pixmap the user actually gets at fractional DPR.
@@ -2198,10 +2206,22 @@ void CaptureWidget::moveEvent(QMoveEvent* e)
     QWidget::moveEvent(e);
     m_context.widgetOffset = mapToGlobal(QPoint(0, 0));
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
-    // If a compositor moved the window to the wrong screen, move it back
-    if (m_context.fullscreen && m_selectedScreen &&
+    // If a compositor moved the window to the wrong screen, move it back.
+    // Audit (P2): attempt the correction once, deferred -- on Wayland the
+    // compositor owns placement and may never honor the request, so the
+    // old unconditional re-move fought it on every configure event for
+    // the whole capture (and risked synchronous re-entrancy on X11).
+    if (!m_positionCorrectionTried && m_context.fullscreen &&
+        m_selectedScreen &&
         geometry().topLeft() != m_selectedScreen->geometry().topLeft()) {
-        move(m_selectedScreen->geometry().topLeft());
+        m_positionCorrectionTried = true;
+        const QPointer<QScreen> screen = m_selectedScreen;
+        QTimer::singleShot(0, this, [this, screen]() {
+            if (!screen.isNull() && isVisible() &&
+                geometry().topLeft() != screen->geometry().topLeft()) {
+                move(screen->geometry().topLeft());
+            }
+        });
     }
 #endif
 }

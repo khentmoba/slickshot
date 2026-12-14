@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -28,6 +29,7 @@
 #include <QTabWidget>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <QtConcurrentRun>
 
 namespace {
 
@@ -99,6 +101,30 @@ bool cachedAppMapFresh()
     return cache.scannedAt.secsTo(QDateTime::currentDateTimeUtc()) <
            kAppMapTtlSecs;
 }
+
+#if !defined(Q_OS_WIN)
+// Audit (P2): resolve theme icon names captured at parse time. Runs on
+// the GUI thread when the scan lands -- never in the worker (QIcon
+// construction belongs on the GUI thread) and never per file during the
+// parse itself. Absolute-path icons (Icon=/usr/share/pixmaps/foo.png) are
+// honoured like QIcon::fromTheme does.
+void resolveDesktopIcons(QMap<QString, QVector<DesktopAppData>>& appsMap)
+{
+    const QIcon kDefault =
+      QIcon::fromTheme(QStringLiteral("application-x-executable"));
+    for (auto& appList : appsMap) {
+        for (auto& app : appList) {
+            if (!app.iconName.isEmpty()) {
+                app.icon = QFileInfo(app.iconName).isAbsolute()
+                             ? QIcon(app.iconName)
+                             : QIcon::fromTheme(app.iconName, kDefault);
+            } else {
+                app.icon = kDefault;
+            }
+        }
+    }
+}
+#endif
 
 void markCachedAppMap(const QMap<QString, QVector<DesktopAppData>>& map)
 {
@@ -172,18 +198,69 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
         m_parser.startScanAsync();
     }
 #else
-    // Non-Windows: keep the synchronous desktop-file scan (cheap text
-    // parsing, no shell icon extraction).
-    {
-        QStringList appsLocations = QStandardPaths::standardLocations(
-          QStandardPaths::ApplicationsLocation);
-        for (const auto& appsLocation : appsLocations) {
-            QDir appsDir(appsLocation);
-            m_parser.processDirectory(QDir(appsDir));
+    // Audit (P2): non-Windows used to scan every .desktop file
+    // synchronously in this constructor (the exact freeze the Windows
+    // async path was built to avoid, and worse with recursive walking).
+    // Scan on a worker thread with result-mapped delivery instead; the
+    // window shows empty first and search/list code tolerates an empty
+    // map meanwhile. Icons resolve on the GUI thread when the results
+    // land (resolveDesktopIcons below).
+    if (cachedAppMapFresh()) {
+        m_appsMap = cachedAppMap().map;
+        initAppMap();
+        while (m_tabWidget->count() > 0) {
+            QWidget* w = m_tabWidget->widget(0);
+            m_tabWidget->removeTab(0);
+            delete w;
         }
+        initListWidget();
+    } else {
+        const QStringList appsLocations = QStandardPaths::standardLocations(
+          QStandardPaths::ApplicationsLocation);
+        auto future = QtConcurrent::run([appsLocations]() {
+            DesktopFileParser parser;
+            for (const QString& loc : appsLocations) {
+                parser.processDirectory(QDir(loc));
+            }
+            return parser.getAppsByCategory(
+              QStringList{ QStringLiteral("AudioVideo"),
+                           QStringLiteral("Audio"),
+                           QStringLiteral("Video"),
+                           QStringLiteral("Development"),
+                           QStringLiteral("Graphics"),
+                           QStringLiteral("Network"),
+                           QStringLiteral("Office"),
+                           QStringLiteral("Science"),
+                           QStringLiteral("Settings"),
+                           QStringLiteral("System"),
+                           QStringLiteral("Utility") });
+        });
+        auto* watcher =
+          new QFutureWatcher<QMap<QString, QVector<DesktopAppData>>>(this);
+        connect(
+          watcher,
+          &QFutureWatcher<QMap<QString, QVector<DesktopAppData>>>::finished,
+          this,
+          [this, watcher]() {
+              watcher->deleteLater();
+              QMap<QString, QVector<DesktopAppData>> scanned =
+                watcher->result();
+              resolveDesktopIcons(scanned);
+              m_parserApps = scanned;
+              initAppMap();
+              markCachedAppMap(m_appsMap);
+              while (m_tabWidget->count() > 0) {
+                  QWidget* w = m_tabWidget->widget(0);
+                  m_tabWidget->removeTab(0);
+                  delete w;
+              }
+              initListWidget();
+              if (m_lineEdit != nullptr) {
+                  searchChanged(m_lineEdit->text());
+              }
+          });
+        watcher->setFuture(future);
     }
-    initAppMap();
-    initListWidget();
 #endif
 
 #if !defined(Q_OS_WIN)
@@ -475,7 +552,20 @@ void AppLauncherWidget::initAppMap()
                              "System",
                              "Utility" });
 
+#if defined(Q_OS_WIN)
     m_appsMap = m_parser.getAppsByCategory(categories);
+#else
+    // Audit (P2): the Linux scan lands in m_parserApps from the worker
+    // (already category-grouped with icons resolved); fall back to the
+    // synchronous parse only when no worker result exists (e.g. tests
+    // driving initAppMap directly).
+    if (!m_parserApps.isEmpty()) {
+        m_appsMap = m_parserApps;
+    } else {
+        m_appsMap = m_parser.getAppsByCategory(categories);
+        resolveDesktopIcons(m_appsMap);
+    }
+#endif
 
     // Unify multimedia.
     QVector<DesktopAppData> multimediaList;

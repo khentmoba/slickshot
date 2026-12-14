@@ -49,6 +49,9 @@ private:
     WinLnkFileParser m_parser;
 #else
     DesktopFileParser m_parser;
+    // Audit (P2): category-grouped result of the worker-thread .desktop
+    // scan (icons resolved on delivery); empty until the scan lands.
+    QMap<QString, QVector<DesktopAppData>> m_parserApps;
 #endif
     // Audit P2: Start Menu scan result. Populated on a worker thread and
     // delivered by signal; search/list contents arrive after the window

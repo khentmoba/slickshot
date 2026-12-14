@@ -287,7 +287,8 @@ bool saveCaptureAtomically(const QPixmap& capture,
                            QString& errorString,
                            QString* resolvedPath = nullptr,
                            bool allowRenumber = true,
-                           const QByteArray& preEncodedBytes = {})
+                           const QByteArray& preEncodedBytes = {},
+                           const QByteArray& configuredExtension = {})
 {
     // Audit (D2/D11 + B3): claim the final name atomically, so two
     // automatic captures in the same pattern-second cannot both target
@@ -312,8 +313,13 @@ bool saveCaptureAtomically(const QPixmap& capture,
               QObject::tr("Unsupported file extension: %1").arg(ext);
             return false;
         }
+        // Audit: callers pass the extension they already read through
+        // their local ConfigHandler; only a direct caller that did not
+        // (empty here) pays for a fresh temporary read.
         const QByteArray configuredFmt =
-          ConfigHandler().saveAsFileExtension().toLower().toLatin1();
+          configuredExtension.isEmpty()
+            ? ConfigHandler().saveAsFileExtension().toLower().toLatin1()
+            : configuredExtension;
         fmt = !configuredFmt.isEmpty() &&
                   QImageWriter::supportedImageFormats().contains(configuredFmt)
                 ? configuredFmt
@@ -550,8 +556,9 @@ bool saveToFilesystemImpl(const QPixmap& capture,
                           const QString& messagePrefix)
 {
     ConfigHandler config;
-    QString completePath = FileNameHandler().properScreenshotPath(
-      path, config.saveAsFileExtension());
+    const QString configuredExtension = config.saveAsFileExtension();
+    QString completePath =
+      FileNameHandler().properScreenshotPath(path, configuredExtension);
     if (completePath.isEmpty()) {
         // invalid filename pattern, already reported
         return false;
@@ -570,13 +577,15 @@ bool saveToFilesystemImpl(const QPixmap& capture,
     // auto-numerates on EEXIST, shrinking the window to probe->commit.
     QString errorString;
     QString resolvedPath;
-    const bool okay = saveCaptureAtomically(capture,
-                                            completePath,
-                                            config.jpegQuality(),
-                                            errorString,
-                                            &resolvedPath,
-                                            /*allowRenumber=*/true,
-                                            preEncodedBytes);
+    const bool okay =
+      saveCaptureAtomically(capture,
+                            completePath,
+                            config.jpegQuality(),
+                            errorString,
+                            &resolvedPath,
+                            /*allowRenumber=*/true,
+                            preEncodedBytes,
+                            configuredExtension.toLower().toLatin1());
     if (okay && !resolvedPath.isEmpty()) {
         completePath = resolvedPath;
     }
@@ -635,7 +644,7 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
     }
     dialog.setMimeTypeFilters(mimeTypeList);
 
-    QString suffix = ConfigHandler().saveAsFileExtension();
+    QString suffix = ConfigHandler::getInstance()->saveAsFileExtension();
     if (suffix.isEmpty()) {
         suffix = "png";
     }
@@ -709,8 +718,9 @@ bool saveToClipboardMime(const QPixmap& capture,
         if (!buffer.open(QIODevice::WriteOnly) ||
             !capture.save(&buffer,
                           imageType.toUpper().toLatin1().constData(),
-                          imageType == "jpeg" ? ConfigHandler().jpegQuality()
-                                              : -1)) {
+                          imageType == "jpeg"
+                            ? ConfigHandler::getInstance()->jpegQuality()
+                            : -1)) {
             // saveToClipboard() logs the failure; keep one log site (D6).
             return false;
         }
@@ -828,16 +838,17 @@ bool writeCaptureToClipboard(const QPixmap& capture,
     // Write only -- no notification, no save-after-copy file (see the
     // header comment): the daemon receiver uses this so the sender's
     // local side effects are not duplicated.
+    // Audit: read the clipboard-format preference once through the
+    // singleton instead of fresh temporaries on this completion path.
+    const bool useJpg = ConfigHandler::getInstance()->useJpgForClipboard();
 #if defined(Q_OS_MACOS)
     // On macOS, setPixmap uses lazy clipboard which fails when the
     // process exits ("Cannot keep promise"). Always use serialized bytes.
     const bool copied =
-      saveToClipboardMime(capture,
-                          ConfigHandler().useJpgForClipboard() ? "jpeg" : "png",
-                          preencodedPngBytes);
+      saveToClipboardMime(capture, useJpg ? "jpeg" : "png", preencodedPngBytes);
 #else
     bool copied = false;
-    if (ConfigHandler().useJpgForClipboard()) {
+    if (useJpg) {
         copied = saveToClipboardMime(capture, "jpeg", preencodedPngBytes);
     }
 #if defined(Q_OS_UNIX)
@@ -934,17 +945,19 @@ bool saveToClipboardBytes(const QPixmap& capture,
     // the export's single encode instead of re-encoding the pixmap
     // (bytesMatchFormat gates the reuse to the resolved extension, so a
     // JPEG pool encode for the clipboard never lands in a PNG file).
-    if ((ConfigHandler().saveAfterCopy()) &&
-        (!ConfigHandler().savePath().isEmpty())) {
+    // Audit: one local ConfigHandler for the whole completion path
+    // instead of four temporaries (each re-syncs the INI on first access).
+    ConfigHandler config;
+    const QString savePath = config.savePath();
+    if (config.saveAfterCopy() && !savePath.isEmpty()) {
         if (!preencodedBytes.isEmpty()) {
             saveToFilesystemBytes(capture,
                                   preencodedBytes,
-                                  ConfigHandler().savePath(),
+                                  savePath,
                                   QObject::tr("Capture saved to clipboard."));
         } else {
-            saveToFilesystem(capture,
-                             ConfigHandler().savePath(),
-                             QObject::tr("Capture saved to clipboard."));
+            saveToFilesystem(
+              capture, savePath, QObject::tr("Capture saved to clipboard."));
         }
     } else {
         AbstractLogger() << QObject::tr("Capture saved to clipboard.");
@@ -1070,14 +1083,15 @@ bool saveToFilesystemGUIBytes(
 {
     bool okay = false;
     ConfigHandler config;
-    QString defaultSavePath = ConfigHandler().savePath();
+    const QString configuredExtension = config.saveAsFileExtension();
+    QString defaultSavePath = config.savePath();
     if (defaultSavePath.isEmpty() || !QDir(defaultSavePath).exists() ||
         !QFileInfo(defaultSavePath).isWritable()) {
         defaultSavePath =
           QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     }
     QString savePath = FileNameHandler().properScreenshotPath(
-      defaultSavePath, ConfigHandler().saveAsFileExtension());
+      defaultSavePath, configuredExtension);
     if (savePath.isEmpty()) {
         // invalid filename pattern, already reported
         return okay;
@@ -1101,7 +1115,7 @@ bool saveToFilesystemGUIBytes(
         if (!QDir(patternDir).exists()) {
             savePath = FileNameHandler().properScreenshotPath(
               QDir(defaultSavePath).filePath(QFileInfo(savePath).fileName()),
-              ConfigHandler().saveAsFileExtension());
+              configuredExtension);
         }
         savePath = promptSavePath(QObject::tr("Save screenshot"), savePath);
     } else if (!createParentDirectories(savePath)) {
@@ -1128,7 +1142,8 @@ bool saveToFilesystemGUIBytes(
                                  errorString,
                                  &resolvedPath,
                                  /*allowRenumber=*/config.savePathFixed(),
-                                 pngBytes);
+                                 pngBytes,
+                                 configuredExtension.toLower().toLatin1());
     if (okay && !resolvedPath.isEmpty()) {
         savePath = resolvedPath;
     }

@@ -28,6 +28,14 @@ public:
     void paintMousePreview(QPainter& painter,
                            const CaptureContext& context) override;
 
+    // Test hook (public like CaptureWidget's *ForTest helpers): force the
+    // insecure branch regardless of config so tests do not depend on the
+    // ambient settings file.
+    void setInsecurePixelateForTest(bool insecure)
+    {
+        m_insecurePixelate = insecure;
+    }
+
 protected:
     CaptureTool::Type type() const override;
 

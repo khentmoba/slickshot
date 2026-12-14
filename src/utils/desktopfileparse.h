@@ -38,6 +38,10 @@ struct DesktopAppData
     QString exec;
     QStringList categories;
     QIcon icon;
+    // Audit: raw theme icon name from the .desktop file. Resolving it with
+    // QIcon::fromTheme() at parse time is slow on the GUI thread, so
+    // parsing stores the name and the widget resolves icons lazily.
+    QString iconName;
     bool showInTerminal;
 };
 

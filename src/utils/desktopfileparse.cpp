@@ -4,7 +4,9 @@
 #include "desktopfileparse.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QLocale>
 #include <QString>
 #include <QTextStream>
@@ -43,9 +45,12 @@ DesktopAppData DesktopFileParser::parseDesktopFile(const QString& fileName,
     while (!in.atEnd()) {
         QString line = in.readLine();
         if (line.startsWith(QLatin1String("Icon"))) {
-            res.icon = QIcon::fromTheme(
-              line.mid(line.indexOf(QLatin1String("=")) + 1).trimmed(),
-              m_defaultIcon);
+            // Audit: store the raw theme name; resolving QIcon::fromTheme()
+            // per file at parse time is what made the dialog open block on
+            // hundreds of files. The widget resolves names lazily (and the
+            // scan itself now runs off the GUI thread).
+            res.iconName =
+              line.mid(line.indexOf(QLatin1String("=")) + 1).trimmed();
         } else if (!nameLocaleSet && line.startsWith(QLatin1String("Name"))) {
             if (line.startsWith(m_localeName) ||
                 line.startsWith(m_localeNameShort)) {
@@ -109,12 +114,17 @@ int DesktopFileParser::processDirectory(const QDir& dir)
     // says files must end in .desktop or .directory
     // So filtering by .desktop stops us reading things like editor backups
     // .kdelnk is long deprecated
-    QStringList entries =
-      dir.entryList({ "*.desktop" }, QDir::NoDotAndDotDot | QDir::Files);
+    // Audit: walk subdirectories too (applications/<subdir>/*.desktop is
+    // valid per the desktop-entry spec and was silently missed). Matches
+    // the recursive Windows .lnk walk.
     bool ok;
     int length = m_appList.length();
-    for (const QString& file : entries) {
-        DesktopAppData app = parseDesktopFile(dir.absoluteFilePath(file), ok);
+    QDirIterator it(dir.absolutePath(),
+                    { QStringLiteral("*.desktop") },
+                    QDir::Files | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        DesktopAppData app = parseDesktopFile(it.next(), ok);
         if (ok) {
             m_appList.append(app);
         }

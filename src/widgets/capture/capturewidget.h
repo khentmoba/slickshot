@@ -335,6 +335,15 @@ private:
     // XYWH display position and timer
     bool m_xywhDisplay;
     QTimer m_xywhTimer;
+    // Audit (P3): cached readout font metrics. Rebuilt here once from the
+    // widget font and refreshed in paintEvent (the font can change), so
+    // showxywh()/xywhRepaintRect() do not pay a QFontMetrics construction
+    // on every selection geometry change during a drag.
+    QFontMetrics m_xywhMetrics;
+    // Linux: the fullscreen move-correction fires at most once (see
+    // moveEvent) -- a compositor that never honours the request must not
+    // be fought forever.
+    bool m_positionCorrectionTried{ false };
     // Last painted xywh box (logical pixels); lets xywhTick repaint only
     // the box instead of the whole desktop (P2).
     QRect m_xywhBoxRect;
