@@ -247,6 +247,7 @@ AppLauncherWidget::AppLauncherWidget(const QPixmap& p, QWidget* parent)
                 watcher->result();
               resolveDesktopIcons(scanned);
               m_parserApps = scanned;
+              m_scanLanded = true;
               initAppMap();
               markCachedAppMap(m_appsMap);
               while (m_tabWidget->count() > 0) {
@@ -556,14 +557,13 @@ void AppLauncherWidget::initAppMap()
     m_appsMap = m_parser.getAppsByCategory(categories);
 #else
     // Audit (P2): the Linux scan lands in m_parserApps from the worker
-    // (already category-grouped with icons resolved); fall back to the
-    // synchronous parse only when no worker result exists (e.g. tests
-    // driving initAppMap directly).
-    if (!m_parserApps.isEmpty()) {
+    // (already category-grouped with icons resolved). Before it lands
+    // m_scanLanded is false and the map stays empty -- the dialog simply
+    // has no apps yet, which search/list code tolerates (review D6: an
+    // is-empty test conflated "not landed" with "landed empty" and the
+    // old member fallback could never yield apps anyway, so it is gone).
+    if (m_scanLanded) {
         m_appsMap = m_parserApps;
-    } else {
-        m_appsMap = m_parser.getAppsByCategory(categories);
-        resolveDesktopIcons(m_appsMap);
     }
 #endif
 

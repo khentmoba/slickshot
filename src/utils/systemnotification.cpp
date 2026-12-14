@@ -4,6 +4,8 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QUrl>
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include <QDBusConnection>
@@ -28,8 +30,14 @@ namespace {
 // forever -- a long-lived daemon would then never notify again once the
 // service appears. A null result is re-probed, throttled to once per
 // minute, and warned about only once.
+// Audit (review D5): the statics below are guarded by a mutex -- a future
+// off-thread log call must not race the probe (double-probe/double-warn,
+// torn timestamp). The probe itself runs under the lock; it is throttled
+// and happens at most once per process thereafter.
 QDBusInterface* cachedNotificationInterface()
 {
+    static QMutex mutex;
+    QMutexLocker locker(&mutex);
     static QDBusInterface* iface = nullptr;
     static qint64 lastProbeMs = 0;
     static bool warned = false;

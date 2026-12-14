@@ -48,10 +48,12 @@ private:
 #if defined(Q_OS_WIN)
     WinLnkFileParser m_parser;
 #else
-    DesktopFileParser m_parser;
     // Audit (P2): category-grouped result of the worker-thread .desktop
-    // scan (icons resolved on delivery); empty until the scan lands.
+    // scan (icons resolved on delivery). m_scanLanded distinguishes
+    // "scan has not landed yet" from "scan landed, found nothing"
+    // (review D6 -- a plain is-empty check conflated the two).
     QMap<QString, QVector<DesktopAppData>> m_parserApps;
+    bool m_scanLanded = false;
 #endif
     // Audit P2: Start Menu scan result. Populated on a worker thread and
     // delivered by signal; search/list contents arrive after the window
