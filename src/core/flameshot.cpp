@@ -1371,7 +1371,10 @@ void Flameshot::exportCapture(const QPixmap& capture,
     // snapshot, never flags describing a buffer that may have been
     // rewritten (that discarded the pool JPEG and paid a synchronous
     // double encode for .jpg saves -- the freeze M3 targeted).
-    const QByteArray pooledBytes = preencodedPng;
+    // Reference, not a copy: preencodedPng outlives this dispatch and is
+    // never mutated here (the copy clang-tidy flagged was pure refcount
+    // churn; the reference still pins the immutable pooled bytes).
+    const QByteArray& pooledBytes = preencodedPng;
     const bool pooledIsPng = pooledBytes.startsWith("\x89PNG");
     const bool pooledIsJpeg = pooledBytes.startsWith("\xFF\xD8\xFF");
     QByteArray pngBytes = pooledBytes;
