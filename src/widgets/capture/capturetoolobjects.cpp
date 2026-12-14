@@ -22,19 +22,28 @@ CaptureToolObjects::CaptureToolObjects(CaptureToolObjects&& other) noexcept
 
 CaptureToolObjects::CaptureToolObjects(const CaptureToolObjects& other)
   : QObject(other.parent())
+  , m_versionCounter(other.m_versionCounter)
 {
     // Deep-copy the tools (same contract as copy assignment): the deleted
     // QObject copy constructor cannot be used for the by-value undo
     // parameter, but a plain copy would alias tool instances.
+    // Audit: mirror operator= exactly. The old copy skipped null entries
+    // but copied m_layerVersions wholesale, so version i no longer
+    // matched object i (belowLayerVersion() then fed stale versions to
+    // the pixelate/invert effect caches), and it appended copy() results
+    // without the null check append()/operator= perform. Fresh versions
+    // per copied tool keep the two arrays aligned by construction.
     m_captureToolObjects.reserve(other.m_captureToolObjects.size());
+    m_layerVersions.reserve(other.m_captureToolObjects.size());
     for (const auto& item : other.m_captureToolObjects) {
         if (item.isNull()) {
             continue;
         }
-        m_captureToolObjects.append(item->copy(item->parent()));
+        if (auto* copied = item->copy(item->parent())) {
+            m_captureToolObjects.append(copied);
+            m_layerVersions.append(++m_versionCounter);
+        }
     }
-    m_layerVersions = other.m_layerVersions;
-    m_versionCounter = other.m_versionCounter;
 }
 
 CaptureToolObjects::~CaptureToolObjects()

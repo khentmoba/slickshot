@@ -10,6 +10,7 @@
 #include "utils/screenshotsaver.h"
 #include <QPointer>
 
+#include <QFuture>
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsOpacityEffect>
 #include <QGuiApplication>
@@ -21,8 +22,23 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWindow>
+#include <QtConcurrentRun>
 
 namespace {
+// Audit: the virtual-desktop extent is the UNION of screen geometries,
+// not the component-wise max of individual screen sizes. The old
+// `expandedTo(screen->size())` loop capped stacked monitors (2x
+// 1920x1080 -> 2160 tall) at a single screen's height, so the first
+// wheel notch shrank a tall pin to the wrong ceiling. One helper shared
+// by the ctor, scroll, updatePixmap and pinch paths.
+QSize desktopUnionSize()
+{
+    QRect desktop;
+    for (const QScreen* screen : QGuiApplication::screens()) {
+        desktop |= screen->geometry();
+    }
+    return desktop.size();
+}
 constexpr int MARGIN = 7;
 constexpr int BLUR_RADIUS = 2 * MARGIN;
 constexpr qreal STEP = 0.03;
@@ -68,6 +84,24 @@ PinWidget::PinWidget(const QPixmap& pixmap,
     m_qualityTimer.setSingleShot(true);
     m_qualityTimer.setInterval(ZOOM_SETTLE_INTERVAL);
     connect(&m_qualityTimer, &QTimer::timeout, this, &PinWidget::finishZoom);
+    connect(&m_zoomWatcher, &QFutureWatcher<QImage>::finished, this, [this]() {
+        // Drop results superseded by any newer render. renderPixmap()
+        // bumps m_zoomGeneration, and finishZoomAsync() stamps the
+        // watcher property with the generation its scale started at;
+        // a mismatch means a fast render, a rotate, or a newer settle
+        // already installed fresher pixels.
+        const int applied = m_zoomWatcher.property("pinGeneration").toInt();
+        if (applied != m_zoomGeneration) {
+            return;
+        }
+        const QImage smoothed = m_zoomWatcher.result();
+        if (smoothed.isNull() || m_label == nullptr) {
+            return;
+        }
+        QPixmap pix = QPixmap::fromImage(smoothed);
+        pix.setDevicePixelRatio(m_label->devicePixelRatioF());
+        m_label->setPixmap(pix);
+    });
 
     m_layout->setContentsMargins(MARGIN, MARGIN, MARGIN, MARGIN);
 
@@ -244,10 +278,7 @@ bool PinWidget::scrollEvent(QWheelEvent* event)
         const qreal minScale = qMin(MIN_SIZE / iw, MIN_SIZE / ih) / baseScale;
         // Review D6: same desktop bound as updatePixmap()'s display clamp,
         // so the step accumulator cannot park past the ceiling here.
-        QSize desktopSize;
-        for (const QScreen* screen : QGuiApplication::screens()) {
-            desktopSize = desktopSize.expandedTo(screen->size());
-        }
+        const QSize desktopSize = desktopUnionSize();
         const qreal desktopW = desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION)
                                                      : desktopSize.width();
         const qreal desktopH = desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION)
@@ -346,6 +377,10 @@ bool PinWidget::gestureEvent(QGestureEvent* event)
 void PinWidget::rotateLeft()
 {
     m_rotateFactor = (m_rotateFactor + 3) % 4;
+    // Audit (review D9): the source pixmap is swapped here; invalidate
+    // any in-flight pool smooth-scale so pre-rotation pixels cannot be
+    // installed over the rotated render.
+    ++m_zoomGeneration;
     m_pixmap =
       m_originalPixmap.transformed(QTransform().rotate(90 * m_rotateFactor));
     // Audit: transformed() resets the DPR; without restoring it the
@@ -358,6 +393,7 @@ void PinWidget::rotateLeft()
 void PinWidget::rotateRight()
 {
     m_rotateFactor = (m_rotateFactor + 1) % 4;
+    ++m_zoomGeneration;
     m_pixmap =
       m_originalPixmap.transformed(QTransform().rotate(90 * m_rotateFactor));
     m_pixmap.setDevicePixelRatio(m_originalPixmap.devicePixelRatio());
@@ -415,10 +451,7 @@ void PinWidget::updatePixmap()
     // drive the settled smooth-scale to the 16384 px cap -- a ~600 MB
     // pixmap on the UI thread. The desktop size is the same bound the
     // constructor already enforces.
-    QSize desktopSize;
-    for (const QScreen* screen : QGuiApplication::screens()) {
-        desktopSize = desktopSize.expandedTo(screen->size());
-    }
+    const QSize desktopSize = desktopUnionSize();
     const qreal desktopW =
       desktopSize.isEmpty() ? qreal(MAX_PIN_DIMENSION) : desktopSize.width();
     const qreal desktopH =
@@ -469,6 +502,13 @@ void PinWidget::updatePixmap()
 
 void PinWidget::renderPixmap(Qt::TransformationMode mode)
 {
+    // Audit (review D1): every synchronous render installs newer pixels
+    // than any in-flight pool smooth-scale, so invalidate pending
+    // results here -- the single choke point updatePixmap, rotate (via
+    // updatePixmap), the non-AA finishZoom path, and the ctor all pass
+    // through. finishZoomAsync bumps again when it stamps its own
+    // result, so its fresh result still applies.
+    ++m_zoomGeneration;
     // Scale the full-resolution source directly to the window's physical
     // pixels. Retaining the source DPR here would make QLabel resample the
     // result again.
@@ -484,9 +524,39 @@ void PinWidget::finishZoom()
     if (m_updateTimer.isActive()) {
         return;
     }
-    // Only replace the pixels: the settled image must not resize the window.
-    renderPixmap(m_antialiasingPinZoom ? Qt::SmoothTransformation
-                                       : Qt::FastTransformation);
+    if (!m_antialiasingPinZoom) {
+        renderPixmap(Qt::FastTransformation);
+        return;
+    }
+    finishZoomAsync();
+}
+
+void PinWidget::finishZoomAsync()
+{
+    // Audit: the settled smooth scale ran synchronously on the GUI
+    // thread over the full-resolution source (up to the desktop/16384
+    // cap) -- a visible hitch after every wheel zoom. Convert once
+    // here (GUI thread, QPixmap contract), smooth-scale on the pool,
+    // and install the result guarded by generation + label liveness.
+    ++m_zoomGeneration;
+    const int generation = m_zoomGeneration;
+    const qreal dpr = m_label->devicePixelRatioF();
+    const QSize target = m_displaySize * dpr;
+    if (target.isEmpty()) {
+        return;
+    }
+    const QImage source = m_pixmap.toImage();
+    if (source.isNull()) {
+        return;
+    }
+    auto future = QtConcurrent::run([source, target]() {
+        return source.scaled(
+          target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    });
+    // Stamp the generation the finished-handler checks: a result from
+    // a superseded settle must not overwrite the newer fast render.
+    m_zoomWatcher.setProperty("pinGeneration", generation);
+    m_zoomWatcher.setFuture(future);
 }
 
 void PinWidget::pinchTriggered(QPinchGesture* gesture)
@@ -506,10 +576,7 @@ void PinWidget::pinchTriggered(QPinchGesture* gesture)
             const qreal minScale = qMin(MIN_SIZE / iw, MIN_SIZE / ih);
             // Review D6: desktop bound mirrors updatePixmap() -- pinch
             // state must not park past the display ceiling either.
-            QSize desktopSize;
-            for (const QScreen* screen : QGuiApplication::screens()) {
-                desktopSize = desktopSize.expandedTo(screen->size());
-            }
+            const QSize desktopSize = desktopUnionSize();
             const qreal desktopW = desktopSize.isEmpty()
                                      ? qreal(MAX_PIN_DIMENSION)
                                      : desktopSize.width();

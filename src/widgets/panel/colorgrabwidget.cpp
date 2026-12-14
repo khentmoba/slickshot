@@ -60,6 +60,13 @@ ColorGrabWidget::ColorGrabWidget(QPixmap* p, QWidget* parent)
             updateWidget();
         }
     });
+    m_moveTimer.setSingleShot(true);
+    m_moveTimer.setInterval(16);
+    connect(&m_moveTimer, &QTimer::timeout, this, [this]() {
+        if (m_grabActive && !m_extraZoomActive) {
+            updateWidget();
+        }
+    });
 }
 
 ColorGrabWidget::~ColorGrabWidget()
@@ -129,8 +136,12 @@ bool ColorGrabWidget::eventFilter(QObject*, QEvent* event)
         }
         if (!m_extraZoomActive) {
             // Update only before the user clicks the mouse, after the mouse
-            // press the widget remains static.
-            updateWidget();
+            // press the widget remains static. Audit: coalesce the
+            // top-level move + windowed re-copy to 16 ms; the color
+            // sample below stays per-event (cached window only).
+            if (!m_moveTimer.isActive()) {
+                m_moveTimer.start();
+            }
         }
 
         // Hide overlay message when cursor is over it
@@ -359,6 +370,7 @@ void ColorGrabWidget::updateWidget()
 void ColorGrabWidget::finalize()
 {
     m_extraZoomTimer.stop();
+    m_moveTimer.stop();
     if (!m_grabActive) {
         return;
     }

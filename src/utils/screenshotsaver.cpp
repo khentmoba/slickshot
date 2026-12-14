@@ -13,6 +13,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QPixmap>
 #include <QProcess>
@@ -766,30 +767,50 @@ bool saveToClipboardMime(const QPixmap& capture,
     // just above, so an empty/small read-back is the reliable failure
     // signal. (hasFormat() alone is NOT proof: a lazy provider can list
     // a format whose rendering then fails and returns no bytes.)
-    const auto holdsEncodedImage = [](const QMimeData* held,
-                                      const QString& mime) {
+    // Audit: success must prove OUR capture landed, not merely that the
+    // clipboard holds some image. If setMimeData silently failed
+    // (clipboard locked by another app) the previous clipboard image
+    // would satisfy a bare presence check and report a false success.
+    // A dimension match against the capture we just handed over is the
+    // available identity proof on both the image-variant and the
+    // raw-bytes paths. On the raw-bytes path the bytes are already ours
+    // (just encoded above), so dimensions come from the image header
+    // via QImageReader -- no full decode on the completion path.
+    const auto holdsEncodedImage = [&capture](const QMimeData* held,
+                                              const QString& mime) {
         if (held == nullptr || !held->hasFormat(mime)) {
             return false;
         }
         const QVariant image = held->imageData();
         if (!image.isNull()) {
             const QImage img = qvariant_cast<QImage>(image);
-            return !img.isNull() && img.width() > 0 && img.height() > 0;
+            return !img.isNull() && img.size() == capture.size();
         }
-        return held->data(mime).size() > static_cast<int>(mime.size()) + 64;
+        const QByteArray bytes = held->data(mime);
+        if (bytes.size() <= static_cast<int>(mime.size()) + 64) {
+            return false;
+        }
+        // Header-only read: size() needs no pixel decode, so this stays
+        // cheap on the completion path. NOTE: QImageReader(QByteArray)
+        // would treat the bytes as a filename; the device overload is
+        // required.
+        QBuffer buffer(const_cast<QByteArray*>(&bytes));
+        if (!buffer.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        QImageReader reader(&buffer);
+        return reader.canRead() && reader.size() == capture.size();
     };
 #if defined(USE_WAYLAND_CLIPBOARD)
     if (QGuiApplication::platformName() == "wayland") {
         const QMimeData* held =
           KSystemClipboard::instance()->mimeData(QClipboard::Clipboard);
         const QString mime = QStringLiteral("image/") + imageType;
-        if (holdsEncodedImage(held, mime)) {
-            return true;
-        }
-        // The Wayland path sets only setImageData (no raw bytes), so a
-        // size check on the image/<type> format may miss; fall back to
-        // hasImage() there instead of a decode.
-        return held != nullptr && held->hasImage();
+        // Audit: the old hasImage() fallback defeated the dimension
+        // proof -- a stale clipboard image of another size would report
+        // success. holdsEncodedImage already covers the
+        // setImageData-only path via its image-variant dimension check.
+        return holdsEncodedImage(held, mime);
     }
 #endif
     const QMimeData* held = QApplication::clipboard()->mimeData();
@@ -851,17 +872,28 @@ bool writeCaptureToClipboard(const QPixmap& capture,
         // raw-bytes fallback keeps the byte-size proof for providers
         // that offer no image variant; hasFormat() alone is not proof
         // (a lazy provider can list a format whose rendering fails).
-        const auto holdsSerializedImage = [held](const char* mime) {
+        // Audit: NO data(mime) fallback here. On the setPixmap path the
+        // provider is lazy, so asking for bytes materializes a full PNG
+        // encode on the GUI thread -- the very cost this path exists to
+        // avoid -- and the failure path then encodes again inside
+        // saveToClipboardMime(). Format + image-variant presence, plus a
+        // dimension match against our capture, is the proof: a locked
+        // clipboard whose set silently failed still holds the PREVIOUS
+        // image, whose dimensions (for any realistic stale copy) differ
+        // from ours; a stale image of coincidentally-equal dimensions is
+        // accepted only on the variant path, where the provider handed
+        // back a real image without forcing an encode.
+        const auto holdsSerializedImage = [held, &capture](const char* mime) {
             if (held == nullptr ||
                 !held->hasFormat(QString::fromLatin1(mime))) {
                 return false;
             }
             const QVariant image = held->imageData();
-            if (!image.isNull()) {
-                const QImage img = qvariant_cast<QImage>(image);
-                return !img.isNull() && img.width() > 0 && img.height() > 0;
+            if (image.isNull()) {
+                return false;
             }
-            return held->data(QString::fromLatin1(mime)).size() > 64;
+            const QImage img = qvariant_cast<QImage>(image);
+            return !img.isNull() && img.size() == capture.size();
         };
         const bool holdsImage = holdsSerializedImage("image/png") ||
                                 holdsSerializedImage("image/jpeg");

@@ -325,13 +325,33 @@ void GlobalShortcutFilter::reinstallHookOnly()
     if (needHook && s_keyboardHook == nullptr) {
         s_keyboardHook = SetWindowsHookEx(
           WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
+        if (s_keyboardHook != nullptr && m_hookRetryTimer != nullptr) {
+            // Audit (review D2): a successful install cancels any armed
+            // retry; failure re-arms below.
+            m_hookRetryTimer->stop();
+            m_hookInstallWarned = false;
+        }
         if (s_keyboardHook == nullptr) {
             const DWORD err = GetLastError();
-            qWarning() << "Flameshot: low-level keyboard hook could not be "
-                          "installed (error "
-                       << err << ")";
+            if (!m_hookInstallWarned) {
+                m_hookInstallWarned = true;
+                qWarning() << "Flameshot: low-level keyboard hook could not be "
+                              "installed (error "
+                           << err << ")";
+            }
             s_winShiftSConsumed = false;
             s_prntScrConsumed = false;
+            // Audit: retry in ~1 s instead of waiting out the 60 s
+            // watchdog tick. The RegisterHotKey fallbacks cover
+            // PrintScreen/Win+Shift+S meanwhile, but the hook-only
+            // Ctrl+\ (IntlBackslash) capture would otherwise stay dead
+            // for up to a minute. A persistent failure keeps retrying
+            // at this short interval until it succeeds or the config
+            // turns interception off (syncHotkeys clears the timer).
+            if (m_hookRetryTimer != nullptr) {
+                m_hookRetryTimer->stop();
+                m_hookRetryTimer->start();
+            }
         }
     }
 }
@@ -384,17 +404,34 @@ void GlobalShortcutFilter::syncHotkeys(bool forceReinstall)
         if (!needHook && s_keyboardHook != nullptr) {
             UnhookWindowsHookEx(s_keyboardHook);
             s_keyboardHook = nullptr;
+            // Audit (review D2): interception off -> no retry pending.
+            if (m_hookRetryTimer != nullptr) {
+                m_hookRetryTimer->stop();
+            }
         }
         if (needHook && s_keyboardHook == nullptr) {
             s_keyboardHook = SetWindowsHookEx(
               WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandle(NULL), 0);
+            if (s_keyboardHook != nullptr && m_hookRetryTimer != nullptr) {
+                m_hookRetryTimer->stop();
+                m_hookInstallWarned = false;
+            }
             if (s_keyboardHook == nullptr) {
                 const DWORD err = GetLastError();
-                qWarning() << "Flameshot: low-level keyboard hook could not "
-                              "be installed (error "
-                           << err << ")";
+                if (!m_hookInstallWarned) {
+                    m_hookInstallWarned = true;
+                    qWarning()
+                      << "Flameshot: low-level keyboard hook could not "
+                         "be installed (error "
+                      << err << ")";
+                }
                 s_winShiftSConsumed = false;
                 s_prntScrConsumed = false;
+                // Same short retry as reinstallHookOnly() (see there).
+                if (m_hookRetryTimer != nullptr) {
+                    m_hookRetryTimer->stop();
+                    m_hookRetryTimer->start();
+                }
             }
         }
     }
@@ -433,6 +470,20 @@ GlobalShortcutFilter::GlobalShortcutFilter(QObject* parent)
     s_intlBackslashCapture =
       shortcututils::needsIntlBackslashFallback(QKeySequence(
         ConfigHandler().shortcut(QStringLiteral("TAKE_SCREENSHOT"))));
+
+    // Audit (review D2): create the retry timer BEFORE the initial
+    // syncHotkeys() call, so a startup hook failure can arm the 1 s
+    // retry (previously the timer did not exist yet and the failure
+    // waited out the 60 s watchdog).
+    m_hookRetryTimer = new QTimer(this);
+    m_hookRetryTimer->setSingleShot(true);
+    m_hookRetryTimer->setInterval(1000);
+    connect(m_hookRetryTimer, &QTimer::timeout, this, [this]() {
+        if ((s_replaceSnippingTool || s_intlBackslashCapture) &&
+            s_keyboardHook == nullptr) {
+            reinstallHookOnly();
+        }
+    });
 
     syncHotkeys();
 

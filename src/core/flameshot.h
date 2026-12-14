@@ -70,6 +70,8 @@ public:
     static Origin origin();
     void setExternalWidget(bool b);
     bool haveExternalWidget();
+    // Test seam: exact external-widget count (see m_externalWidgetCount).
+    int externalWidgetCountForTest() const;
     // Audit: true while a capture is in progress or a delayed capture is
     // pending (requestCapture() would silent-return). Callers that disable
     // UI pending a captureTaken/captureFailed must check this first.
@@ -117,6 +119,14 @@ public slots:
                        const QRect& selection,
                        const CaptureRequest& req,
                        const QByteArray& preencodedPng);
+    // Format-aware dispatch core (kept for source compatibility with
+    // the audit branch; the format is sniffed from the bytes, so an
+    // empty or PNG @p encodedFormat is assumed -- see flameshot.cpp).
+    void exportCapture(const QPixmap& capture,
+                       const QRect& selection,
+                       const CaptureRequest& req,
+                       const QByteArray& preencodedPng,
+                       const QByteArray& encodedFormat);
     // Same 3-arg dispatch (exportCaptureWithPng with empty bytes), but
     // @p guardReleased is the caller's CaptureGuard flag: when the PNG
     // encode defers to the pool (null owner), the flag is set so the
@@ -159,7 +169,11 @@ private:
 
     // class members
     static Origin m_origin;
-    bool m_haveExternalWidget;
+    // Audit: a COUNT, not a boolean. Two external widgets could be alive
+    // at once; the old boolean was cleared by the first widget's
+    // destroyed(), letting a one-shot CLI exit (requestCaptureAndWait)
+    // underneath the second.
+    int m_externalWidgetCount = 0;
     bool m_guiOpening = false;
     // True while any capture (grab, monitor picker nested loop, or the
     // capture window) is in progress. A second hotkey during that window

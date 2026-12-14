@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <QFutureWatcher>
+#include <QImage>
 #include <QTimer>
 #include <QWidget>
 
@@ -49,6 +51,8 @@ private:
     void updatePixmap();
     void renderPixmap(Qt::TransformationMode mode);
     void finishZoom();
+    // Audit: smooth-scale the settled zoom on the thread pool.
+    void finishZoomAsync();
 
     void increaseOpacity();
     void decreaseOpacity();
@@ -72,6 +76,10 @@ private:
     qreal m_currentStepScaleFactor{ 1 };
     QTimer m_updateTimer;
     QTimer m_qualityTimer;
+    // Pool smooth-scale for finishZoom; guarded so a superseded or
+    // destroyed pin never touches a stale label.
+    QFutureWatcher<QImage> m_zoomWatcher;
+    int m_zoomGeneration = 0;
 
 private slots:
     void showContextMenu(const QPoint& pos);
