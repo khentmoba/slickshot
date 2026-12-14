@@ -65,6 +65,14 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File /r "${STAGING}\*.*"
 
+  ; Defense in depth (audit L4): cmake --install stages dev files from
+  ; bundled dependencies (KDSingleApplication headers/libs/shared data).
+  ; release.yml strips them from its staging tree, but a manual build from
+  ; a raw install prefix must not ship them to end users either.
+  RMDir /r "$INSTDIR\include"
+  RMDir /r "$INSTDIR\lib"
+  RMDir /r "$INSTDIR\share"
+
   ; Clear the legacy Flameshot autostart entry left by a predecessor
   ; install, so an upgrade does not keep launching the old binary.
   ; Ownership-checked (review D7): only delete when the entry points at

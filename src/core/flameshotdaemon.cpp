@@ -583,20 +583,27 @@ qint64 FlameshotDaemon::retainedPinBytes(const QList<QWidget*>& pins)
 }
 
 void FlameshotDaemon::evictOldestPins(QList<QWidget*>& pins,
-                                      qint64 incomingBytes)
+                                      qint64 incomingBytes,
+                                      QObject* destroyedReceiver)
 {
     // Audit: evict oldest (deleteLater, never a synchronous delete under
     // a running modal menu) until there is room for one more pin of
     // @p incomingBytes under BOTH the count cap and the byte budget.
     // removeFirst() takes the evicted pin out of accounting now; its
     // destroyed() handler's removeOne() then no-ops.
+    // Audit (L1): disconnect with the receiver the list's pins actually
+    // connected with -- daemon pins (m_widgets) use @p this, local pins
+    // (s_localPins) use qApp. The old qApp-only disconnect leaked the
+    // daemon pins' handlers past eviction (benign today, fragile if
+    // eviction ever empties the list without a successor landing).
     while (!pins.isEmpty() &&
            (pins.size() >= kMaxPins ||
             retainedPinBytes(pins) + incomingBytes > kMaxPinBytes)) {
         QWidget* oldest = pins.constFirst();
         pins.removeFirst();
         if (oldest != nullptr) {
-            QObject::disconnect(oldest, &QObject::destroyed, qApp, nullptr);
+            QObject::disconnect(
+              oldest, &QObject::destroyed, destroyedReceiver, nullptr);
             oldest->deleteLater();
         }
     }
@@ -614,7 +621,8 @@ void FlameshotDaemon::createLocalPin(const QPixmap& capture, QRect geometry)
     evictOldestPins(s_localPins,
                     estimatedIpcPixmapBytes(capture) > 0
                       ? estimatedIpcPixmapBytes(capture) * 2
-                      : 0);
+                      : 0,
+                    qApp);
     auto* pin = new PinWidget(capture, geometry);
     s_localPins.append(pin);
     QObject::connect(
@@ -813,7 +821,8 @@ void FlameshotDaemon::attachPin(const QPixmap& pixmap, QRect geometry)
     evictOldestPins(m_widgets,
                     estimatedIpcPixmapBytes(pixmap) > 0
                       ? estimatedIpcPixmapBytes(pixmap) * 2
-                      : 0);
+                      : 0,
+                    this);
     auto* pinWidget = new PinWidget(pixmap, geometry);
     m_widgets.append(pinWidget);
     connect(pinWidget, &QObject::destroyed, this, [=, this]() {

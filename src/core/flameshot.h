@@ -87,13 +87,12 @@ public slots:
     void exportCapture(const QPixmap& p,
                        const QRect& selection,
                        const CaptureRequest& req);
-    // Async-PNG export: when a task needs PNG bytes (PRINT_RAW, PNG-path
-    // SAVE, save-after-copy), the encode runs on the thread pool and the
-    // remaining dispatch (geometry print, file save, clipboard, pin,
-    // upload, captureTaken/captureFailed) lands back on the GUI thread.
-    // Non-PNG exports dispatch immediately via exportCapture(). The
-    // capture pixmap is held by value in the pool task, never a raw
-    // pointer into a widget that may be destroyed.
+    // Async export: when a task needs already-encoded bytes (PRINT_RAW,
+    // PNG/JPEG-path SAVE, save-after-copy, JPEG clipboard), the encode runs
+    // on the thread pool and the remaining dispatch (geometry print, file
+    // save, clipboard, pin, upload, captureTaken/captureFailed) lands back
+    // on the GUI thread. The capture pixmap is held by value in the pool
+    // task, never a raw pointer into a widget that may be destroyed.
     void exportCaptureWithPng(const QPixmap& capture,
                               const QByteArray& pngBytes,
                               const QRect& selection,
@@ -108,7 +107,7 @@ public slots:
                               const CaptureRequest& req,
                               QWidget* owner);
     // Synchronous dispatch core of exportCaptureWithPng(): runs on the
-    // GUI thread with any needed PNG bytes already encoded (or encodes
+    // GUI thread with any needed encoded bytes already produced (or encodes
     // lazily as before when preencodedPng is empty). When the encode is
     // still pending and @p owner is non-null, the owner is kept alive
     // (detached from WA_DeleteOnClose destruction) until completion and
